@@ -2941,6 +2941,65 @@ function createRoadPaintMaterial() {
   return mat;
 }
 
+// Yards have separate batches for driveways, front walks and the mouths at
+// the curb. The scoring follows each pour. The weathering spans adjoining
+// pieces in world space, including the flared concrete down to the street.
+function createDrivewayMaterials() {
+  const fine = TIER.name === 'full' || TIER.name === 'light';
+  const wp = positionWorld.xz;
+  const grain = asphaltGrain();
+  const cloud = noise2D(wp.mul(0.52));
+  const stain = noise2D(wp.mul(2.65).add(17.7)).sub(0.5);
+  const wear = cloud.mul(0.34).add(stain.mul(0.16)).add(0.83);
+  const wet = roadWetMasks(cloud.mul(0.65).add(stain.add(0.5).mul(0.35)), 0.075);
+  const damp = wet.x.mul(0.67).add(wet.z.mul(0.33));
+  const surface = (c, height, sheen) => {
+    const mat = new THREE.MeshStandardNodeMaterial();
+    mat.colorNode = c.mul(float(1).sub(damp.mul(0.34)));
+    mat.roughnessNode = float(0.94).sub(damp.mul(sheen)).sub(wet.y.mul(0.12));
+    if (fine) mat.normalNode = bumpNormal(height);
+    mat.aoNode = groundSkyAONode();
+    return mat;
+  };
+
+  // Local metres across the drive, distance in pours, span of a straight
+  // drive (zero for irregular yards). Keep tyre wear off paths and patios.
+  const p = attribute('drive', 'vec3');
+  const straight = step(0.1, abs(p.z)), span = abs(p.z).max(0.5);
+  const across = p.x.add(span.mul(0.5));
+  const pitch = mix(float(2.75), span.div(floor(span.div(2.85).add(0.5)).max(1)), straight);
+  const dist = span.mul(0.5).sub(abs(p.x)).add(grain.mul(0.044));
+  const edge = smoothstep(0, 0.14, dist).oneMinus().mul(straight);
+  const wheel = abs(fract(across.div(pitch)).sub(0.5)).mul(pitch);
+  const tracks = smoothstep(0.035, 0.26, abs(wheel.sub(0.76).add(stain.mul(0.04)))).oneMinus()
+    .mul(smoothstep(2.14, 2.56, p.z)).mul(cloud.mul(0.58).add(0.42));
+  const band = (w) => max(gridLine(across, pitch, w), gridLine(p.y, 2.7, w));
+  const joint = band(0.011), grime = band(0.038), finish = band(0.086).sub(grime);
+  const panel = floor(vec2(across.div(pitch), p.y.div(2.7)));
+  const id = hash2D(panel.add(vec2(4.3, 1.6)));
+  const tone = id.mul(0.22).add(0.89);
+  const wandering = noise2D(wp.mul(5.3)).sub(0.5).mul(0.05).add(stain.mul(0.13));
+  const hairline = fine ? lineAA(fract(p.y.div(2.7)).sub(0.5).mul(2.7)
+    .add(fract(across.div(pitch)).sub(0.5).mul(id)).add(wandering), 0.0035)
+    .mul(step(0.84, id)).mul(smoothstep(0.48, 0.72, cloud)) : float(0);
+  const cement = mix(color(0x827b6e), color(0xa59e91), cloud);
+  const concrete = surface(cement.mul(tone).mul(wear)
+    .mul(grain.mul(0.52).add(1).add(finish.mul(0.18)).sub(joint.mul(0.74)).sub(hairline.mul(0.7))
+      .sub(grime.mul(0.24)).sub(edge.mul(0.21)).sub(tracks.mul(0.22)).max(0.16)),
+    grain.mul(0.0018).sub(joint.mul(0.007)), 0.42);
+  const margin = mix(min(p.x, p.y), dist, straight).add(stain.mul(0.064)).add(grain.mul(0.04));
+  const fray = smoothstep(0, 0.115, margin).oneMinus();
+  const chips = smoothstep(0.11, 0.28, grain.add(stain.mul(0.3)));
+  const base = mix(color(0x363638), color(0x565651), cloud).mul(wear);
+  const tar = mix(base, color(0x605340), fray.mul(0.68));
+  const asphalt = surface(tar
+    .mul(grain.mul(0.85).add(1).sub(fray.mul(0.48)).add(chips.mul(0.15)).add(tracks.mul(0.26)).max(0.24)),
+    grain.mul(0.004), 0.51);
+  const cut = surface(cement.mul(wear).mul(grain.mul(0.58).add(0.97)), grain.mul(0.002), 0.48);
+  cut.side = THREE.DoubleSide;
+  return { concrete, asphalt, cut };
+}
+
 /**
  * NYC Concrete Sidewalk Flags: 5 ft squares with filter-width anti-aliased 6 mm tooled joints (rounded `bumpNormal`
  * grooves, trowelled margins & joint grime), per-flag tone, paler replacement flags, slightly heaved flags, hairline
@@ -4541,6 +4600,7 @@ export {
   createRoadSurfaceMaterial,
   createRoadPaintMaterial,
   createSidewalkMaterial,
+  createDrivewayMaterials,
   createCurbMaterial,
   createBillboardMaterial,
   createWaterMaterial,

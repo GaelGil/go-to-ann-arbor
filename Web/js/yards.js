@@ -9,6 +9,11 @@ import { asset } from '../lamp-game.js';
 const SQUARE = 500;
 const files = { index: null, woods: null, cuts: null };
 
+// At Oakland and Arbor the red garage's mapped drive stops before the walk.
+// The two aprons southeast of it belong to the next lot. This correction
+// references the polygon and vertices of this survey only.
+const needsOaklandApron = () => files.index?.version === '1019892539ec';
+
 async function unzipped(url) {
   const packed = await asset(url);
   if (!packed) throw new Error(`${url} not found`);
@@ -33,6 +38,13 @@ export async function loadYardData() {
   files.woods = trees;
   // CUT1: n, then x, z, the way to the street (x, z) and the width of each
   files.cuts = new Float32Array(cuts.slice(8, 8 + new Uint32Array(cuts, 4, 1)[0] * 20));
+  if (needsOaklandApron()) {
+    // Include the mouth in the same data used by parked cars and poles.
+    const c = new Float32Array(files.cuts.length + 5);
+    c.set(files.cuts);
+    c.set([784.93, 965.57, 0.77733, -0.62909, 2.8], files.cuts.length);
+    files.cuts = c;
+  }
   return files;
 }
 
@@ -45,7 +57,7 @@ export const yardSquares = () => Object.keys(files.index?.tiles || {}).map((k) =
   const [x, z] = k.split(',').map(Number);
   return x * 100000 + z;
 });
-export const yardsVersion = () => files.index?.version || '';
+export const yardsVersion = () => needsOaklandApron() ? files.index.version + '.oakland' : files.index?.version || '';
 export const squareBounds = (key) => {
   const x = Math.round(key / 100000), z = key - x * 100000;
   return { x0: x * SQUARE, z0: z * SQUARE, x1: (x + 1) * SQUARE, z1: (z + 1) * SQUARE };
@@ -63,6 +75,16 @@ async function readSquare(key) {
     const list = [];
     for (let k = 0; k < ringsOf[i]; k++, r++) { list.push(coords.subarray(at, at + lens[r] * 2)); at += lens[r] * 2; }
     out.push({ id: ids[i], kind: kinds[i], rings: list });
+  }
+  if (key === 100001 && needsOaklandApron()) {
+    // Widen the turn at the door. Stop at the inside edge of the sidewalk
+    // and resume beyond it, leaving the tree on the southeast side clear.
+    const drive = out.find(p => p.id === 14095 && p.kind === 0)?.rings[0];
+    if (drive?.length !== 62) return out;
+    drive.set([776.04, 976.28, 782.37, 969.44, 780.61, 967.27], drive.length - 6);
+    out.push({ id: -1, kind: 0, rings: [new Float32Array([
+      783.51, 968.52, 785.62, 966.81, 783.86, 964.64, 781.75, 966.35
+    ])] });
   }
   return out;
 }

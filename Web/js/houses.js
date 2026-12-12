@@ -388,6 +388,54 @@ function paletteTexture() {
   return paletteTex;
 }
 
+// A single repeat spans a one-car door. Paint the bevels, rails and panes
+// once. Mipmaps keep the moulding on distant garages from breaking up.
+function garagePanels() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256; canvas.height = 512;
+  const g = canvas.getContext('2d');
+  const rect = (paint, x, y, w, h) => {
+    g.fillStyle = paint;
+    g.fillRect(x, y, w, h);
+  };
+  const shade = (y, h, a, b) => {
+    const paint = g.createLinearGradient(0, y, 0, y + h);
+    paint.addColorStop(0, a); paint.addColorStop(1, b);
+    return paint;
+  };
+  // Pressed steel sections with an optional top row of divided lights.
+  // The fifth course covers the foundation revealed on downhill lots.
+  for (const base of [0, 256]) {
+    rect('#696760', 0, base, 256, 256);
+    for (let row = 0; row < 5; row++) {
+      const y = base + row * 51;
+      rect(shade(y, 50, '#cac6bb', '#eae7dc'), 0, y + 1, 256, 49);
+      rect('#faf7ee', 0, y + 2, 256, 2);
+      for (let x = 7; x < 250; x += 64) {
+        rect(shade(y + 6, 39, '#898580', '#f5f1e6'), x, y + 6, 50, 39);
+        if (base && !row) {
+          rect('#484842', x + 2, y + 8, 46, 34);
+          rect(shade(y + 10, 30, '#788c94', '#2b3537'), x + 4, y + 10, 42, 30);
+          rect('#dedacf', x + 24, y + 9, 2, 32);
+          rect('#dedacf', x + 3, y + 22, 44, 2);
+        } else {
+          rect(shade(y + 10, 31, '#faf7ec', '#a49f94'), x + 4, y + 10, 42, 31);
+          rect('#e1ddd1', x + 7, y + 13, 36, 25);
+        }
+      }
+    }
+    rect('#645f57', 116, base + 153, 24, 4);
+    rect('#292a26', 118, base + 151, 20, 4);
+    rect('#373632', 0, base + 251, 256, 5);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.flipY = false;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  return tex;
+}
+
 function createHouseWallMaterial() {
   const mat = new THREE.MeshStandardNodeMaterial({ roughness: 0.82, metalness: 0.0 });
   const info = attribute('wallInfo', 'vec4'); // meters along, meters up, wall length, kind
@@ -418,7 +466,21 @@ function createHouseWallMaterial() {
   const garageDoor = box(u, gd0, gd1, fwU).mul(box(v, -0.6, 2.75, fwV)).mul(hasGarage);
   const garageTrim = box(u, gd0.sub(0.15), gd1.add(0.15), fwU).mul(box(v, -0.6, 2.9, fwV)).mul(hasGarage);
   const garageZone = box(u, gd0.sub(0.9), gd1.add(0.9), fwU).mul(step(v, 3.3)).mul(hasGarage);
-  const panelLine = smoothstep(0.0, 0.06, fract(v.sub(0.5).div(0.56))).mul(0.25).add(0.75);
+  let doorFinish;
+  if (TIER.name === 'full' || TIER.name === 'light') {
+    const width = gd1.sub(gd0).max(2.2);
+    const s = u.sub(gd0).div(width).mul(step(4.5, width).add(1));
+    const down = float(2.75).sub(v);
+    const t = down.div(3.35).clamp(0.006, 0.994).add(step(0.42, r3)).mul(0.5);
+    const enamel = texture(garagePanels(), vec2(s, t)).rgb;
+    const jamb = min(u.sub(gd0), gd1.sub(u));
+    const reveal = smoothstep(0.0, 0.075, jamb).mul(smoothstep(0.0, 0.2, down));
+    const paint = mix(vec3(1.0), trimColor, r1.mul(0.38));
+    doorFinish = enamel.mul(paint).mul(reveal.mul(0.72).add(0.28));
+  } else {
+    const panelLine = smoothstep(0.0, 0.06, fract(v.sub(0.5).div(0.56))).mul(0.25).add(0.75);
+    doorFinish = color(0xe9e6dc).mul(panelLine);
+  }
 
   // Storey walls: windows evenly along, closer on the front; storeys 2.8 m from the top of the foundation. The door
   // wall has an odd number of bays, the door in the middle one.
@@ -601,7 +663,7 @@ function createHouseWallMaterial() {
     c = mix(c, vec3(0.55, 0.02, 0.03), max(wBow, wBerry));
     c = mix(c, mix(color(0x8e8a83), stoneOf(color(0x8a8278)), stoneFoundation), foundation);
     c = mix(c, trimColor, garageTrim);
-    c = mix(c, color(0xe9e6dc).mul(panelLine), garageDoor);
+    c = mix(c, doorFinish, garageDoor);
     return c;
   })();
   mat.roughnessNode = mix(float(0.82), float(0.12), max(glass, doorGlass));

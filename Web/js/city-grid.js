@@ -47,6 +47,7 @@ import {
 import {
   createRoadSurfaceMaterial,
   createSidewalkMaterial,
+  createDrivewayMaterials,
   createCurbMaterial,
   createWaterMaterial,
   createParkLawnMaterial,
@@ -62,7 +63,7 @@ import {
 } from './tsl-materials.js';
 import { createRoadPaintChunkBuilder } from './road-paint.js';
 import { GEO } from './city-geodata.js';
-import { woodsTrees, squareYards, yardSquares, yardsVersion } from './yards.js';
+import { woodsTrees, curbCuts, squareYards, yardSquares, yardsVersion } from './yards.js';
 import { tagLot, createStripeMaterial } from './parking-stripes.js';
 import { buildPlaygrounds } from './playgrounds.js';
 import { buildGolf, buildTrails } from './golf.js';
@@ -239,6 +240,116 @@ function batchStaticGroupMeshes(rootGroup, excludeMaterials = null) {
       rootGroup.add(batchedMesh);
     }
   }
+}
+
+// Index the survey by the middle of each opening. Work along the actual
+// block edges so a ramp never projects into the traffic lane. A cut crossing
+// a bend can contribute to both segments. Merge neighbouring entrances.
+function drivewayOpenings(cuts) {
+  const cells = new Map(), size = 32;
+  let reach = 0;
+  for (let i = 0; i < cuts.length; i += 5) {
+    const key = Math.floor(cuts[i] / size) * 100000 + Math.floor(cuts[i + 1] / size);
+    if (!cells.has(key)) cells.set(key, []);
+    cells.get(key).push(i);
+    reach = Math.max(reach, cuts[i + 4] / 2);
+  }
+  return (p, q, nx, nz, len) => {
+    const tx = (q.x - p.x) / len, tz = (q.z - p.z) / len;
+    const x0 = Math.floor((Math.min(p.x, q.x) - reach) / size);
+    const x1 = Math.floor((Math.max(p.x, q.x) + reach) / size);
+    const z0 = Math.floor((Math.min(p.z, q.z) - reach) / size);
+    const z1 = Math.floor((Math.max(p.z, q.z) + reach) / size);
+    const runs = [];
+    for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) {
+      const ids = cells.get(x * 100000 + z);
+      if (!ids) continue;
+      for (const i of ids) {
+        if (cuts[i + 2] * nx + cuts[i + 3] * nz > -0.97) continue;
+        const dx = cuts[i] - p.x, dz = cuts[i + 1] - p.z;
+        if (Math.abs(dx * nx + dz * nz) > 0.16) continue;
+        const mid = dx * tx + dz * tz, half = cuts[i + 4] / 2;
+        // Snap to corners before rounding world positions to float32.
+        const lo = mid - half < 0.01 ? 0 : mid - half;
+        const hi = mid + half > len - 0.01 ? len : mid + half;
+        if (hi - lo > 0.5) runs.push({ lo, hi });
+      }
+    }
+    if (!runs.length) return null;
+    runs.sort((a, b) => a.lo - b.lo);
+    const merged = [];
+    for (const run of runs) {
+      const last = merged[merged.length - 1];
+      if (last && run.lo < last.hi + 0.15) last.hi = Math.max(last.hi, run.hi);
+      else merged.push(run);
+    }
+    return merged;
+  };
+}
+
+// Use the longest boundary as the direction of travel. Rectangular pieces
+// get whole panels across and along them, even when the street runs at an
+// angle. A winding footpath still gets the grain, but no wheel tracks.
+function setDriveFrame(geo, ring, area, asphalt) {
+  let best = 0, dx = 1, dz = 0;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const x = ring[i].x - ring[j].x, z = ring[i].z - ring[j].z;
+    const d = x * x + z * z;
+    if (d > best) { dx = x; dz = z; best = d; }
+  }
+  const len = Math.hypot(dx, dz);
+  dx /= len; dz /= len;
+  let left = Infinity, right = -Infinity, start = Infinity, end = -Infinity;
+  for (const p of ring) {
+    const u = p.x * dz - p.z * dx, v = p.x * dx + p.z * dz;
+    left = Math.min(left, u); right = Math.max(right, u);
+    start = Math.min(start, v); end = Math.max(end, v);
+  }
+  const width = right - left, length = end - start;
+  const straight = area > 0.92 * width * length && width < 8 && length > 0.5;
+  const spacing = width < 2 ? 1.52 : 2.7;
+  const scale = straight ? 2.7 * Math.max(1, Math.round(length / spacing)) / length : 1;
+  geo.deleteAttribute('uv');
+  if (asphalt && !straight) return blacktopEdges(geo, ring.length);
+  // Negative spans still get whole pours but no tracks on a square pad.
+  const span = straight ? (length > width * 1.32 ? width : -width) : 0;
+  const pos = geo.attributes.position, drive = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), z = pos.getZ(i);
+    drive[3 * i] = x * dz - z * dx - (left + right) / 2;
+    drive[3 * i + 1] = (x * dx + z * dz - start) * scale;
+    drive[3 * i + 2] = span;
+  }
+  return geo.setAttribute('drive', new THREE.BufferAttribute(drive, 3));
+}
+
+// On branched blacktop there's no regular grid to follow. Carry the
+// distance to the two possible outside edges of each triangle instead.
+// An edge between non-neighbouring vertices is an internal diagonal.
+function blacktopEdges(geo, n) {
+  const indices = geo.index.array, p = geo.attributes.position;
+  const drive = new Float32Array(indices.length * 3);
+  for (let i = 0; i < indices.length; i += 3) {
+    for (let j = 0; j < 3; j++) {
+      const start = 3 * (i + j);
+      drive[start] = drive[start + 1] = 1;
+    }
+    if (n !== p.count || n < 4) continue; // skip lots with islands
+    let side = 0;
+    for (let j = 0; j < 3 && side < 2; j++) {
+      const u = i + j, v = i + (j + 1) % 3, w = i + (j + 2) % 3;
+      const a = indices[u], b = indices[v], c = indices[w];
+      const gap = Math.abs(a - b);
+      if (gap !== 1 && gap !== n - 1) continue;
+      const x = p.getX(a), z = p.getZ(a), dx = p.getX(b) - x, dz = p.getZ(b) - z;
+      const length = Math.hypot(dx, dz);
+      if (length < 0.1) continue;
+      drive[3 * u + side] = drive[3 * v + side] = 0;
+      drive[3 * w + side] = Math.abs(dx * (p.getZ(c) - z) - dz * (p.getX(c) - x)) / length;
+      side++;
+    }
+  }
+  return geo.toNonIndexed().setAttribute('drive', new THREE.BufferAttribute(drive, 3));
 }
 
 /**
@@ -1574,7 +1685,7 @@ function gallupBanks(plant) {
 
 // `yards`: the whole city's lawns, driveways and curb cuts (yards.js allYards), or none to stream them square by square
 // (a change to how the yards are sorted into their looks raises YARDS_LOOK, so the tiles a play saved are made again)
-const YARDS_LOOK = 4; // 4: the Diag's stone square and its walks
+const YARDS_LOOK = 5; // 5: local paving coordinates and recessed driveway aprons
 function buildCityGrid(scene, yards = null) {
   streetGroundSurfaces = [];
   const group = new THREE.Group();
@@ -1805,19 +1916,28 @@ function buildCityGrid(scene, yards = null) {
     }
     return false;
   };
-  // Lamp: a block's curb as its faces and top, edge by edge, leaving out the edges along a freeway; null for a block
-  // with none along one (extruded whole, as before)
-  const curbAlong = (b) => {
+  const openings = drivewayOpenings(yards ? yards.cuts : curbCuts());
+  // Normally the whole curb is extruded at once. Build the individual
+  // faces where it breaks for a freeway or dips in front of driveways.
+  const curbAlong = (b, inner) => {
     const P = b.poly, n = P.length;
     let area = 0;
     for (let i = 0; i < n; i++) { const p = P[i], q = P[(i + 1) % n]; area += p.x * q.z - q.x * p.z; }
     const sgn = area > 0 ? 1 : -1;
+    const gates = [], reaches = [];
     const keep = P.map((p, i) => {
       const q = P[(i + 1) % n], L = Math.hypot(q.x - p.x, q.z - p.z);
       if (L < 0.01) return true;
-      return !facesFreeway(p, q, -(q.z - p.z) / L * sgn, (q.x - p.x) / L * sgn);
+      const nx = -(q.z - p.z) / L * sgn, nz = (q.x - p.x) / L * sgn;
+      if (facesFreeway(p, q, nx, nz)) return false;
+      const spans = openings(p, q, nx, nz, L);
+      if (spans) {
+        gates[i] = spans;
+        if (spans[spans.length - 1].hi === L) reaches[(i + 1) % n] = true;
+      }
+      return true;
     });
-    if (keep.every(Boolean)) return null;
+    if (!gates.length && keep.every(Boolean)) return null;
     const pos = [];
     const y1 = LIFT.curb, IN = 0.25;
     for (let i = 0; i < n; i++) {
@@ -1825,16 +1945,44 @@ function buildCityGrid(scene, yards = null) {
       const p = P[i], q = P[(i + 1) % n], L = Math.hypot(q.x - p.x, q.z - p.z);
       if (L < 0.01) continue;
       const nx = -(q.z - p.z) / L * sgn, nz = (q.x - p.x) / L * sgn; // inward
-      // the face out over the street (facing out), then the top strip in to under the slab
-      const a0 = [p.x, 0, p.z], b0 = [q.x, 0, q.z], A = [p.x, y1, p.z], B = [q.x, y1, q.z];
-      const Ai = [p.x + nx * IN, y1, p.z + nz * IN], Bi = [q.x + nx * IN, y1, q.z + nz * IN];
       const tri = (u, v, w, fx, fy, fz) => {
         const ux = v[0] - u[0], uy = v[1] - u[1], uz = v[2] - u[2], vx = w[0] - u[0], vy = w[1] - u[1], vz = w[2] - u[2];
         if ((uy * vz - uz * vy) * fx + (uz * vx - ux * vz) * fy + (ux * vy - uy * vx) * fz >= 0) pos.push(...u, ...v, ...w);
         else pos.push(...u, ...w, ...v);
       };
-      tri(a0, b0, B, -nx, 0, -nz); tri(a0, B, A, -nx, 0, -nz);
-      tri(A, B, Bi, 0, 1, 0); tri(A, Bi, Ai, 0, 1, 0);
+      // Use the sidewalk's mitres at corners. Each opening folds the
+      // granite down to the asphalt, tapering back up at the two ends.
+      const at = (d, h, back = 0) => [p.x + (q.x - p.x) * d / L + nx * back, h, p.z + (q.z - p.z) * d / L + nz * back];
+      const inset = (j, d) => inner && gates.length ? [inner[j].x, y1, inner[j].z] : at(d, y1, IN);
+      const solid = (a, b, A, B) => {
+        const a0 = [a[0], 0, a[2]], b0 = [b[0], 0, b[2]];
+        tri(a0, b0, b, -nx, 0, -nz); tri(a0, b, a, -nx, 0, -nz);
+        tri(a, b, B, 0, 1, 0); tri(a, B, A, 0, 1, 0);
+      };
+      let start = 0, a = at(0, y1), A = inset(i, 0);
+      if (gates[i]) for (const { lo, hi } of gates[i]) {
+        const flare = Math.min(0.42, (hi - lo) * 0.2);
+        const b = at(lo, y1), B = lo === 0 ? A : at(lo, y1, IN);
+        if (lo > start) solid(a, b, A, B);
+        // At a bend inside a driveway, the two segments share a low
+        // point. Only the ends of the whole opening turn back up.
+        const joinLeft = lo === 0 && reaches[i];
+        const joinRight = hi === L && gates[(i + 1) % n]?.[0].lo === 0;
+        const left = at(joinLeft ? lo : lo + flare, 0), right = at(joinRight ? hi : hi - flare, 0);
+        a = at(hi, y1);
+        A = hi === L ? inset((i + 1) % n, L) : at(hi, y1, IN);
+        if (!joinLeft) {
+          tri(at(lo, 0), b, left, -nx, 0, -nz);
+          tri(b, B, left, 0, 1, 0);
+        }
+        if (!joinRight) {
+          tri(at(hi, 0), right, a, -nx, 0, -nz);
+          tri(a, A, right, 0, 1, 0);
+        }
+        tri(B, left, right, 0, 1, 0); tri(B, right, A, 0, 1, 0);
+        start = hi;
+      }
+      if (start < L) solid(a, at(L, y1), A, inset((i + 1) % n, L));
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -1854,10 +2002,10 @@ function buildCityGrid(scene, yards = null) {
       // (Lamp: and a small lawn by a freeway too, a sliver between a ramp and its carriageway: no curb or sidewalk
       // along the freeway, the lawn running to the shoulder)
       const byFreeway = b.lawn && b.area <= 400 && touchesFreeway(b);
-      const curbFaces = b.lawn && (b.area > 400 || byFreeway) ? curbAlong(b) : null;
+      const inner = offsetPolygonInward(b.poly, 0.25);
+      const curbFaces = b.lawn && (b.area > 400 || byFreeway) ? curbAlong(b, inner) : null;
       if (curbFaces) curbGeos.push(curbFaces);
       else curbGeos.push(withoutBottom(createExtrudedPolygonMesh(b.poly, 0.0, LIFT.curb, curbMat).geometry));
-      const inner = offsetPolygonInward(b.poly, 0.25);
       // Lamp: a big block with no lawn out past downtown and the campus (a strip mall, an office park, a plant) is its
       // sidewalk round the edge and its parking lot's blacktop inside, not one slab of sidewalk concrete
       const bx = (b.minX + b.maxX) / 2, bz = (b.minZ + b.maxZ) / 2;
@@ -2025,17 +2173,11 @@ function buildCityGrid(scene, yards = null) {
   // Lamp: just over the sidewalk's slab (SW_TOP) at its edge; cut along the same triangles, the two can't cross
   const LAWN_Y = LIFT.lawn;
   const hashDrive = (x, z) => { const v = Math.sin(x * 12.9898 + z * 78.233) * 43758.5453; return v - Math.floor(v); };
-  const drivewayConcreteMat = new THREE.MeshStandardNodeMaterial({ color: 0xa29e96, roughness: 0.93 });
-  // a home's blacktop: a weathered mid gray, so it reads as a driveway beside the lawn rather than a hole in it
-  const drivewayBlacktopMat = new THREE.MeshStandardNodeMaterial({ color: 0x5c5d60, roughness: 0.95 });
-  // drawn in front of the lawn under them wherever the two meet, so the two don't flicker far off (drawOver, terrain.js)
-  for (const m of [drivewayConcreteMat, drivewayBlacktopMat]) drawOver(m);
-  // Lamp: the yards' paving and lawns (GEO's lawns and driveways, from build-annarbor.py, now read from their own files:
-  // yards.js), each kind's pieces in a list: the lawns, the concrete, the blacktop, the plazas' pavers and the curb
-  // cuts' ramps. Built for the whole city at once, or square by square as the player comes near when it streams.
-  // the curb cuts' ramps, down from the sidewalk to the street across the curb: over the slab, the drive and the street's
-  // own paving where they meet them, the more so the flatter they're seen, so neither flickers through (drawOver, terrain.js)
-  const cutMat = drawOver(new THREE.MeshStandardNodeMaterial({ color: 0xa29e96, roughness: 0.93, side: THREE.DoubleSide }));
+  const { concrete: drivewayConcreteMat, asphalt: drivewayBlacktopMat, cut: cutMat } = createDrivewayMaterials();
+  // Keep the scored pour above the small filler at the curb, both over grass.
+  drawOver(drivewayConcreteMat);
+  drawOver(drivewayBlacktopMat);
+  drawOver(cutMat, LIFT.over - 0.005);
   let plazaMat = null;
   const plazaLook = () => {
     if (!plazaMat) { plazaMat = createParkPavingMaterial(); drawOver(plazaMat); }
@@ -2097,27 +2239,20 @@ function buildCityGrid(scene, yards = null) {
         out.plaza.push(setPavingStyle(dg, diag ? 2 : 1)); // square stone on the Diag
         continue;
       }
-      if (stadium) { out.blacktop.push(dg); continue; }
-      (asphalt ? out.blacktop : out.concrete).push(dg);
+      const tar = asphalt || stadium;
+      (tar ? out.blacktop : out.concrete).push(setDriveFrame(dg, r[0], net / 2, tar));
     }
-    // Curb cuts: where a driveway meets the street, a concrete ramp flaring down over the curb to the gutter
-    // (x, z where its middle meets the curb, the way to the street, its width)
-    const C = cuts, pos = new Float32Array((C.length / 5) * 15 * 9);
+    // Bridge the last few centimetres of tree lawn behind the granite.
+    // The curb itself slopes down at the mouth (curbAlong above).
+    const C = cuts, pos = new Float32Array((C.length / 5) * 2 * 9);
     let o = 0;
     const put = (...v) => { pos.set(v, o); o += v.length; };
     for (let i = 0; i < C.length; i += 5) {
-      const x = C[i], z = C[i + 1], ux = C[i + 2], uz = C[i + 3], w = C[i + 4];
-      const tx = -uz, tz = ux;
-      // a: along the curb, n: out into the street (the curb's face at n = 0). The driveway's concrete runs from the
-      // lawn's height 0.6 m in down to the curb's top and stops there, its front flush with the curb's face
-      const P = (a, n, y) => [x + tx * a + ux * n, y, z + tz * a + uz * n];
-      const h = w / 2;
-      const T0 = P(-h, -0.6, LAWN_Y + 0.01), T1 = P(h, -0.6, LAWN_Y + 0.01), M0 = P(-h, 0.01, 0.19), M1 = P(h, 0.01, 0.19);
-      const F0 = P(-h, -0.6, 0), F1 = P(h, -0.6, 0), G0 = P(-h, 0.01, 0), G1 = P(h, 0.01, 0);
-      put(...T0, ...M0, ...M1, ...T0, ...M1, ...T1); // the top, down to the curb
-      put(...M0, ...G0, ...G1, ...M0, ...G1, ...M1); // the front, lined up with the curb's face
-      put(...T0, ...F0, ...G0, ...T0, ...G0, ...M0); // the sides
-      put(...T1, ...G1, ...F1, ...T1, ...M1, ...G1);
+      const x = C[i], z = C[i + 1], ux = C[i + 2], uz = C[i + 3], h = C[i + 4] / 2;
+      const P = (a, n, y) => [x - uz * a + ux * n, y, z + ux * a + uz * n];
+      const T0 = P(-h, -0.65, LAWN_Y + 0.004), T1 = P(h, -0.65, LAWN_Y + 0.004);
+      const M0 = P(-h, -0.24, LAWN_Y + 0.002), M1 = P(h, -0.24, LAWN_Y + 0.002);
+      put(...T0, ...M1, ...M0, ...T0, ...T1, ...M1);
     }
     if (o) {
       const g = new THREE.BufferGeometry();
