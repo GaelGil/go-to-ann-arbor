@@ -2141,10 +2141,12 @@ function createTreeMaterial(leafAtlas, { merged = false } = {}) {
     const n2 = noise2D(bu.mul(vec2(3.2, 1.9)).add(rnd.mul(31.0)));
     const ridge = float(1.0).sub(abs(n1.sub(0.5).mul(2.0)));
     // (lifted: under the crown's shade and the street's sky occlusion the old values read as black)
-    // Fine ridges only where the bark is close enough to resolve.
-    const grooves = sin(bu.x.mul(98).add(n1.mul(6)).add(n2.mul(15)));
+    // Broken furrows only where the bark is close enough to resolve: long cells of noise up the trunk, of uneven
+    // width and spacing and broken along it, darker in the cracks (an even wave round the trunk read as corduroy)
+    const furrow = noise2D(vec2(bu.x.mul(9.0).add(n2.mul(1.6)), bu.y.mul(1.15)).add(rnd.mul(23.0)));
+    const crack = mix(float(0.74), float(1.07), smoothstep(0.24, 0.62, furrow));
     const grain = TIER.name === 'full' || TIER.name === 'light'
-      ? grooves.mul(0.27).mul(smoothstep(0.016, 0.09, fwidth(bu.x)).oneMinus()).add(1) : float(1);
+      ? mix(crack, float(1), smoothstep(0.03, 0.14, fwidth(bu.x))) : float(1);
     const furrowed = mix(color(0x30291f), color(0x706152), smoothstep(0.28, 0.94, ridge)).mul(1.28).mul(grain);
     const planeBark = mix(mix(color(0x645e4b), color(0x948c73), smoothstep(0.56, 0.66, n2)), color(0x4a3f31), smoothstep(0.3, 0.22, n2)).mul(1.2);
     const foot = smoothstep(0.0, 0.82, positionGeometry.y).oneMinus().mul(n2.mul(0.32).add(0.22));
