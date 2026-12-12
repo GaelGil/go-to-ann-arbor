@@ -524,31 +524,100 @@ function hatcher(B, T) {
   T.walls(r, Y(1.6), Y(15.6), BRICK_BUFF);
   B.ringWindows(r, [[2.8, 5.4], [6.8, 9.6], [11, 13.6]], 3.4, 1.5, GLASS, 0.03, g);
   T.band(r, Y(15.6), Y(17), LIME, 0.3);
-  // the stone centre on the Diag (north): five tall arched windows between pilasters, over the doors
+  // The Diag side. Keep the existing footprint, roof height and shared
+  // masonry, brick and window batches.
   const e = edgeFacing(r, 0, -1), c = e.L / 2;
   const K = ktTools(B, T);
-  T.ebox(e, c - 15, c + 15, Y(0), Y(16), 0, 0.6, LIME);
+  const stone = [0.79, 0.74, 0.64], reveal = [0.43, 0.39, 0.32], trim = [0.43, 0.34, 0.22];
+  const panes = [[0.29, 0.39, 0.43], [0.38, 0.48, 0.53], [0.43, 0.55, 0.63], [0.49, 0.62, 0.71]];
+  const box = (u, w, lo, hi, from, to, col) => T.ebox(e, u - w / 2, u + w / 2, Y(lo), Y(hi), from, to, col);
+  const face = (u, w, lo, hi, d, col, m) => K.face(e, u - w / 2, u + w / 2, Y(lo), Y(hi), d, col, m);
+
+  // Buff brick wings, with lintels and divided lights over the survey's
+  // window openings. Use exactly the pitch and centres of ringWindows.
+  face(c, e.L, 1.6, 15.6, 0.012, BRICK_BUFF, B.brick);
+  const count = Math.floor(e.L / 3.4);
+  for (let i = 0; i < count; i++) {
+    const u = c + (i - (count - 1) / 2) * 3.4;
+    if (Math.abs(u - c) < 15.6) continue;
+    for (const [j, lo, hi] of [[0, 2.8, 5.4], [1, 6.8, 9.6], [2, 11, 13.6]]) {
+      face(u, 1.77, lo - 0.04, hi + 0.1, 0.06, BRONZE);
+      face(u, 1.43, lo + 0.07, hi - 0.09, 0.082, panes[j], B.glass);
+      face(u, 0.068, lo, hi, 0.108, trim);
+      face(u, 1.48, hi - 0.88, hi - 0.78, 0.11, trim);
+      box(u, 1.98, hi + 0.1, hi + 0.35, 0.01, 0.21, stone);
+    }
+  }
+  box(c, e.L + 0.3, 14.95, 15.12, 0, 0.39, LIME_DARK);
+  box(c, e.L + 0.7, 15.37, 15.57, 0, 0.47, LIME);
+  box(c, e.L + 0.6, 16.7, 17, 0.3, 0.53, stone);
+
+  box(c, 30, 0, 16, 0, 0.6, LIME);
   for (let k = 0; k < 5; k++) {
     const u = c - 12 + k * 6;
-    // Stone reveals and a projecting sill frame the tall reading-room windows.
-    T.earch(e, u, Y(4.9), Y(14.5), 4.0, 0.61, LIME_DARK, B.stone);
-    T.earch(e, u, Y(5), Y(14.2), 3.4, 0.68, GLASS);
-    T.ebox(e, u - 2.05, u + 2.05, Y(4.72), Y(5.02), 0.6, 1.01, LIME);
-    for (const dx of [-0.86, 0, 0.86]) K.face(e, u + dx - 0.065, u + dx + 0.065, Y(5), Y(12.5), 0.76, BRONZE);
-    for (const y of [6.8, 8.7, 10.6, 12.5]) K.face(e, u - 1.7, u + 1.7, Y(y - 0.075), Y(y + 0.075), 0.78, BRONZE);
-    for (let j = 1; j <= 5; j++) {
-      const a = j * Math.PI / 6;
-      K.beam(K.P(e, u, Y(12.5), 0.76), K.P(e, u + 1.7 * Math.cos(a), Y(12.5 + 1.7 * Math.sin(a)), 0.76), 0.1, BRONZE);
+    // The foundation follows the lowest corner, almost 3 m below the
+    // plaza. Set each door on its own landing under a common lintel.
+    const [x, , z] = K.P(e, u, 0, 0.8);
+    const sill = groundHeight(x, z) + LIFT.slab - g;
+    box(u, 2.86, sill - 0.24, 5.92, 0.59, 0.68, reveal);
+    face(u, 2.52, sill - 0.16, 5.82, 0.706, BRONZE);
+    face(u, 2.23, 5.37, 5.73, 0.73, panes[1], B.glass);
+    for (const s of [-1, 1]) {
+      box(u + s * 1.48, 0.25, sill - 0.3, 5.9, 0.59, 0.96, stone);
+      const door = u + s * 0.58;
+      face(door, 1.09, sill - 0.12, 5.25, 0.735, trim);
+      face(door, 0.91, sill + 0.28, 5.16, 0.752, BRONZE);
+      face(door, 0.8, sill + 0.75, 5.08, 0.77, panes[0], B.glass);
+      face(door, 0.79, sill + 0.32, sill + 0.65, 0.77, trim);
+      box(u + s * 0.15, 0.046, sill + 0.83, sill + 1.34, 0.77, 0.85, [0.82, 0.64, 0.35]);
     }
-    T.ebox(e, u - 1.3, u + 1.3, Y(0.4), Y(3.6), 0.62, 0.66, BRONZE);
-    for (const dx of [-0.6, 0.6]) K.face(e, u + dx - 0.47, u + dx + 0.47, Y(1.6), Y(3.35), 0.68, GLASS, B.glass);
+    box(u, 3.5, 5.82, 5.96, 0.6, 1.05, LIME_DARK);
+    box(u, 4.36, 6.04, 6.23, 0.59, 1.07, stone);
+    box(u, 4.53, 6.22, 6.36, 0.59, 1.17, LIME);
+
+    // A fanlight of radial panes over four vertical lights. The stone
+    // arch follows the same curve as the glass, with a deeper keystone.
+    const spring = 12.45, rad = 1.75;
+    const arc = (i, r, d) => {
+      const a = i * Math.PI / 18;
+      return K.P(e, u + r * Math.cos(a), Y(spring + r * Math.sin(a)), d);
+    };
+    for (let j = 0; j < 4; j++) {
+      const lo = 6.32 + (spring - 6.32) * j / 4, hi = 6.32 + (spring - 6.32) * (j + 1) / 4;
+      face(u, 2 * rad, lo, hi, 0.68, panes[j], B.glass);
+      face(u, 2 * rad, hi - 0.065, hi + 0.065, 0.784, BRONZE);
+    }
+    for (const s of [-1, 1]) {
+      box(u + s * 1.89, 0.34, 6.32, spring, 0.59, 0.84, reveal);
+      box(u + s * 2.02, 0.24, 6.32, spring, 0.6, 0.95, stone);
+      box(u + s * 1.985, 0.5, spring - 0.14, spring, 0.59, 1.02, LIME_DARK);
+    }
+    for (let j = -1; j <= 1; j++) box(u + j * rad / 2, 0.103, 6.34, spring, 0.67, 0.75, trim);
+    for (let i = 0; i < 18; i++) {
+      const key = i === 8 || i === 9;
+      const outer = key ? 2.32 : 2.14, depth = key ? 1.04 : 0.95;
+      B.tri(B.glass, arc(0, 0, 0.68), arc(i, rad, 0.68), arc(i + 1, rad, 0.68), panes[3]);
+      const band = (r0, r1, d0, d1, col) => B.quad(B.stone,
+        arc(i, r0, d0), arc(i, r1, d1), arc(i + 1, r1, d1), arc(i + 1, r0, d0), col);
+      band(1.72, 1.9, 0.68, depth, reveal);
+      band(1.9, outer, depth, depth, key || i % 2 ? LIME_DARK : stone);
+      band(outer, outer, depth, 0.59, LIME_DARK);
+      if (i && i % 3 === 0) K.beam(arc(i, 0, 0.74), arc(i, rad, 0.74), 0.086, trim);
+    }
   }
   for (let k = 0; k <= 5; k++) {
     const u = c - 15 + k * 6;
-    T.ebox(e, u - 0.5, u + 0.5, Y(0), Y(15.4), 0.6, 0.95, LIME_DARK);
-    T.ebox(e, u - 0.78, u + 0.78, Y(15.15), Y(15.65), 0.6, 1.25, LIME);
+    box(u, 1.18, 0, 15.38, 0.58, 0.86, LIME_DARK);
+    box(u, 0.86, 4.08, 15.12, 0.85, 1.04, LIME);
+    box(u, 1.34, 0, 4.12, 0.59, 1.08, stone);
+    box(u, 1.46, 4.1, 4.26, 0.59, 1.2, LIME);
+    box(u, 1.21, 14.85, 15.15, 0.58, 1.17, stone);
+    box(u, 1.66, 15.11, 15.44, 0.58, 1.3, LIME);
   }
-  T.ebox(e, c - 15.3, c + 15.3, Y(16), Y(17.4), -0.1, 1.1, LIME_DARK);
+  box(c, 30.7, 15.4, 15.64, 0.5, 1.32, LIME_DARK);
+  box(c, 30.4, 15.64, 17.17, -0.1, 1.04, stone);
+  box(c, 30.98, 16.7, 16.96, 0.6, 1.45, LIME);
+  box(c, 30.55, 17.12, 17.4, -0.1, 1.22, LIME_DARK);
   const out = [{ s: front, maxY: Y(17.4) }];
   if (stacks) {
     const q = stacks.ring, h = stacks.height;

@@ -1512,6 +1512,66 @@ function buildWaterfrontPiers(group) {
   B.build(group, new Set([BL, PA]));
 }
 
+// Gallup's south bank beside the B2B and the facing islands. The block
+// lawns stop short of the cut waterline, exposing the asphalt underneath.
+// Follow the actual water rings, including the long edge by the fishing dock.
+function gallupBanks(plant) {
+  const grid = new Set(), step = 2, stride = 10000;
+  const clumps = [[], []], lift = LIFT.curb - 0.025;
+  let seed = 747;
+  const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const dockDistance = (x, z) => Math.hypot(x - 3901, z - 508);
+  const reeds = (cx, cz) => {
+    // Leave the deck and both approaches clear at the fishing dock.
+    if (dockDistance(cx, cz) < 10 || rand() > 0.12) return;
+    const radius = 1.3 + rand() * 2.2;
+    for (let i = 0; i < 36; i++) {
+      const a = rand() * Math.PI * 2, d = rand() * radius;
+      const x = cx + Math.cos(a) * d, z = cz + Math.sin(a) * d;
+      const y = riverbedHeight(x, z) + lift, rise = y - waterLevel(x, z);
+      if (rise < -0.08 || rise > 1.05 || onB2B(x, z, 0.95)) continue;
+      const tall = rise < 0.64 && rand() < 0.36;
+      clumps[tall ? 1 : 0].push({ x, y, z, r: (0.58 + rand() * 0.68) * (1 - 0.42 * d / radius) });
+    }
+  };
+  for (const rings of WATER_POLYGONS) for (const ring of rings) {
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const a = ring[j], b = ring[i];
+      if (Math.max(a.x, b.x) < 3590 || Math.min(a.x, b.x) > 4150 ||
+          Math.max(a.z, b.z) < 350 || Math.min(a.z, b.z) > 620) continue;
+      const n = Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / step);
+      for (let k = 0; k < n; k++) {
+        const x = a.x + (b.x - a.x) * k / n, z = a.z + (b.z - a.z) * k / n;
+        if (x < 3590 || x > 4150 || z < 350 || z > 620) continue;
+        const u = Math.floor(x / step), v = Math.floor(z / step);
+        for (let p = u - 2; p <= u + 2; p++) for (let q = v - 2; q <= v + 2; q++) grid.add(p * stride + q);
+        if (plant) reeds(x, z);
+      }
+    }
+  }
+  // A single layer below the walks, lawn and parking lots. Use the same
+  // pool-height mask and shore colours as Argo, fading to grass uphill.
+  const pos = [], coords = [];
+  const vertex = (x, z) => {
+    // The fishing deck meets the bank nearly flush. Keep its planks clear.
+    const height = THREE.MathUtils.lerp(0.012, lift, THREE.MathUtils.smoothstep(dockDistance(x, z), 6, 9));
+    pos.push(x, height, z);
+    const level = waterLevel(x, z) ?? riverbedHeight(x, z);
+    coords.push(level, 1 - THREE.MathUtils.smoothstep(riverbedHeight(x, z) - level, 0.52, 1.48));
+  };
+  for (const key of grid) {
+    const x = Math.floor(key / stride) * step, z = (key % stride) * step;
+    vertex(x, z); vertex(x, z + step); vertex(x + step, z);
+    vertex(x + step, z); vertex(x, z + step); vertex(x + step, z + step);
+  }
+  const ground = new THREE.BufferGeometry();
+  ground.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  ground.setAttribute('uv', new THREE.Float32BufferAttribute(coords, 2));
+  ground.setAttribute('rootShade', new THREE.BufferAttribute(new Float32Array(pos.length / 3), 1));
+  ground.computeVertexNormals();
+  return { ground, clumps };
+}
+
 // `yards`: the whole city's lawns, driveways and curb cuts (yards.js allYards), or none to stream them square by square
 // (a change to how the yards are sorted into their looks raises YARDS_LOOK, so the tiles a play saved are made again)
 const YARDS_LOOK = 4; // 4: the Diag's stone square and its walks
@@ -2067,15 +2127,17 @@ function buildCityGrid(scene, yards = null) {
     }
     return out;
   };
-  // Below the trails and just above the yards. Only this reach needs the waterline shader.
+  // These two reaches use the waterline shader.
   const W = woodsTrees();
   const bank = cascadeBanks(LIFT.lawn + 0.01, waterLevel, riverbedHeight, WATER_POLYGONS, W);
   const shore = createParkLawnMaterial(false, null, true);
   // Allow for interpolation across the drops. Leave the deeper riverbed visible.
   shore.maskNode = positionWorld.y.greaterThan(uv().x.sub(0.30));
-  mergeInto([bank.ground], shore);
-  if (TIER.name === 'full' || TIER.name === 'light') {
+  const plant = TIER.name === 'full' || TIER.name === 'light', gallup = gallupBanks(plant);
+  mergeInto([bank.ground, gallup.ground], shore);
+  if (plant) {
     plantCascadeBanks(group, { waterLevel, riverbedHeight, onTrail: onB2B, bank,
+      otherBanks: [['Gallup', gallup.clumps]],
       lift: LIFT.lawn, dormant: cityUniforms.uLawnDormant, wind: treeWind });
   }
   // The lawn down the rest of the river's banks, drawn whole.

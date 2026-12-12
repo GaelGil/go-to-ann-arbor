@@ -16,7 +16,7 @@ import {
   BLOCKS,
   LANDMARK_SITES
 } from './city-config.js';
-import { cityUniforms, createSteamMaterial, createTreeGrateMaterial } from './tsl-materials.js';
+import { bakeWoodsFloor, cityUniforms, createSteamMaterial, createTreeGrateMaterial } from './tsl-materials.js';
 import { createTreeField, createShrubs } from './trees.js';
 import { b2bNearest, B2B_TREAD } from './b2b-route.js';
 import { log } from '../lamp-game.js';
@@ -50,76 +50,6 @@ function nearBuildings(cx, cz) {
     }
   }
   return buildingCells.get(cx + ',' + cz) || [];
-}
-
-// Lamp: the floor of the woods: under each tree of a wood (yards.js woodsTrees kind 0, and the canopy's own woods
-// away from buildings, as the understory has them) a ragged patch of fallen leaves, dead wood and low brush 4 to 6 m
-// across, laid just over the lawn on the slope of the ground there, the patches running together under a wood so its floor is brown and
-// dark green rather than the mown lawn round the houses. [x, z, r, ...]; drawn within 220 m
-let woodsFloorTexture = null;
-function woodsFloor(list) {
-  if (!woodsFloorTexture) {
-    const c = document.createElement('canvas');
-    c.width = c.height = 128;
-    const g = c.getContext('2d');
-    let seed = 7;
-    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-    // a ragged blob: overlapping blotches, densest in the middle, mostly the shaded dark greens of low brush and
-    // ground cover, with some of last year's leaves
-    for (let k = 0; k < 160; k++) {
-      const a = rnd() * Math.PI * 2, d = Math.sqrt(rnd()) * 46, r = 5 + rnd() * 14;
-      const v = rnd();
-      g.fillStyle = v < 0.7 ? `rgb(${44 + rnd() * 18},${60 + rnd() * 20},${28 + rnd() * 12})`
-        : v < 0.88 ? `rgb(${58 + rnd() * 16},${70 + rnd() * 16},${34 + rnd() * 10})` : `rgb(${84 + rnd() * 20},${72 + rnd() * 16},${48 + rnd() * 12})`;
-      g.beginPath();
-      g.arc(64 + Math.cos(a) * d, 64 + Math.sin(a) * d, r, 0, Math.PI * 2);
-      g.fill();
-    }
-    woodsFloorTexture = new THREE.CanvasTexture(c);
-    woodsFloorTexture.colorSpace = THREE.SRGBColorSpace;
-  }
-  const n = list.length / 3;
-  const mat = new THREE.MeshStandardNodeMaterial({ map: woodsFloorTexture, alphaTest: 0.5, roughness: 1, metalness: 0 });
-  const mesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), mat, n);
-  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), q2 = new THREE.Quaternion(), p = new THREE.Vector3(),
-    sc = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), nrm = new THREE.Vector3(), tint = new THREE.Color();
-  // (kept off the sidewalk: a patch no wider than its distance in from the block's sidewalk ring allows)
-  const SIDEWALK = GEO.frame?.sidewalk || 4.6;
-  const inFromCurb = (x, z) => {
-    const b = blockAt(x, z);
-    if (!b) return 0;
-    let d = Infinity;
-    const P = b.poly;
-    for (let a = 0, c = P.length - 1; a < P.length; c = a++) {
-      const ax = P[c].x, az = P[c].z, ex = P[a].x - ax, ez = P[a].z - az, L = ex * ex + ez * ez || 1;
-      const t = Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / L));
-      d = Math.min(d, Math.hypot(x - ax - t * ex, z - az - t * ez));
-    }
-    return d - SIDEWALK - 0.4;
-  };
-  let kept = 0;
-  for (let i = 0; i < n; i++) {
-    const x = list[i * 3], z = list[i * 3 + 1], r = list[i * 3 + 2];
-    const size = Math.min(8 + r * 4, 2 * inFromCurb(x, z));
-    if (size < 3) continue;
-    // the ground's slope there, from its heights a couple of metres either way
-    const hx = groundHeight(x + 2, z) - groundHeight(x - 2, z), hz = groundHeight(x, z + 2) - groundHeight(x, z - 2);
-    nrm.set(-hx / 4, 1, -hz / 4).normalize();
-    q.setFromUnitVectors(up, nrm).multiply(q2.setFromAxisAngle(up, r * 97));
-    mesh.setMatrixAt(kept, m4.compose(p.set(x, groundHeight(x, z) + LIFT.lawn + LIFT.over, z), q, sc.set(size, 1, size)));
-    mesh.setColorAt(kept++, tint.setScalar(0.8 + ((r * 31.7) % 1) * 0.3));
-  }
-  mesh.count = kept;
-  mesh.instanceMatrix.needsUpdate = true;
-  mesh.instanceColor.needsUpdate = true;
-  mesh.computeBoundingSphere();
-  mesh.name = 'WoodsFloor';
-  mesh.receiveShadow = true;
-  mesh.userData.cullDistance = 220;
-  mesh.userData.fixedCount = true; // (fewer patches than it was made for: still cut into squares and culled, scene-culling.js)
-  mesh.userData.terrain = 'set';
-  log(`[trees] woods floor: ${kept} patches (${n - kept} by a sidewalk left out)`);
-  return mesh;
 }
 
 // Instanced street furniture, traffic signals, trees and nearby light pools.
@@ -199,6 +129,38 @@ function createWalkSignalMaterial(clock) {
     return mix(hand, color(0xf4f9ff), isWalk);
   })();
   return mat;
+}
+
+// Clearance to a mapped path edge within six metres, wider than the
+// largest shrub. Only needed while planting, never in the frame loop.
+function trailClearance(trails) {
+  const cells = new Map(), key = (i, j) => i * 100003 + j;
+  for (const path of trails || []) {
+    const half = path[1] / 2, pad = half + 6;
+    for (let i = 2; i + 3 < path.length; i += 2) {
+      const x = path[i], z = path[i + 1], bx = path[i + 2], bz = path[i + 3];
+      const dx = bx - x, dz = bz - z, length2 = dx * dx + dz * dz;
+      if (length2 < 0.0025) continue;
+      const segment = { x, z, dx, dz, length2, half };
+      const x0 = Math.floor((Math.min(x, bx) - pad) / 16), x1 = Math.floor((Math.max(x, bx) + pad) / 16);
+      const z0 = Math.floor((Math.min(z, bz) - pad) / 16), z1 = Math.floor((Math.max(z, bz) + pad) / 16);
+      for (let a = x0; a <= x1; a++) for (let b = z0; b <= z1; b++) {
+        const k = key(a, b);
+        if (!cells.has(k)) cells.set(k, []);
+        cells.get(k).push(segment);
+      }
+    }
+  }
+  return (x, z) => {
+    const list = cells.get(key(Math.floor(x / 16), Math.floor(z / 16)));
+    let d = 6;
+    if (list) for (const s of list) {
+      const u = x - s.x, v = z - s.z;
+      const t = Math.max(0, Math.min(1, (u * s.dx + v * s.dz) / s.length2));
+      d = Math.min(d, Math.sqrt((u - t * s.dx) ** 2 + (v - t * s.dz) ** 2) - s.half);
+    }
+    return d;
+  };
 }
 
 function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStructure = null, draftedYard = [], keepOut = []) {
@@ -948,18 +910,69 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
   const furnMat = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.62, metalness: 0.1 });
 
   const RED = 0xb3261e, SILVER = 0xc9ccd0, WOOD = 0x8a5a36, IRON = 0x2b2e32, GREEN = 0x2f4a38, STONE = 0x8d9095;
+  // One shared shape per kind, including the gaps. Keep the seats at 47 cm and
+  // the end frames outside all three sitting positions (seats.js).
+  const fineFurniture = TIER.name === 'full' || TIER.name === 'light';
+  function parkBench() {
+    const parts = [];
+    const rail = (x, y0, z0, y1, z1, w, depth) => {
+      const tilt = Math.atan2(z1 - z0, y1 - y0);
+      const bar = new THREE.BoxGeometry(w, Math.hypot(y1 - y0, z1 - z0), depth).rotateX(tilt);
+      parts.push(furnPart(bar, IRON, x, (y0 + y1) / 2, (z0 + z1) / 2));
+    };
+    // Weathered cedar. The back slopes away from the sitter.
+    const boards = [0x95552e, 0xac663a, 0x995f37, 0xb07341];
+    for (let i = 0; i < 4; i++) parts.push(fBox(1.8, 0.043, 0.092, boards[i], 0, 0.427, -0.162 + i * 0.108));
+    for (let i = 0; i < 3; i++) {
+      const plank = new THREE.BoxGeometry(1.8, 0.102, 0.04).rotateX(-0.16);
+      parts.push(furnPart(plank, boards[i], 0, 0.593 + i * 0.12, -0.201 - i * 0.0194));
+    }
+    parts.push(fBox(1.57, 0.06, 0.044, IRON, 0, 0.335, -0.12));
+    for (const x of [-0.778, 0.778]) {
+      parts.push(fBox(0.066, 0.059, 0.451, IRON, x, 0.368, -0.017));
+      for (const s of [-1, 1]) {
+        rail(x, 0.02, s * 0.179, 0.39, s * 0.114, 0.061, 0.055);
+        parts.push(fBox(0.092, 0.032, 0.106, IRON, x, 0, s * 0.179));
+      }
+      rail(x, 0.4, -0.208, 0.875, -0.277, 0.05, 0.044);
+      rail(x, 0.46, 0.141, 0.637, 0.156, 0.042, 0.043);
+      parts.push(fBox(0.059, 0.038, 0.404, IRON, x, 0.627, -0.02));
+    }
+    return mergeGeometries(parts);
+  }
+  function parkBin() {
+    // Revolve the foot, rolled lip and inside of the opening. Shading is
+    // baked into the ribs and the inside, including the unlit bottom.
+    const profile = [
+      [0, 0, IRON], [0.246, 0, IRON], [0.265, 0.08, IRON], [0.268, 0.105, GREEN],
+      [0.28, 0.79, GREEN], [0.3, 0.84, IRON],
+      [0.3, 0.898, 0x414942], [0.276, 0.937, 0x596059], [0.181, 0.94, 0x343d38],
+      [0.161, 0.913, 0x101112], [0.161, 0.74, 0x050607], [0, 0.74, 0x050607]
+    ];
+    const geo = new THREE.LatheGeometry(profile.map(([r, y]) => new THREE.Vector2(r, y)), 20);
+    const colors = profile.map(([, , hex]) => new THREE.Color(hex));
+    const n = geo.attributes.position.count, col = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      const j = i % profile.length;
+      const rib = (j === 3 || j === 4) && Math.floor(i / profile.length) % 2;
+      const c = colors[j], light = rib ? 0.36 : 1;
+      col.set([c.r * light, c.g * light, c.b * light], i * 3);
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    return geo;
+  }
   const FURN_SHAPES = {
     hydrant: mergeGeometries([
       fCyl(0.17, 0.19, 0.08, RED, 0, 0, 0), fCyl(0.12, 0.13, 0.56, RED, 0, 0.08, 0), fCyl(0.16, 0.16, 0.05, RED, 0, 0.62, 0),
       fCyl(0.06, 0.13, 0.1, SILVER, 0, 0.67, 0), fCyl(0.03, 0.03, 0.05, SILVER, 0, 0.77, 0, 5),
       fNozzle(0.045, 0.34, SILVER, 0, 0.45, 0, 0), fNozzle(0.07, 0.2, SILVER, 0, 0.42, 0.1, Math.PI / 2)
     ]),
-    bench: mergeGeometries([
+    bench: fineFurniture ? parkBench() : mergeGeometries([
       fBox(1.8, 0.05, 0.42, WOOD, 0, 0.42, 0), fBox(1.8, 0.32, 0.04, WOOD, 0, 0.55, -0.22),
       fBox(0.06, 0.45, 0.46, IRON, -0.78, 0, -0.02), fBox(0.06, 0.45, 0.46, IRON, 0.78, 0, -0.02),
       fBox(0.06, 0.5, 0.04, IRON, -0.78, 0.42, -0.24), fBox(0.06, 0.5, 0.04, IRON, 0.78, 0.42, -0.24)
     ]),
-    trash: mergeGeometries([fCyl(0.28, 0.26, 0.88, GREEN, 0, 0, 0, 12), fCyl(0.3, 0.3, 0.06, IRON, 0, 0.88, 0, 12)]),
+    trash: fineFurniture ? parkBin() : mergeGeometries([fCyl(0.28, 0.26, 0.88, GREEN, 0, 0, 0, 12), fCyl(0.3, 0.3, 0.06, IRON, 0, 0.88, 0, 12)]),
     table: mergeGeometries([
       fBox(1.8, 0.05, 0.76, WOOD, 0, 0.72, 0), fBox(1.8, 0.04, 0.26, WOOD, 0, 0.42, 0.62), fBox(1.8, 0.04, 0.26, WOOD, 0, 0.42, -0.62),
       fBox(0.08, 0.72, 0.08, IRON, -0.7, 0, 0), fBox(0.08, 0.72, 0.08, IRON, 0.7, 0, 0),
@@ -1544,6 +1557,12 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
     return true;
   });
   log(`[trees] off the Border to Border Trail: ${offTrail} left out, ${steppedOff} stepped clear of it`);
+  // The park and woodland fill comes from a canopy map. Branches can
+  // cross the walk, trunks can't. Leave all surveyed and yard trees alone.
+  let clearance = trailClearance(GEO.trails);
+  const beforeWalks = keptTrees.length;
+  keepWhere(keptTrees, (t) => !t.wild || !t.likeStreet || t.height || t.surveyedPark || t.champion || clearance(t.x, t.z) >= 0.6);
+  log(`[trees] ${beforeWalks - keptTrees.length} fill trees kept off park paths`);
   // every tree's crown from above (x, z, radius), for the town's picture under the far ground (outskirts.js paintTown)
   const canopy = new Float32Array(keptTrees.length * 3);
   keptTrees.forEach((t, i) => {
@@ -1564,7 +1583,7 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
     const W = woodsTrees(), bushes = [], floor = [];
     const greens = [0x3d5c2a, 0x4a6a30, 0x557236, 0x3a5528, 0x5e7a3a];
     // (Lamp: a wood's tree has its brush: a bush or a clump of saplings, and a second, smaller one round it from the
-    // first in most, and the floor of leaves and brush under it, not the mown lawn: woodsFloor below)
+    // first in most, and the floor of leaves and brush under it, not the mown lawn: bakeWoodsFloor below)
     const brush = (x0, z0, r, second) => {
       for (let k = 0; k < (second ? 2 : 1); k++) {
         const a = r * 40 + k * 2.4, d = 1.6 + ((r * 7.3 + k * 0.37) % 1) * 2.6, x = x0 + Math.cos(a) * d, z = z0 + Math.sin(a) * d;
@@ -1577,7 +1596,7 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
       if (W[i + 2] !== 0) continue;
       const x0 = W[i], z0 = W[i + 1];
       const r = Math.abs(Math.sin(x0 * 12.9898 + z0 * 78.233) * 43758.5453) % 1;
-      floor.push(x0, z0, r);
+      floor.push(x0, z0);
       if (r > 0.85) continue;
       brush(x0, z0, r, r < 0.6);
     }
@@ -1631,11 +1650,12 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
         for (const o of fillCells.get((cx + a) + ',' + (cz + c)) || []) if (o !== t && (o.x - t.x) ** 2 + (o.z - t.z) ** 2 < 100 && ++n >= 3) break;
       }
       if (n < 3 || nearBuilding(t.x, t.z)) continue;
-      floor.push(t.x, t.z, r);
+      floor.push(t.x, t.z);
       if (r > 0.85) continue;
       brush(t.x, t.z, r, r < 0.5);
       wildLots++;
     }
+    keepWhere(bushes, (b) => clearance(b.x, b.z) >= Math.max(b.w, b.len) / 2 + 0.15);
     // (Lamp: none on the Border to Border Trail: a bush whose spread reaches within 0.4 m of its tread's edge is left
     // out, as the trees beside it are stepped off it above)
     let offPath = 0;
@@ -1655,10 +1675,11 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
       group.add(under);
       console.info(`[streetDetails] ${bushes.length} bushes under the woods`);
     }
-    if (floor.length) group.add(woodsFloor(floor));
+    bakeWoodsFloor(floor);
   }
   sidewalkTreePositions = sidewalkTreePositions.filter((t) => treeField.sites.has(t));
   console.info(`[streetDetails] ${treeField.stats.trees} trees (${sidewalkTreePositions.length} street trees)`);
+  clearance = null; // let the planting grid go, even when other callbacks here live on
 
   const grateMat = createTreeGrateMaterial();
   const pitCurbMat = new THREE.MeshStandardNodeMaterial({ color: 0x484642, roughness: 0.88 });

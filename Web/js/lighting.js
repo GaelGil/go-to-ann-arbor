@@ -2,9 +2,12 @@ import * as THREE from 'three/webgpu';
 import {
   Fn,
   float,
+  vec2,
   vec3,
   vec4,
   uniform,
+  time,
+  texture,
   mix,
   fog,
   pmremTexture,
@@ -31,6 +34,96 @@ import { hot } from '../lamp-game.js';
 import { TIER } from './device-tier.js';
 import { weatherPreset } from './weather.js';
 import { setClockPreset } from './game-clock.js';
+
+// Periodic cloud heights and fine erosion in RG, the slopes of the cloud
+// tops in BA. Computed once so a changing sun can light the same banks of
+// cumulus without tracing a volume for every pixel of a reflection.
+function cloudField() {
+  const n = 512, data = new Uint8Array(n * n * 4);
+  let seed = 4171;
+  const rand = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+  const values = Float32Array.from({ length: 256 * 256 }, () => rand() * 2 - 1);
+  const noise = (u, v, size) => {
+    const x = u * size, y = v * size, ix = Math.floor(x), iy = Math.floor(y);
+    const a = ix & (size - 1), b = (ix + 1) & (size - 1);
+    const p = (iy & (size - 1)) * 256, q = ((iy + 1) & (size - 1)) * 256;
+    const dx = x - ix, dy = y - iy;
+    const s = dx * dx * (3 - 2 * dx), t = dy * dy * (3 - 2 * dy);
+    return (values[p + a] * (1 - s) + values[p + b] * s) * (1 - t)
+      + (values[q + a] * (1 - s) + values[q + b] * s) * t;
+  };
+  const byte = (x) => Math.min(255, Math.max(0, Math.round(x * 255)));
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const k = (j * n + i) * 4, u = i / n, v = j / n;
+    const x = u + noise(u, v, 8) * 0.017, z = v + noise(v, u, 16) * 0.008;
+    // Rounded billows with a scalloped outline, in clusters of different sizes.
+    let d = 2;
+    const cx = Math.floor(x * 24), cz = Math.floor(z * 24);
+    for (let a = cx - 1; a <= cx + 1; a++) for (let b = cz - 1; b <= cz + 1; b++) {
+      const h = ((a + 24) % 24 + ((b + 24) % 24) * 24) * 2;
+      const dx = x * 24 - a - 0.5 - 0.43 * values[h], dz = z * 24 - b - 0.5 - 0.43 * values[h + 1];
+      d = Math.min(d, dx * dx + dz * dz);
+    }
+    const patch = noise(x, z, 4) * 0.21 + noise(x, z, 8) * 0.19 + noise(x, z, 16) * 0.12;
+    const ripple = noise(x, z, 32) * 0.52 + noise(u, v, 64) * 0.3 + noise(u, v, 128) * 0.18;
+    data[k] = byte(0.5 + patch + (0.21 - d) * 0.34 + ripple * 0.082);
+    data[k + 1] = byte(0.5 + ripple * 0.58);
+  }
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const k = (j * n + i) * 4;
+    const dx = data[(j * n + (i + 2) % n) * 4] - data[(j * n + (i + n - 2) % n) * 4];
+    const dz = data[(((j + 2) % n) * n + i) * 4] - data[(((j + n - 2) % n) * n + i) * 4];
+    data[k + 2] = byte(0.5 - dx / 110);
+    data[k + 3] = byte(0.5 - dz / 110);
+  }
+  const map = new THREE.DataTexture(data, n, n);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.magFilter = THREE.LinearFilter;
+  map.minFilter = THREE.LinearMipmapLinearFilter;
+  map.generateMipmaps = true;
+  map.needsUpdate = true;
+  return map;
+}
+
+function cloudLight(field, ray, sun, cover, density, sky, bright) {
+  const haze = smoothstep(0.02, 0.31, ray.y);
+  const plane = ray.xz.mul(0.115).div(ray.y.max(0.055));
+  const drift = vec2(0.00053, 0.00019).mul(time);
+  const u = plane.add(drift).add(vec2(0.147, 0.235));
+  const fine = texture(field, u.mul(3.6).sub(drift.mul(0.9))).g.sub(0.5);
+  const storm = smoothstep(0.58, 0.96, cover);
+  const threshold = float(0.99).sub(cover.mul(0.94)).sub(fine.mul(0.22)).sub(storm.mul(0.09));
+  const noon = smoothstep(0.08, 0.77, sun.y);
+  const sunlit = mix(vec3(2.8, 1.09, 0.54), vec3(1.86, 1.78, 1.63), noon)
+    .mul(smoothstep(-0.07, 0.18, sun.y)).mul(storm.mul(-0.82).add(1));
+  // (the skylight under them fades as the sun goes down: undimmed, clouds glowed white against a blue-hour or
+  // midnight sky)
+  const fill = mix(vec3(0.31, 0.27, 0.36), vec3(0.32, 0.47, 0.67), noon).mul(smoothstep(-0.18, 0.2, sun.y).mul(0.97).add(0.03));
+  const towards = max(ray.dot(sun), 0);
+  const lightStep = sun.xz.mul(0.031);
+  // March from the base to the tops. We see sunlit sides in the gaps and
+  // cool undersides overhead. Thin edges scatter more light toward the sun.
+  let through = float(1), scatter = vec3(0);
+  for (let i = 0; i < 6; i++) {
+    const h = i / 5;
+    const pos = u.add(plane.mul((h - 0.5) * 0.12));
+    const shape = texture(field, pos);
+    const depth = shape.r.sub(threshold).sub((h - 0.3) ** 2 * 0.26);
+    const optical = smoothstep(-0.045, 0.135, depth).mul(density).mul(1.32).min(0.98);
+    const litSide = shape.ba.sub(0.5).dot(sun.xz).mul(1.6).add(h * 0.81 + 0.2).clamp();
+    const ahead = texture(field, pos.add(lightStep)).r.sub(threshold);
+    const shadow = smoothstep(0.02 + h * 0.15, 0.28 + h * 0.15, ahead);
+    const beam = litSide.mul(shadow.mul(-0.78).add(1)).add(towards.pow(10).mul(depth.mul(-4).add(1).max(0)).mul(0.66));
+    const light = fill.mul(depth.mul(-1.1).add(1).max(0.52)).add(sunlit.mul(beam));
+    scatter = scatter.add(light.mul(through.mul(optical)));
+    through = through.mul(optical.oneMinus());
+  }
+  const alpha = through.oneMinus();
+  const aerial = haze.mul(0.78).add(0.22).mul(smoothstep(0.012, 0.08, ray.y)).mul(smoothstep(0, 0.1, cover));
+  // (scaled with the sky's exposure: at night the sky's sun stands where the moon is, high up, and clouds lit by it
+  // as by day glowed white against the dark)
+  return sky.mul(alpha.mul(aerial).oneMinus()).add(scatter.mul(aerial).mul(bright));
+}
 
 // Lamp: the lighting systems made, kept through a change of this file (lamp-game.js, "Changes while it's played"), so
 // a new TIME_PRESETS is put on the sky at once (the end of this file).
@@ -306,6 +399,9 @@ class LightingSystem {
     this.sky.cloudCoverage.value = 0.36;
     this.sky.cloudDensity.value = 0.38;
     this.sky.cloudElevation.value = 0.52;
+    const clouds = TIER.name === 'full' || TIER.name === 'light' ? cloudField() : null;
+    this.cloudCover = clouds ? uniform(0.36) : this.sky.cloudCoverage;
+    if (clouds) this.sky.cloudCoverage.value = 0;
 
     // Calibrate SkyMesh raw radiance (EE=1000 * 0.04) into standard exposure=1.0 HDR range
     this.uSkyExposure = uniform(0.148);
@@ -313,12 +409,14 @@ class LightingSystem {
     this.uNightSkyColor = uniform(new THREE.Color(0x0b1528));
     const rawSkyNode = this.sky.material.colorNode;
     this.sky.material.colorNode = Fn(() => {
-      const altitude = normalize(positionWorld.sub(cameraPosition)).y;
+      const ray = normalize(positionWorld.sub(cameraPosition));
+      const altitude = ray.y;
       const horizon = smoothstep(0.0, 0.38, altitude).oneMinus();
       const dayCol = rawSkyNode.rgb.mul(this.uSkyExposure).mul(mix(vec3(0.74, 0.87, 1.0), vec3(1.0), horizon));
       // Use the preset's twilight colour low in the sky. It fades up into a darker zenith.
       const dusk = mix(this.uNightSkyColor, cityUniforms.uSkyHorizonColor.mul(0.58), horizon.mul(horizon));
-      const finalSky = mix(dayCol, dusk, this.uNightFactor);
+      const day = clouds ? cloudLight(clouds, ray, normalize(this.sky.sunPosition), this.cloudCover, this.sky.cloudDensity, dayCol, this.uSkyExposure.div(0.145).min(1.1).mul(this.uNightFactor.mul(-0.8).add(1))) : dayCol;
+      const finalSky = mix(day, dusk, this.uNightFactor);
       return vec4(finalSky, float(1.0));
     })();
 
@@ -463,7 +561,7 @@ class LightingSystem {
     this.sky.rayleigh.value = p.rayleigh;
     this.sky.mieCoefficient.value = p.mieCoefficient;
     this.sky.mieDirectionalG.value = p.mieDirectionalG;
-    this.sky.cloudCoverage.value = p.cloudCoverage;
+    (this.cloudCover || this.sky.cloudCoverage).value = p.cloudCoverage;
     this.sky.cloudDensity.value = p.cloudDensity;
     // the sky's sun where the sun really is under "Now" (the light keeps its floor above the horizon: presetForSun)
     this.sky.sunPosition.value.copy(p.skySunDir || p.sunDir);

@@ -168,6 +168,38 @@ cityUniforms.litterMap ??= (() => {
   tex.needsUpdate = true;
   return tex;
 })();
+// Woodland soil belongs on the grass itself. A separate plane under every
+// tree would emerge from a slope or cover the paving when the ground bends.
+function woodsMap() {
+  if (!cityUniforms.woodsMap) {
+    const n = 2048;
+    const map = new THREE.DataTexture(new Uint8Array(n * n), n, n, THREE.RedFormat);
+    map.magFilter = map.minFilter = THREE.LinearFilter;
+    map.name = 'WoodsFloor';
+    map.needsUpdate = true;
+    cityUniforms.woodsMap = map;
+  }
+  return cityUniforms.woodsMap;
+}
+
+// After createTreeField has set the canopy bounds, splat the woods and
+// unbroken canopy onto the same area, at twice the resolution per axis.
+function bakeWoodsFloor(centres) {
+  const map = woodsMap(), { data, width: n } = map.image;
+  const box = cityUniforms.uLitterBox.value;
+  data.fill(0);
+  const add = (i, w) => { data[i] = Math.min(255, data[i] + Math.round(255 * w)); };
+  for (let k = 0; k < centres.length; k += 2) {
+    const x = (centres[k] - box.x) * box.z * n - 0.5, z = (centres[k + 1] - box.y) * box.w * n - 0.5;
+    const u = Math.floor(x), v = Math.floor(z);
+    if (u < 0 || v < 0 || u + 1 >= n || v + 1 >= n) continue;
+    const fx = x - u, fz = z - v, i = v * n + u;
+    add(i, (1 - fx) * (1 - fz)); add(i + 1, fx * (1 - fz));
+    add(i + n, (1 - fx) * fz); add(i + n + 1, fx * fz);
+  }
+  map.needsUpdate = true;
+}
+
 // lawns go dormant through the second half of November, stay straw until mid March and green up by mid April
 onSeason((day) => {
   cityUniforms.uLawnDormant.value = day >= 200 ? Math.min(1, Math.max(0, (day - 318) / 22)) : Math.min(1, Math.max(0, (108 - day) / 34));
@@ -2588,6 +2620,47 @@ function asphaltGrain() {
   return texture(map, positionWorld.xz.mul(100 / size)).r.sub(0.5);
 }
 
+// Walks through parks (golf.js). The joints follow the walk, but the stone
+// and the damp patches stay in world space through bends and junctions.
+function createTrailMaterials() {
+  const walk = attribute('walk', 'vec2'), side = abs(walk.x);
+  const grit = asphaltGrain(); // one mipmapped field shared by all three surfaces
+  const patch = noise2D(positionWorld.xz.mul(0.57));
+  const fleck = noise2D(positionWorld.xz.mul(4.7)).sub(0.5);
+  const edge = side.add(fleck.mul(0.16)).add(grit.mul(0.12));
+  const damp = smoothstep(0.08, 0.95, cityUniforms.uRoadWetness).mul(patch.mul(0.55).add(0.45));
+  const surface = (albedo, relief, roughness) => {
+    const mat = new THREE.MeshStandardNodeMaterial();
+    mat.colorNode = albedo.mul(float(1).sub(damp.mul(0.34)));
+    mat.roughnessNode = float(0.95).sub(damp.mul(roughness));
+    mat.normalNode = bumpNormal(relief);
+    return mat;
+  };
+  // Trowelled borders, a recessed cut and a lighter lip on each pour.
+  const joint = gridLine(walk.y, 1.83, 0.008);
+  const band = gridLine(walk.y, 1.83, 0.042).max(smoothstep(0.90, 0.95, side));
+  const pour = hash2D(vec2(floor(walk.y.div(1.83)), 6.3)).mul(0.17).add(0.91);
+  const rim = smoothstep(0.78, 1.03, edge);
+  const slab = mix(color(0x6f685e), color(0x8e8d85), patch).mul(pour)
+    .mul(grit.mul(0.61).add(fleck.mul(0.14)).add(1))
+    .mul(band.mul(0.13).add(1).sub(joint.mul(0.84)));
+  const concrete = surface(mix(slab, color(0x584c36), rim.mul(0.7)),
+    grit.mul(0.0026).sub(joint.mul(0.006)), 0.43);
+  // Packed soil worn pale down the middle, with darker broken margins;
+  // asphalt loses binder at the edges and darkens in the wheel tracks.
+  const earth = mix(color(0x675039), color(0x98805c), patch)
+    .mul(grit.mul(1.15).add(fleck.mul(0.37)).add(1));
+  const dirt = surface(mix(earth, color(0x51452e), smoothstep(0.47, 1.07, edge.add(fleck.mul(0.39)))),
+    grit.mul(0.009).add(fleck.mul(0.012)), 0.21);
+  // Let a ragged fringe of the underlying grass show through up close.
+  dirt.maskNode = edge.add(fleck.mul(0.12)).lessThan(1.0);
+  const worn = float(1).sub(smoothstep(0.04, 0.28, abs(side.sub(0.36))));
+  const tar = mix(color(0x3a3a3b), color(0x525150), patch)
+    .mul(grit.mul(0.87).add(fleck.mul(0.17)).add(1).sub(worn.mul(0.15)));
+  const asphalt = surface(mix(tar, color(0x70685b), rim.mul(0.72)), grit.mul(0.005), 0.55);
+  return [concrete, dirt, asphalt];
+}
+
 /**
  * Unified Manhattan Roadway Asphalt, Footprint-Filtered Aggregate `bumpNormal`, Scattered Manholes, Wear & Repairs
  * (block cracking, tar-sealed utility-cut patches & trenches, potholes, tar snakes, oil drips, exposed stone chips, a
@@ -4082,7 +4155,18 @@ function createParkLawnMaterial(isMeadow = false, mown = null, bank = false) {
     const shaded = mown ? lawn : mix(lawn, mix(color(0x3b3826), color(0x2d3f21), midClover).mul(macroPatch.mul(0.3).add(0.85)),
       smoothstep(0.4, 1.0, under).mul(0.62));
     // (even the densest drifts thinned as the last leaves are raked up)
-    const grass = TIER.name === 'phone' || TIER.name === 'slow' ? lawn : mix(shaded, leafCol, litter.mul(smoothstep(0.0, 0.72, cover)));
+    const lean = TIER.name === 'phone' || TIER.name === 'slow';
+    let ground = lean ? lawn : shaded;
+    if (!mown && !bank && TIER.name !== 'phone') {
+      const soilUV = wp.sub(box.xy).add(slow.mul(1.9)).mul(box.zw);
+      const woods = texture(woodsMap(), soilUV).r;
+      const bits = midClover.mul(0.48).add(microBlade.mul(0.32)).add(b2.mul(0.2));
+      const matting = smoothstep(0.075, 0.57, woods.mul(bits.mul(1.5).add(0.3)));
+      const earth = mix(color(0x4d3827), color(0x3d4922), smoothstep(0.22, 0.76, bits))
+        .mul(macroPatch.mul(0.52).add(0.77)).mul(relief.mul(0.68).add(0.32));
+      ground = mix(ground, earth, matting.mul(0.9));
+    }
+    const grass = lean ? ground : mix(ground, leafCol, litter.mul(smoothstep(0.0, 0.72, cover)));
     if (bank) {
       // At the Cascades, follow the pool level, including the steps at each weir.
       // A broken edge of dark wet gravel, olive sedges and drier tussocks uphill.
@@ -4430,6 +4514,7 @@ export {
   _transparentEffectMRT as transparentEffectMRT,
   menorahNodes,
   cityUniforms,
+  bakeWoodsFloor,
   treeWind,
   waterDisturb,
   WATER_RIPPLES,
@@ -4458,6 +4543,7 @@ export {
   createBillboardMaterial,
   createWaterMaterial,
   createParkLawnMaterial,
+  createTrailMaterials,
   createSteamMaterial,
   createGodRayMaterial,
   createContactShadowMaterial,

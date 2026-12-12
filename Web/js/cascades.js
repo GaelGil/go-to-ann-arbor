@@ -279,7 +279,7 @@ function cascadeBanks(lift, waterLevel, riverbedHeight, water, woods) {
 
 // Sedges on the wet margin and smaller tussocks higher up. Use a separate
 // seed so adding plants never moves the existing rocks.
-function plantCascadeBanks(group, { waterLevel, riverbedHeight, onTrail, dormant, wind, bank, lift }) {
+function plantCascadeBanks(group, { waterLevel, riverbedHeight, onTrail, dormant, wind, bank, lift, otherBanks = [] }) {
   let seed = 12127;
   const rand = () => {
     seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
@@ -379,10 +379,12 @@ function plantCascadeBanks(group, { waterLevel, riverbedHeight, onTrail, dormant
     }
   }
   const m = new THREE.Object3D(), tint = new THREE.Color();
-  for (const [type, spots] of clumps.entries()) {
+  // Keep each reach independently culled. Finish both Argo meshes first
+  // so additional banks never change their random colours or placement.
+  for (const [name, sites] of [['Argo', clumps], ...otherBanks]) for (const [type, spots] of sites.entries()) {
     if (!spots.length) continue;
     const plants = new THREE.InstancedMesh(tuft(type), mat, spots.length);
-    plants.name = type ? 'Argo sedges' : 'Argo grass';
+    plants.name = name + (type ? ' sedges' : ' grass');
     plants.userData.terrain = 'set';
     plants.userData.cullDistance = 210;
     plants.receiveShadow = true;
