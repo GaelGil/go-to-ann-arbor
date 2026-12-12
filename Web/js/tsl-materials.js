@@ -3974,7 +3974,7 @@ function leafLitterTexture() {
  */
 // `mown` ({ width, lift }): a golf course's fairway, tee or green, the same grass cut closer: a touch lighter (`lift`)
 // in soft stripes `width` metres wide across its `mow` attribute's direction, so it reads as mown turf on the lawn
-function createParkLawnMaterial(isMeadow = false, mown = null) {
+function createParkLawnMaterial(isMeadow = false, mown = null, bank = false) {
   const mat = new THREE.MeshStandardNodeMaterial({
     metalness: 0.0,
     roughness: 0.86
@@ -4078,6 +4078,22 @@ function createParkLawnMaterial(isMeadow = false, mown = null) {
       smoothstep(0.4, 1.0, under).mul(0.62));
     // (even the densest drifts thinned as the last leaves are raked up)
     const grass = TIER.name === 'phone' || TIER.name === 'slow' ? lawn : mix(shaded, leafCol, litter.mul(smoothstep(0.0, 0.72, cover)));
+    if (bank) {
+      // At the Cascades, follow the pool level, including the steps at each weir.
+      // A broken edge of dark wet gravel, olive sedges and drier tussocks uphill.
+      const rise = positionWorld.y.sub(uv().x);
+      const tuft = midClover.sub(0.5).mul(0.75).add(microBlade.sub(0.5).mul(0.25)).add(slow.y.mul(0.6));
+      const line = rise.add(tuft.mul(0.62));
+      const damp = smoothstep(0.35, 2.8, line.add(slow.x.mul(1.5))).oneMinus();
+      const peat = mix(color(0x2f281f), color(0x766143), smoothstep(-0.12, 0.75, line));
+      const grit = mix(peat, color(0xa39579), smoothstep(0.61, 0.94, microBlade).mul(0.43));
+      const moss = mix(color(0x394621), color(0x787337), smoothstep(-0.38, 0.38, tuft));
+      const bankGrass = mix(grass.mul(tuft.mul(0.46).add(0.81)), moss.mul(relief), damp.mul(0.58));
+      const shore = mix(grit.mul(relief.mul(0.77).add(0.23)), bankGrass, smoothstep(0.12, 1.05, line));
+      const roots = smoothstep(0.05, 0.98, attribute('rootShade', 'float').add(tuft.mul(0.4)));
+      const mulch = mix(color(0x39321e), color(0x62532d), midClover).mul(relief);
+      return mix(grass, mix(shore, mulch, roots.mul(0.74)), uv().y);
+    }
     if (!mown) return grass;
     const angle = attribute('mow', 'float');
     const v = dot(wp, vec2(angle.sin().negate(), angle.cos())).div(mown.width);

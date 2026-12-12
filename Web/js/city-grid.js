@@ -50,7 +50,7 @@ import {
   createCurbMaterial,
   createWaterMaterial,
   createParkLawnMaterial,
-  cityUniforms,
+  cityUniforms, treeWind,
   createParkPavingMaterial,
   createIronFenceMaterial,
   createParkLampGlobeMaterial,
@@ -67,11 +67,13 @@ import { tagLot, createStripeMaterial } from './parking-stripes.js';
 import { buildPlaygrounds } from './playgrounds.js';
 import { buildGolf, buildTrails } from './golf.js';
 import { buildRiver } from './river.js';
-import { riverDepth, drawOver, streamFromSquares, riverGaps } from './terrain.js';
+import { riverDepth, riverbedHeight, waterLevel, drawOver, streamFromSquares, riverGaps } from './terrain.js';
 import { LIFT } from './ground-lifts.js';
 import { DIAG_M } from './diag-m.js';
 import { nearFootballField } from './football-fields.js';
-import { addCascadeBanks, cascadeGaps } from './cascades.js';
+import { onB2B } from './b2b-route.js';
+import { TIER } from './device-tier.js';
+import { plantCascadeBanks, cascadeBanks, cascadeGaps } from './cascades.js';
 
 // Live construction data consumed by the building and street-detail builders after buildCityGrid().
 let bigParkClearings;
@@ -2065,8 +2067,18 @@ function buildCityGrid(scene, yards = null) {
     }
     return out;
   };
-  // the lawn down the river's banks (river.js), drawn whole
-  addCascadeBanks(bankLawn, LIFT.bank);
+  // Below the trails and just above the yards. Only this reach needs the waterline shader.
+  const W = woodsTrees();
+  const bank = cascadeBanks(LIFT.lawn + 0.01, waterLevel, riverbedHeight, WATER_POLYGONS, W);
+  const shore = createParkLawnMaterial(false, null, true);
+  // Allow for interpolation across the drops. Leave the deeper riverbed visible.
+  shore.maskNode = positionWorld.y.greaterThan(uv().x.sub(0.30));
+  mergeInto([bank.ground], shore);
+  if (TIER.name === 'full' || TIER.name === 'light') {
+    plantCascadeBanks(group, { waterLevel, riverbedHeight, onTrail: onB2B, bank,
+      lift: LIFT.lawn, dormant: cityUniforms.uLawnDormant, wind: treeWind });
+  }
+  // The lawn down the rest of the river's banks, drawn whole.
   if (bankLawn.length) {
     // (Lamp: each triangle turned to face up, whichever way its block's outline runs: along a freeway some were laid
     // face down, unseen, and the town's road deck showed through as a grey strip like a sidewalk)
@@ -2127,7 +2139,6 @@ function buildCityGrid(scene, yards = null) {
   // The river sunk into its banks, with its bridges (river.js)
   const bridgeColliders = buildRiver(group, [...WATER_POLYGONS, ...cascadeGaps(), ...riverGaps()].map((rings) => flatGeo(rings, 0)), waterMat);
   // Woods (kind 0: oaks & maples, close together), park and cemetery trees (1) and yard trees (2)
-  const W = woodsTrees();
   for (let i = 0; i < W.length; i += 3) {
     const x = W[i], z = W[i + 1], kind = W[i + 2];
     const r = prand(x, z, 2);

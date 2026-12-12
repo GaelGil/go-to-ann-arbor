@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { mix, smoothstep, positionGeometry, positionWorld, mx_noise_float } from 'three/tsl';
+import { color, normalViewGeometry, positionLocal, time, vec3, mix, smoothstep, positionGeometry, positionWorld, mx_noise_float } from 'three/tsl';
 
 // The Argo Cascades: the old millrace beside Argo Dam, rebuilt in 2012 as a channel of nine drops of about a foot each
 // between rock weirs and pools, carrying paddlers from Argo Pond down to the Huron below the dam (OpenStreetMap's
@@ -209,14 +209,194 @@ function cascadeGaps() {
   });
 }
 
-// The carved channel extends beyond several mapped parks. Continue their turf
-// down both banks on the same terrain mesh so the road deck can't show between.
-function addCascadeBanks(lawn, lift) {
-  for (const g of SEGS) for (const side of [-1, 1]) {
-    const corner = (s, d) => [g.ax + g.tx * s - side * g.tz * d, lift, g.az + g.tz * s + side * g.tx * d];
-    const a = corner(-5, HALF - 3.5), b = corner(g.len + 5, HALF - 3.5);
-    const c = corner(g.len + 5, HALF + 3.5), d = corner(-5, HALF + 3.5);
-    lawn.push(...a, ...b, ...c, ...a, ...c, ...d);
+// Where the mapped water meets the carved channel the dry edge can be 6–22 m
+// from the centreline, well outside the nominal 12.5 m half width. Lay a
+// continuous apron across both edges, cut to the same terrain as the streets.
+// Its UVs carry the local pool height and a fade to ordinary park grass.
+function cascadeBanks(lift, waterLevel, riverbedHeight, water, woods) {
+  const pos = [], uv = [], step = 2;
+  const key = (x, z) => x * 10000 + z;
+  // The mapped water can end partway down the bank, short of its nominal
+  // level. Keep the ground visible there too, e.g. beside the B2B trail.
+  const edges = new Set(), shallows = [];
+  for (const rings of water) for (const ring of rings) {
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const a = ring[j], b = ring[i];
+      if (!inBox(a.x, a.z) && !inBox(b.x, b.z)) continue;
+      const n = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / step));
+      for (let k = 0; k <= n; k++) {
+        const px = a.x + (b.x - a.x) * k / n, pz = a.z + (b.z - a.z) * k / n;
+        const x = Math.round(px / step) * step, z = Math.round(pz / step) * step;
+        const { s, dist, d, tx, tz } = locate(px, pz);
+        // Between the two stretches filled by cascadeGaps, keep the exposed shore for planting.
+        if (k < n && s > 74 && s < 436 && dist > 9 && dist < 22 && riverbedHeight(px, pz) + lift < waterLevel(px, pz) - 0.14) {
+          shallows.push([px, pz, -tz * Math.sign(d), tx * Math.sign(d)]);
+        }
+        for (let u = x - step; u <= x + step; u += step)
+          for (let v = z - step; v <= z + step; v += step) edges.add(key(u, v));
+      }
+    }
+  }
+  // A soft patch of leaf mould at each tree, part of the ground itself
+  // so even on the steep bank it can't float above or cut into the slope.
+  const roots = new Map(), trees = [];
+  for (let i = 0; i < woods.length; i += 3) {
+    const x = woods[i], z = woods[i + 1];
+    if (!inBox(x, z)) continue;
+    const { s, dist } = locate(x, z);
+    if (dist > 34) continue;
+    if (s >= WALL_END + 3 && s <= LENGTH - 15 && dist <= 32 && dist >= 10) trees.push([x, z]);
+    for (let u = Math.ceil((x - 5) / step) * step; u < x + 5; u += step) {
+      for (let v = Math.ceil((z - 5) / step) * step; v < z + 5; v += step) {
+        const k = key(u, v);
+        roots.set(k, Math.max(roots.get(k) || 0, smooth(4.6, 0, Math.hypot(u - x, v - z))));
+      }
+    }
+  }
+  const shade = [];
+  const vertex = (x, z) => {
+    const { s, dist } = locate(x, z);
+    const weight = smooth(28, 20, dist) * smooth(WALL_END - 8, WALL_END + 12, s) * smooth(LENGTH, LENGTH - 15, s);
+    pos.push(x, lift, z);
+    const pool = waterLevel(x, z) ?? profile(s);
+    uv.push(edges.has(key(x, z)) ? Math.min(pool, riverbedHeight(x, z)) : pool, weight);
+    shade.push(roots.get(key(x, z)) || 0);
+  };
+  // Channel bounds padded by the bank width, on the 2 m grid.
+  for (let z = -1290; z < -1030; z += step) for (let x = 194; x < 660; x += step) {
+    const { s, dist } = locate(x + step / 2, z + step / 2);
+    if (s < HEAD - 5 || s > LENGTH + 5 || dist < 4 || dist > 30) continue;
+    vertex(x, z); vertex(x, z + step); vertex(x + step, z);
+    vertex(x + step, z); vertex(x, z + step); vertex(x + step, z + step);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setAttribute('rootShade', new THREE.Float32BufferAttribute(shade, 1));
+  g.computeVertexNormals();
+  return { ground: g, trees, shallows };
+}
+
+// Sedges on the wet margin and smaller tussocks higher up. Use a separate
+// seed so adding plants never moves the existing rocks.
+function plantCascadeBanks(group, { waterLevel, riverbedHeight, onTrail, dormant, wind, bank, lift }) {
+  let seed = 12127;
+  const rand = () => {
+    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  const turn = Math.PI * 2;
+  // A tapered blade turns out from its root, then bows at the tip. Shade
+  // the tuft as a whole, with dark bases and pale backlit tips on both faces.
+  const tuft = (tall) => {
+    const pos = [], norm = [], colors = [], index = [];
+    const point = (x, y, z, nx, nz, light) => {
+      pos.push(x, y, z);
+      norm.push(nx * 0.6, 0.8, nz * 0.6);
+      colors.push(light, light, light * 0.92);
+    };
+    for (let i = 0; i < (tall ? 13 : 12); i++) {
+      const head = tall && i < 3;
+      const a = i * 2.4 + rand() * 0.5, x = Math.cos(a), z = Math.sin(a);
+      const reach = head ? 0.1 + rand() * 0.19 : 0.23 + rand() * 0.49;
+      const h = head ? 0.86 + rand() * 0.42 : 0.93 - reach + rand() * 0.22;
+      const width = head ? 0.012 : 0.033 + rand() * 0.026;
+      const light = 0.58 + rand() * 0.65;
+      const k = pos.length / 3;
+      const blade = (d, y, w, l) => point(x * d - z * w, y, z * d + x * w, x, z, l * light);
+      for (const side of [-1, 1]) blade(0.065, -0.12, width * side, 0.17);
+      if (!tall && i >= 4) {
+        blade(reach, h, 0, 1.1);
+        index.push(k, k + 1, k + 2);
+        continue;
+      }
+      for (const side of [-1, 1]) blade(reach * 0.43, h * 0.78, width * side * 0.65, 0.6);
+      blade(reach, h, 0, 1.24);
+      index.push(k, k + 1, k + 2, k + 1, k + 3, k + 2, k + 2, k + 3, k + 4);
+      if (head) {
+        for (const side of [-1, 1]) blade(reach * 1.1, h + 0.065, 0.028 * side, 1.24);
+        blade(reach * 1.3, h + 0.19, 0, 1.9);
+        index.push(k + 4, k + 5, k + 6, k + 5, k + 7, k + 6);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geo.setIndex(index);
+    return geo;
+  };
+  const mat = new THREE.MeshStandardNodeMaterial({ side: THREE.DoubleSide, roughness: 0.94, vertexColors: true });
+  mat.colorNode = mix(color(0x839447), color(0xbe9053), dormant);
+  mat.normalNode = normalViewGeometry;
+  const tip = positionGeometry.y.max(0);
+  const gust = time.mul(1.8).sub(positionLocal.xz.dot(wind.dir).mul(0.82)).sin();
+  const sway = gust.mul(wind.strength).mul(tip).mul(tip).mul(0.042);
+  mat.positionNode = positionLocal.add(vec3(sway.mul(wind.dir.x), 0, sway.mul(wind.dir.y)));
+
+  // Find each waterline on the carved ground; the outside bends widen
+  // considerably. Leave openings at weirs, walls and along the B2B tread.
+  const clumps = [[], []];
+  for (const side of [-1, 1]) for (let s = WALL_END + 7; s < LENGTH - 13; s += 2 + rand() * 7) {
+    const g = segAt(s), [cx, cz] = along(s), nx = -g.tz * side, nz = g.tx * side;
+    let d = 6;
+    for (; d < 24; d += 0.35) {
+      const x = cx + nx * d, z = cz + nz * d;
+      if (riverbedHeight(x, z) + lift - 0.02 > waterLevel(x, z)) break;
+    }
+    if (d >= 24) continue;
+    const spread = 1.8 + rand() * 4.2, size = 0.62 + rand() * 0.58, dry = rand() < 0.18;
+    for (let i = 0; i < spread * 9; i++) {
+      const v = (rand() - rand()) * spread, u = d + (dry ? 1.9 + rand() * 4 : rand() * rand() * 3.1) + Math.sin(v) * 0.32;
+      const x = cx + nx * u + g.tx * v, z = cz + nz * u + g.tz * v;
+      const y = riverbedHeight(x, z) + lift, rise = y - waterLevel(x, z);
+      if (rise < -0.13 || rise > 4.4 || onTrail(x, z, 0.85) || onWeirRocks(x, z)) continue;
+      const tall = !dry && rise < 1.3 && rand() < 0.28;
+      const r = size * (0.65 + 0.49 * rand()) * (dry ? 0.72 : 1) * (1 - 0.35 * Math.abs(v) / spread);
+      clumps[tall ? 1 : 0].push({ x, y, z, r });
+    }
+  }
+  // Smaller patches of dry grass collect under the trunks above the waterline.
+  for (const [cx, cz] of bank.trees) {
+    const a = rand() * turn;
+    for (let j = 0; j < 12; j++) {
+      const angle = a + (rand() - rand()) * 4, d = 0.46 + rand() * rand() * 2.9;
+      const x = cx + Math.cos(angle) * d, z = cz + Math.sin(angle) * d;
+      const y = riverbedHeight(x, z) + lift;
+      if (y - waterLevel(x, z) < 0.5 || onTrail(x, z, 0.85) || onWeirRocks(x, z)) continue;
+      clumps[0].push({ x, y, z, r: 0.36 + rand() * 0.52 });
+    }
+  }
+  // Short, irregular runs on exposed silt below the nominal pool level.
+  for (const [px, pz, nx, nz] of bank.shallows) {
+    if (rand() < 0.33) continue;
+    for (let j = 0; j < 11; j++) {
+      const u = 0.08 + rand() * 1.12, v = (rand() - rand()) * 2.1;
+      const x = px + nx * u - nz * v, z = pz + nz * u + nx * v;
+      const y = riverbedHeight(x, z) + lift;
+      if (y - waterLevel(x, z) > -0.13 || onTrail(x, z, 0.85) || onWeirRocks(x, z)) continue;
+      clumps[rand() < 0.17 ? 1 : 0].push({ x, y, z, r: 0.32 + rand() * 0.44 });
+    }
+  }
+  const m = new THREE.Object3D(), tint = new THREE.Color();
+  for (const [type, spots] of clumps.entries()) {
+    if (!spots.length) continue;
+    const plants = new THREE.InstancedMesh(tuft(type), mat, spots.length);
+    plants.name = type ? 'Argo sedges' : 'Argo grass';
+    plants.userData.terrain = 'set';
+    plants.userData.cullDistance = 210;
+    plants.receiveShadow = true;
+    spots.forEach(({ x, y, z, r }, i) => {
+      m.position.set(x, y, z);
+      m.rotation.y = rand() * turn;
+      m.scale.set(r, r * (type ? 1.06 : 0.47 + rand() * 0.49), r);
+      m.updateMatrix();
+      plants.setMatrixAt(i, m.matrix);
+      const cool = rand();
+      tint.setRGB(1 - cool * 0.65, 0.8 + cool * 0.22, 0.64);
+      plants.setColorAt(i, tint.multiplyScalar(0.52 + rand() * 0.62));
+    });
+    group.add(plants);
   }
 }
 
@@ -377,4 +557,4 @@ function buildCascades(group, waterLevel, riverbedHeight, onTrail) {
   return { rocks: places.length, wall: wall.length };
 }
 
-export { addCascadeBanks, buildCascades, carveCascades, inCascades, pondDraw, chuteNear, CASCADE_ENTRY, CASCADE_START, CASCADE_FOOT, cascadeGaps, cascadeLevel, cascadeDepth, cascadeCurrent, cascadeWaveLift, nearDrop, onWeirRocks, DROPS as CASCADE_DROPS, CASCADE_WAVES };
+export { plantCascadeBanks, cascadeBanks, buildCascades, carveCascades, inCascades, pondDraw, chuteNear, CASCADE_ENTRY, CASCADE_START, CASCADE_FOOT, cascadeGaps, cascadeLevel, cascadeDepth, cascadeCurrent, cascadeWaveLift, nearDrop, onWeirRocks, DROPS as CASCADE_DROPS, CASCADE_WAVES };
