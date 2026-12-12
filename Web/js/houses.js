@@ -465,7 +465,6 @@ function createHouseWallMaterial() {
   const hasGarage = step(0.0, gd0);
   const garageDoor = box(u, gd0, gd1, fwU).mul(box(v, -0.6, 2.75, fwV)).mul(hasGarage);
   const garageTrim = box(u, gd0.sub(0.15), gd1.add(0.15), fwU).mul(box(v, -0.6, 2.9, fwV)).mul(hasGarage);
-  const garageZone = box(u, gd0.sub(0.9), gd1.add(0.9), fwU).mul(step(v, 3.3)).mul(hasGarage);
   let doorFinish;
   if (TIER.name === 'full' || TIER.name === 'light') {
     const width = gd1.sub(gd0).max(2.2);
@@ -494,15 +493,31 @@ function createHouseWallMaterial() {
   const vs = v.sub(fh);
   const row = floor(vs.div(2.8));
   const y = fract(vs.div(2.8)).mul(2.8); // meters up its storey
+  // Fit whole windows beside the garage trim. Keep the upper windows
+  // aligned with them and leave the front door centred in its own bay.
+  const entryCol = isDoorWall.mul(step(abs(col.sub(floor(n.mul(0.5)))), 0.1));
+  const start = col.mul(spacing);
+  const left = clamp(gd0.sub(0.15).sub(start), 0.0, spacing);
+  const right = clamp(start.add(spacing).sub(gd1.add(0.15)), 0.0, spacing);
+  // Use the wider end of a bay, or both ends if each has two metres.
+  const useRight = mix(step(left, right), step(0.0, x), step(2.0, min(left, right)));
+  const room = mix(left, right, useRight);
+  const fits = step(2.0, room);
+  const flank = hasGarage.mul(fits).mul(step(room.add(0.001), spacing)).mul(float(1.0).sub(entryCol));
+  const span = mix(spacing, room, flank);
+  const sashX = x.add(float(0.5).sub(useRight).mul(spacing.sub(span)));
+  // Where the garage fills the bay, leave the upstairs windows alone.
+  const blocked = hasGarage.mul(step(row, 0.1)).mul(float(1.0).sub(fits));
+
   // (Lamp: tall double-hung sashes, about 1.6 m by 0.85, as the town's older houses have, not near-square ones)
   const winTop = mix(float(2.3), float(2.5), r3), winBot = mix(float(0.85), float(0.72), r3);
   const paired = step(r5, 0.3).mul(frontLike);
   const hwBase = mix(float(0.38), float(0.5), r2);
-  const hw = min(mix(hwBase, hwBase.mul(2.0).add(0.05), paired), spacing.mul(0.5).sub(0.32));
+  const hw = min(mix(hwBase, hwBase.mul(2.0).add(0.05), paired), span.mul(0.5).sub(0.32));
   const rowFits = step(row.mul(2.8).add(fh).add(winTop).add(0.12), eave).mul(step(0.0, vs));
-  const isDoorBay = isDoorWall.mul(step(abs(col.sub(floor(n.mul(0.5)))), 0.1)).mul(step(row, 0.1));
-  const colKeep = max(frontLike, step(0.35, fract(sin(col.mul(12.9898).add(seed.mul(7.31)).add(len.mul(3.7))).mul(43758.5453))));
-  const wallShow = storeyWall.mul(step(2.0, len)).mul(rowFits).mul(colKeep).mul(float(1.0).sub(garageZone));
+  const isDoorBay = entryCol.mul(step(row, 0.1));
+  const colKeep = max(max(frontLike, flank), step(0.35, fract(sin(col.mul(12.9898).add(seed.mul(7.31)).add(len.mul(3.7))).mul(43758.5453))));
+  const wallShow = storeyWall.mul(step(2.0, len)).mul(rowFits).mul(colKeep).mul(float(1.0).sub(blocked));
 
   // Gables: an attic window (a pair on a wide one) where it fits under the slope; house.w is the gable's height
   const rh = house.w;
@@ -522,7 +537,7 @@ function createHouseWallMaterial() {
   const dShow = isDormer.mul(step(0.9, rh));
 
   const sel = (a, b, c) => mix(mix(a, b, isGable), c, isDormer);
-  const WX = sel(x, gx, dx), WY = sel(y, gy, v), WHW = sel(hw, ghw, dhw);
+  const WX = sel(sashX, gx, dx), WY = sel(y, gy, v), WHW = sel(hw, ghw, dhw);
   const WYB = sel(winBot, gyb, float(0.28)), WYT = sel(winTop, gyt, rh.sub(0.22));
   const pairedW = sel(paired, gPaired, float(0.0));
   const show = max(max(wallShow.mul(float(1.0).sub(isDoorBay)), gShow), dShow);
@@ -541,7 +556,8 @@ function createHouseWallMaterial() {
     step(r4, 0.5).mul(step(mid, WY)).mul(step(lightD, 0.02)));
   // shutters beside the windows of some clapboard and brick houses
   const sw = WHW.mul(0.92);
-  const shutter = step(0.68, r5).mul(step(matKind, 1.5)).mul(float(1.0).sub(pairedW)).mul(storeyWall)
+  const shutterFits = max(float(1.0).sub(flank), step(WHW.add(sw).add(0.24), span.mul(0.5)));
+  const shutter = shutterFits.mul(step(0.68, r5)).mul(step(matKind, 1.5)).mul(float(1.0).sub(pairedW)).mul(storeyWall)
     .mul(box(abs(WX), WHW.add(0.15), WHW.add(0.15).add(sw), fwU)).mul(box(WY, WYB, WYT, fwV)).mul(wallShow).mul(float(1.0).sub(isDoorBay));
   const louver = smoothstep(0.0, 0.3, fract(WY.div(0.07))).mul(0.25).add(0.75);
   // the front door, glazed at the top on some

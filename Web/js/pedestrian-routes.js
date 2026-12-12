@@ -287,7 +287,7 @@ function createPedestrianRoutes({ walkable, onSidewalk }, blockAt, trails = null
       for (let i = 4; i < t.length; i += 2) {
         const a = { x: t[i - 2], z: t[i - 1] }, b = { x: t[i], z: t[i + 1] };
         if (Math.hypot(b.x - a.x, b.z - a.z) < 0.05) continue;
-        const track = segment(a, b, { trail: true, kind, width: t[1], chain, index: chain.length });
+        const track = segment(a, b, { trail: true, kind, width: t[1], chain });
         if (previous) { previous.after = track; track.before = previous; }
         chain.push(track);
         previous = track;
