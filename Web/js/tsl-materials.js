@@ -2109,9 +2109,14 @@ function createTreeMaterial(leafAtlas, { merged = false } = {}) {
     const n2 = noise2D(bu.mul(vec2(3.2, 1.9)).add(rnd.mul(31.0)));
     const ridge = float(1.0).sub(abs(n1.sub(0.5).mul(2.0)));
     // (lifted: under the crown's shade and the street's sky occlusion the old values read as black)
-    const furrowed = mix(color(0x2e261f), color(0x5c5043), smoothstep(0.35, 0.9, ridge)).mul(1.6);
+    // Fine ridges only where the bark is close enough to resolve.
+    const grooves = sin(bu.x.mul(98).add(n1.mul(6)).add(n2.mul(15)));
+    const grain = TIER.name === 'full' || TIER.name === 'light'
+      ? grooves.mul(0.27).mul(smoothstep(0.016, 0.09, fwidth(bu.x)).oneMinus()).add(1) : float(1);
+    const furrowed = mix(color(0x30291f), color(0x706152), smoothstep(0.28, 0.94, ridge)).mul(1.28).mul(grain);
     const planeBark = mix(mix(color(0x645e4b), color(0x948c73), smoothstep(0.56, 0.66, n2)), color(0x4a3f31), smoothstep(0.3, 0.22, n2)).mul(1.2);
-    const bark = mix(furrowed, planeBark, step(species, 0.5)).mul(crownAO.mul(0.25).add(0.75));
+    const foot = smoothstep(0.0, 0.82, positionGeometry.y).oneMinus().mul(n2.mul(0.32).add(0.22));
+    const bark = mix(furrowed, planeBark, step(species, 0.5)).mul(crownAO.mul(0.37).add(0.63)).mul(float(1).sub(foot));
 
     if (smoothEdges) Discard(alpha.lessThan(0.01));
     return vec4(mix(bark, foliage, isLeaf), alpha);

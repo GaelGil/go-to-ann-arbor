@@ -1649,7 +1649,7 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
     if (offPath) log(`[trees] understory: ${offPath} bushes kept off the Border to Border Trail`);
     log(`[trees] understory: ${bushes.length} bushes, ${wildLots} of them in the canopy's own woods away from buildings`);
     if (bushes.length) {
-      const under = createShrubs(treeField, { bushes });
+      const under = createShrubs(treeField, { bushes, wild: true });
       under.name = 'WoodsUnderstory';
       under.traverse((o) => { if (o.isInstancedMesh) { o.userData.cullDistance = 160; o.castShadow = false; } });
       group.add(under);
