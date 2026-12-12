@@ -2046,7 +2046,15 @@ async function initApp() {
   document.body.appendChild(underwaterEl);
   // (`kind`: 'citation' for the police's list, set out as one)
   function showNotice(text, secs = 1.6, kind = null) {
-    if (!noticeEl) { noticeEl = document.createElement('div'); noticeEl.className = 'notice'; document.body.appendChild(noticeEl); }
+    if (!noticeEl) {
+      noticeEl = document.createElement('div'); noticeEl.className = 'notice'; document.body.appendChild(noticeEl);
+      // a click or tap on the citation puts the ticket away (other notices let clicks through to the view)
+      noticeEl.addEventListener('pointerdown', (e) => {
+        if (!noticeEl.classList.contains('citation')) return;
+        e.stopPropagation(); e.preventDefault();
+        noticeTimer = 0; noticeEl.classList.remove('show');
+      });
+    }
     noticeEl.classList.toggle('citation', kind === 'citation');
     // (just above the controls at the bottom: their hint line and the mode switch, wherever this layout puts them)
     const controls = document.querySelector('.hud-bottom-center')?.getBoundingClientRect();
