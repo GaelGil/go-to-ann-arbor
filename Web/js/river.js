@@ -5,7 +5,7 @@ import { nearDrop } from './cascades.js';
 import { riverbedHeight, riverDepth, waterLevel, bridgeDecks } from './terrain.js';
 import { overpassBuries } from './ground-core.js';
 import { GEO } from './city-geodata.js';
-import { createParkLawnMaterial } from './tsl-materials.js';
+import { createParkLawnMaterial, createRoadSurfaceMaterial } from './tsl-materials.js';
 import { bridgeArt, rng } from './rail-bridge-art.js';
 import { TIER } from './device-tier.js';
 
@@ -410,9 +410,11 @@ function buildBridges(group) {
   const mat = (color, rough, metal = 0) => new THREE.MeshStandardNodeMaterial({ color, roughness: rough, metalness: metal, side: THREE.DoubleSide });
   // the lamps' glass lit softly (their light is the streetlights' own, lighting.js; this is only the glow of the globe)
   const glass = new THREE.MeshStandardNodeMaterial({ color: 0xfff1d6, emissive: 0xffd9a0, emissiveIntensity: 0.9, roughness: 0.3 });
+  // (Lamp: a bridge's road is the street's own asphalt, grain, wear and wet sheen and all, not a flat gray that showed
+  // where the street ran onto the deck and off it again)
   for (const [pos, m, name] of [[concrete, mat(0xb3ada3, 0.9), 'BridgeConcrete'], [steel, mat(0x4d5a5e, 0.6, 0.3), 'BridgeSteel'], [rust, mat(0x5e3523, 0.7, 0.3), 'BridgeRust'],
     [wood, mat(0x8a7356, 0.9), 'BridgeDecks'], [rail, mat(0x2f3436, 0.5, 0.4), 'BridgeRailings'],
-    [street.asphalt, mat(0x58585a, 0.92), 'BridgeRoad'], [street.glass, glass, 'BridgeLamps'], [street.grass, Object.assign(createParkLawnMaterial(false), { side: THREE.DoubleSide }), 'BridgeBanks']]) {
+    [street.asphalt, Object.assign(createRoadSurfaceMaterial(), { side: THREE.DoubleSide }), 'BridgeRoad'], [street.glass, glass, 'BridgeLamps'], [street.grass, Object.assign(createParkLawnMaterial(false), { side: THREE.DoubleSide }), 'BridgeBanks']]) {
     if (!pos.length) continue;
     // in 700 m squares as the banks are, so a square out of view or far off (meshOf's cullDistance) isn't drawn
     const tiles = new Map();

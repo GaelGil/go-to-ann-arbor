@@ -143,7 +143,8 @@ const DECK_CELL = 50;
 function overpassPieces() {
   const cells = new Map();
   for (const deck of bridgeDecks()) {
-    if (!deck.overpass) continue;
+    // (and the streets' bridges over the river, kind 0: their lanes carry on across the deck as on the street)
+    if (!deck.overpass && deck.kind !== 0) continue;
     for (let i = 0; i + 1 < deck.points.length; i++) {
       const piece = [deck, deck.points[i], deck.points[i + 1]], [, a, b] = piece, r = deck.half;
       for (let cx = Math.floor((Math.min(a[0], b[0]) - r) / DECK_CELL); cx <= Math.floor((Math.max(a[0], b[0]) + r) / DECK_CELL); cx++) {

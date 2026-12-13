@@ -3,6 +3,7 @@ import { GEO } from './city-geodata.js';
 import { groundHeight } from './terrain.js';
 import { TIER, phoneCanvas, uploadOnce } from './device-tier.js';
 import { SHOP_TYPES, SHOP_CUISINES, signType, signCuisine, signPlace, awningOver } from './shop-types.js';
+import { marqueeSigns } from './theater-marquees.js';
 
 // Lamp: a sign over each named shop, restaurant, cafe and bar from OpenStreetMap (GEO.signs, placed by the generator on
 // the wall of its building that faces the street, then hung centred over the shopfront bay that is its own:
@@ -97,6 +98,7 @@ function buildShopSigns(group) {
   let onAwnings = 0;
   for (let i = 0; i < count; i++) {
     let [x, z, deg, w, y, ni, cat] = list.slice(i * 7, i * 7 + 7);
+    if (marqueeSigns.has(i)) continue; // (a theater's name is on its marquee: theater-marquees.js)
     // Nickels Arcade's State St entrance is an open arch (more-landmarks.js): a sign set across it goes on the shop
     // bay south of it instead
     if (Math.hypot(x - 616.25, z - 139.75) < 3) { z = 146.15; w = Math.min(w, 4.6); }

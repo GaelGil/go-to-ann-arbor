@@ -23,6 +23,10 @@ GX0, GZ0 = -5304.0, -5070.0
 WALK = 5.0  # metres beyond a street's edge kept at its height too: its sidewalk, level across, so a bank
 # behind a sidewalk rises from the sidewalk's back edge instead of tilting the sidewalk up it
 SHOULDER = 6.0  # metres beyond that to where the ground is its own again
+# (Lamp: and level one more of the grid's samples out past the walk: they're 6 m apart, so the last level one often fell
+# on the walk or short of it and the next stood up the bank, and the walk between them tilted up the slope, on Geddes
+# 1.4 m across 6 m. The bank now rises from beyond the walk's back edge, a little steeper)
+LEVEL = WALK + STEP
 
 # --- The 10 m heights there are now (ELV2), for what the 1 m squares don't cover and for the base they're measured from
 eb = gzip.open(os.path.join(DATA, 'elevation.bin.gz')).read()
@@ -117,6 +121,46 @@ src = open(os.path.join(ROOT, 'Web/js/city-geodata.js')).read()
 GEO = json.loads(src[src.index('{', src.index('export const GEO')):src.rindex('}') + 1])
 rg = GEO['roadGraph']
 nodes = np.array(rg['nodes']).reshape(-1, 2)
+# (Lamp: the grid's samples within 3 m of a building, from the footprints (NYB1, as building-geodata.js reads them),
+# where the walk's extra level sample (LEVEL) isn't taken: there the ground keeps its old easing, so a house close to
+# the curb on a hillside isn't left on a cut bank metres tall)
+def building_cells():
+    data = gzip.open(os.path.join(ROOT, 'Web/js/building-geodata.bin.gz')).read()
+    magic, mlen, xlen = struct.unpack_from('<III', data, 0)
+    assert magic == 0x3142594e, 'not NYB1'
+    cur = {'m': 12, 'x': 12 + mlen, 'z': 12 + mlen + xlen}
+
+    def uint(s):
+        v = sh = 0
+        while True:
+            b = data[cur[s]]; cur[s] += 1
+            v |= (b & 127) << sh; sh += 7
+            if not b & 128:
+                return v
+
+    def delta(s):
+        v = uint(s)
+        return (v >> 1) ^ -(v & 1)
+
+    near = np.zeros((N, N), bool)
+    x = z = 0
+    for _ in range(uint('m')):
+        uint('m'); uint('m')  # height, kind
+        x0 = z0 = math.inf
+        x1 = z1 = -math.inf
+        for _ in range(uint('m')):
+            for _ in range(uint('m')):
+                for _ in range(uint('m')):
+                    x += delta('x'); z += delta('z')
+                    x0, x1, z0, z1 = min(x0, x * 0.5), max(x1, x * 0.5), min(z0, z * 0.5), max(z1, z * 0.5)
+        c0, c1 = max(0, int(math.ceil((x0 - 3 - GX0) / STEP))), min(N - 1, int((x1 + 3 - GX0) / STEP))
+        r0, r1 = max(0, int(math.ceil((z0 - 3 - GZ0) / STEP))), min(N - 1, int((z1 + 3 - GZ0) / STEP))
+        if c1 >= c0 and r1 >= r0:
+            near[r0:r1 + 1, c0:c1 + 1] = True
+    return near
+
+
+BUILT = building_cells()
 river = gzip.open(os.path.join(DATA, 'river.bin.gz')).read()
 rdx0, rdz0, rdstep, rdcols, rdrows = struct.unpack('<5f', river[4:24])
 rdcols, rdrows = int(rdcols), int(rdrows)
@@ -168,7 +212,7 @@ for link in rg['links']:
     fa, fb = fa * fa * (3 - 2 * fa), fb * fb * (3 - 2 * fb)
     h = h + (node_h[a] - h[0]) * fa + (node_h[b] - h[-1]) * fb
     half = w / 2
-    reach = half + WALK + SHOULDER
+    reach = half + LEVEL + SHOULDER
     for s in range(len(line) - 1):
         p, q = line[s], line[s + 1]
         mx, mz = (p + q) / 2
@@ -185,7 +229,8 @@ for link in rg['links']:
         l2 = ex * ex + ez * ez or 1e-9
         t = np.clip(((sx - p[0]) * ex + (sz - p[1]) * ez) / l2, 0, 1)
         d = np.hypot(sx - p[0] - ex * t, sz - p[1] - ez * t)
-        u = np.clip((d - half - WALK) / SHOULDER, 0, 1)
+        u = np.where(BUILT[r0_:r1_ + 1, c0_:c1_ + 1], np.clip((d - half - WALK) / SHOULDER, 0, 1),
+                     np.clip((d - half - LEVEL) / SHOULDER, 0, 1))
         wt = np.where(d < reach, 1 - u * u * (3 - 2 * u), 0)
         target = h[s] + (h[s + 1] - h[s]) * t
         tsum[r0_:r1_ + 1, c0_:c1_ + 1] += wt * target

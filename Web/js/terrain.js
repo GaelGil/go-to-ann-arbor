@@ -61,6 +61,7 @@ async function readHeights(url) {
     if (g.river) {
       buildDecks(g, g.river);
       sideBySide(g.river.bridges);
+      walksAlongside(g.river.bridges);
       clampUnderDecks(g);
       console.log(`[terrain] ${g.river.bridges.length} bridges`);
       if (g.river.overpassLog) console.log(`[terrain] ${g.river.overpassLog.length} freeway overpasses: ${g.river.overpassLog.join('; ')}`);
@@ -383,6 +384,67 @@ function sideBySide(decks) {
       }
     }
   }
+}
+
+// Lamp: a footpath the map draws beside a street's bridge, along it, rides at the street's own deck, a curb's height up,
+// as a bridge's sidewalk does. Built alone, it ran in a straight slope from one bank's height to the other's, while the
+// road beside it came down off the high bank and ran level over the water: across Huron Parkway the walks stood up to
+// 4 m over the road, over the car's roof. Only where it lies right beside the road and runs with it (a path crossing
+// under or over keeps its own height), eased over a few samples where it comes onto and off the street's deck.
+function walksAlongside(decks) {
+  const streets = decks.filter((d) => d.kind === 0);
+  const box = (d, pad) => {
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (const p of d.points) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); z0 = Math.min(z0, p[1]); z1 = Math.max(z1, p[1]); }
+    return [x0 - pad, x1 + pad, z0 - pad, z1 + pad];
+  };
+  const boxes = streets.map((d) => box(d, d.half + 4));
+  let moved = 0;
+  for (const F of decks) {
+    if (F.kind !== 2) continue;
+    const P = F.points, fb = box(F, F.half);
+    const near = streets.filter((_, i) => !(boxes[i][1] < fb[0] || fb[1] < boxes[i][0] || boxes[i][3] < fb[2] || fb[3] < boxes[i][2]));
+    if (!near.length) continue;
+    const target = P.map((p, k) => {
+      const k2 = Math.min(P.length - 1, k + 1), k0 = Math.max(0, k - 1);
+      const tl = Math.hypot(P[k2][0] - P[k0][0], P[k2][1] - P[k0][1]) || 1, tx = (P[k2][0] - P[k0][0]) / tl, tz = (P[k2][1] - P[k0][1]) / tl;
+      let best = null, bd = Infinity;
+      for (const S of near) {
+        const Q = S.points;
+        for (let m = 0; m + 1 < Q.length; m++) {
+          const ex = Q[m + 1][0] - Q[m][0], ez = Q[m + 1][1] - Q[m][1], l2 = ex * ex + ez * ez || 1;
+          const u = ((p[0] - Q[m][0]) * ex + (p[1] - Q[m][1]) * ez) / l2;
+          if (u < 0 || u > 1) continue;
+          const d = Math.hypot(p[0] - Q[m][0] - ex * u, p[1] - Q[m][1] - ez * u);
+          if (d > S.half + F.half + 1.5 || d >= bd) continue;
+          if (Math.abs((tx * ex + tz * ez) / Math.sqrt(l2)) < 0.9) continue; // (crossing it, not beside it)
+          const top = Q[m][3] + (Q[m + 1][3] - Q[m][3]) * u + 0.2;
+          // (only ever brought down to it: a path well below a bridge, along it, runs under its spans, as the riverside
+          // walks under Broadway's do)
+          if (p[3] < top + 0.1) continue;
+          bd = d;
+          best = top;
+        }
+      }
+      return best;
+    });
+    if (target.filter((t) => t !== null).length < 3) continue;
+    // the eased height: the street's where it's beside it, blending back to its own over 4 samples either side
+    const own = P.map((p) => p[3]);
+    for (let k = 0; k < P.length; k++) {
+      let w = 0, at = null;
+      for (let j = Math.max(0, k - 4); j <= Math.min(P.length - 1, k + 4); j++) {
+        if (target[j] === null) continue;
+        const wj = 1 - Math.abs(j - k) / 5;
+        if (wj > w) { w = wj; at = target[j]; }
+      }
+      if (at === null) continue;
+      const h = target[k] !== null ? target[k] : own[k] + (at - own[k]) * w;
+      if (Math.abs(h - P[k][3]) > 0.05) moved++;
+      P[k][3] = h;
+    }
+  }
+  if (moved) console.log(`[terrain] ${moved} points of footpaths beside street bridges brought to the street's deck`);
 }
 
 // A line of points resampled every 4 m, and the distance along it at each

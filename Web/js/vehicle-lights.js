@@ -1,17 +1,19 @@
 import * as THREE from 'three/webgpu';
 
 // Soft low beams. A gentler falloff lights the lane without blowing out nearby cars.
+// (Lamp: the two beams wide, soft-edged and turned in a touch, aimed a little further out, so they meet in one pool on the
+// road ahead: narrow and apart, they lit two bright wings close in front of the hood, a butterfly on the asphalt)
 // Keep these ordinary, unshadowed spots so they stay in the clustered lighting path.
 const HEADLIGHTS = {
   color: 0xfff8ec,
-  intensity: 42,
+  intensity: 34,
   busIntensity: 56,
   distance: 36,
-  angle: 0.187,
-  penumbra: 0.77,
+  angle: 0.4,
+  penumbra: 0.95,
   decay: 1.05,
-  pitch: 0.06,
-  toeOut: 0.005,
+  pitch: 0.042,
+  toeOut: -0.06,
   noseOffset: 0.08
 };
 

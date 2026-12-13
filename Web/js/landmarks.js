@@ -5,6 +5,7 @@ import { buildCampusLandmarks, builder, landmarkGlass } from './campus-landmarks
 import { buildMoreLandmarks } from './more-landmarks.js';
 import { buildDiagM } from './diag-m.js';
 import { buildGraffitiAlley } from './graffiti-alley.js';
+import { buildTheaterMarquees } from './theater-marquees.js';
 import { REAL_BUILDINGS } from './building-geodata.js';
 import { STADIUM, N, radiiAt, bowlSurface, wallTopAt, FIELD_Y, WALL_TOP, SEAT_TOP, RIM_Y, WALL_Y, AISLE_IN, CONCOURSE } from './stadium-shape.js';
 import { mergeStatic, splitByCell } from './merge-static.js';
@@ -455,6 +456,8 @@ function buildLandmarks(scene) {
   if (buildDiagM(group)) campus.push('the Diag M');
   // Graffiti Alley beside the theater, painted over every surface
   if (buildGraffitiAlley(group, colliders)) campus.push('Graffiti Alley');
+  // the State Theatre's and the Michigan Theater's marquees, in place of the sheds the survey's outlines made
+  if (buildTheaterMarquees(group, colliders)) campus.push('the theater marquees');
   // the hundreds of small pieces they're built of, merged by material: a few dozen draws (merge-static.js)
   const reach = TIER.landmarkReach;
   // Lamp: on the Xbox the landmarks built as one mesh across the town (campus-landmarks.js, more-landmarks.js) are cut
