@@ -581,6 +581,8 @@ function railsUnder(S) {
 // meets the ground again. Broadway's bridge over the river and the railway by the depot is carried down the street to
 // both of its ends, as the real one (rebuilt in 2003) is, and stands high over the river on its arches (8 m to its top).
 const STREET_CLEAR = 4.4, BROADWAY_CLEAR = 8, ROAD_CLEAR = 5.6, RAIL_CLEAR = 7.2, GRADE = 0.06;
+const STEEP_END = 0.10; // (Lamp) Broadway's climb from Beakes and Division over Depot St
+const UNDER_WALK = 3;   // (Lamp) a road's sidewalk past its curb, kept clear under a bridge (Broadway's over Depot St)
 function streetDeck(g, r, b, gh) {
   const name = b.overpass?.name ?? streetOf(b.pts);
   let pts = b.pts.map((p) => p.slice());
@@ -670,8 +672,11 @@ function streetDeck(g, r, b, gh) {
   // water than 2.6 m over it (1.7 m under its girders)
   for (const k of [0, m.S.length - 1]) {
     if (m.H[k] - m.G[k] <= 0.5) continue;
+    // (Lamp: Broadway's end at Beakes and Division climbs at 10%, as a short city approach may, since Depot St passes
+    // under it only 20 m on: at 6% its deck stood 1.8 m over Depot's lanes, its arch in them)
+    const grade = name === 'Broadway St' && m.overRoad.some((o, i) => o && Math.abs(m.L[i] - m.L[k]) < 40) ? STEEP_END : GRADE;
     m.H = m.H.map((h, i) => {
-      const cap = m.G[k] + 0.5 + GRADE * Math.abs(m.L[i] - m.L[k]);
+      const cap = m.G[k] + 0.5 + grade * Math.abs(m.L[i] - m.L[k]);
       if (h <= cap) return h;
       const [x, zz] = m.S[i], least = digAt(r, x, zz) > 0.02 ? levelAt(r, x, zz) + 2.6 : m.G[i];
       return Math.max(cap, least);
@@ -739,13 +744,65 @@ function streetDeck(g, r, b, gh) {
       else if (c === 'road') overRoad[i] = true;
     }
   }
-  const deck = { kind: 0, w, name, level: false, half, length: s, overpass: !!o, own, freeway: !!o?.fw, sw, over: o?.over || [],
+  // (Lamp) Broadway's bridge over Depot St: Depot passes under it at a skew, its lanes and sidewalks under the deck's
+  // edges well along from where they cross its middle, and only the points over its middle were over the road there, so
+  // the deck either side was the ground over Depot's sidewalks (a walker raised onto it) and its abutment and a pier stood
+  // on them. Each point whose cross-section reaches over the road or its sidewalks is over the road, and the roads
+  // passing under, sidewalks and all (deck.under), are kept clear of its supports and spanned flat (river.js)
+  let under = null;
+  if (name === 'Broadway St') {
+    under = roadsPassingUnder(S, overRoad, name);
+    for (let i = 0; i < S.length; i++) {
+      if (overRoad[i]) continue;
+      const a = S[Math.max(0, i - 1)], b = S[Math.min(S.length - 1, i + 1)], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+      const nx = -(b[1] - a[1]) / l, nz = (b[0] - a[0]) / l;
+      for (let k = -1; k <= 1 && !overRoad[i]; k += 1 / 8) {
+        const x = S[i][0] + nx * half * k, z = S[i][1] + nz * half * k;
+        // (square across each piece's ends, as river.js reads them)
+        overRoad[i] = under.some(([ax, az, bx, bz, r]) => {
+          const fx = bx - ax, fz = bz - az, m2 = fx * fx + fz * fz || 1, u = ((x - ax) * fx + (z - az) * fz) / m2;
+          return u >= 0 && u <= 1 && Math.hypot(x - ax - fx * u, z - az - fz * u) <= r;
+        });
+      }
+    }
+  }
+  const deck = { kind: 0, w, name, level: false, half, length: s, overpass: !!o, own, freeway: !!o?.fw, sw, over: o?.over || [], under,
     keep: o ? roadsKept(S, o.over) : null, gaps: joinGaps(S, L, H, G, name, o?.over || [], half), crossers: roadsNear(S, name, half),
     // [x, z, along, top, over the water, not the ground (a road crosses under: onDeck), a railway under it, the ground,
     // (Lamp) open air under it (not the ground either), on a street's own bridge's fill between its spans]
     points: S.map((p, i) => [p[0], p[1], L[i], H[i], wet[i], overRoad[i], overRail[i], G[i], !!o && !wet[i] && H[i] - G[i] > 3.15 && !(onFill[i] && !overRoad[i] && !overRail[i]),
     onFill[i] && !overRoad[i] && !overRail[i]]) };
   return { S, deck };
+}
+
+// The roads passing under a street deck's line S where it's over a road (overRoad, roadsUnder), as pieces [ax, az, bx,
+// bz, reach] of every one of them near it (not the deck's own street), each reaching out over its sidewalks (Lamp:
+// Broadway's bridge over Depot St)
+function roadsPassingUnder(S, overRoad, name) {
+  const over = S.filter((_, i) => overRoad[i]);
+  if (!over.length) return [];
+  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+  for (const [x, z] of S) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); }
+  const names = new Set();
+  for (const road of GEO.roads || []) {
+    if (road[0] === name) continue;
+    const p = road[road.length - 1], r = road[1] / 2 + 2;
+    for (let i = 0; i + 3 < p.length && !names.has(road[0]); i += 2) {
+      const ax = p[i], az = p[i + 1], fx = p[i + 2] - ax, fz = p[i + 3] - az, m2 = fx * fx + fz * fz || 1;
+      if (Math.max(ax, ax + fx) < x0 - r || Math.min(ax, ax + fx) > x1 + r || Math.max(az, az + fz) < z0 - r || Math.min(az, az + fz) > z1 + r) continue;
+      if (over.some(([x, z]) => { const u = Math.min(1, Math.max(0, ((x - ax) * fx + (z - az) * fz) / m2)); return Math.hypot(x - ax - fx * u, z - az - fz * u) < r; })) names.add(road[0]);
+    }
+  }
+  const out = [];
+  for (const road of GEO.roads || []) {
+    if (!names.has(road[0])) continue;
+    const p = road[road.length - 1], reach = road[1] / 2 + UNDER_WALK;
+    for (let i = 0; i + 3 < p.length; i += 2) {
+      if (Math.max(p[i], p[i + 2]) < x0 - 40 || Math.min(p[i], p[i + 2]) > x1 + 40 || Math.max(p[i + 1], p[i + 3]) < z0 - 40 || Math.min(p[i + 1], p[i + 3]) > z1 + 40) continue;
+      out.push([p[i], p[i + 1], p[i + 2], p[i + 3], reach]);
+    }
+  }
+  return out;
 }
 
 // The road graph's other roads near a street deck's line S (Lamp), as pieces [ax, az, bx, bz, half width]: river.js

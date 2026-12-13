@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { positionWorld, normalWorld, cameraPosition, vertexColor, mx_noise_float, smoothstep, step, mix, max, abs, floor, fract, float, vec3, color } from 'three/tsl';
+import { positionWorld, normalWorld, cameraPosition, vertexColor, mx_noise_float, smoothstep, step, mix, max, abs, floor, fract, float, vec3, color, attribute, clamp } from 'three/tsl';
 import { builder, groundOf, strips, landmarkGlass } from './campus-landmarks.js';
 import { REAL_BUILDINGS } from './building-geodata.js';
 import { polygonContains } from './building-collision.js';
@@ -20,7 +20,8 @@ import { XBOX, TIER } from './device-tier.js';
 // - Hatcher Graduate Library: the 1920 front on the Diag in buff brick with five tall arched windows in a stone
 //   centre, and the taller stacks behind.
 // - Crisler Center (1967): the round arena, concrete walls with a blue and maize band under its low domed roof.
-// - Yost Ice Arena (1923): the brick field house with its barrel-vaulted roof and great arched end windows.
+// - Yost Ice Arena (1923): the brick field house with its barrel-vaulted roof, great arched end windows in deep brick
+//   reveals, sashes of bold bars, the name across each end window's transom and over the canopied entrance on State.
 // - Kerrytown Market & Shops: three old brick buildings round a courtyard, each its own height and brick, with
 //   segmental-arched windows, wood-and-glass shopfronts, loading-dock decks and the Kerrytown Chime's belfry.
 // - Ann Arbor Farmers Market: long open sheds, gabled along their length on green steel trusses, the stalls' tables
@@ -670,39 +671,332 @@ function crisler(B, T) {
   return { s, maxY: Y(24) };
 }
 
+// Yost's own lettering: a plain geometric sans of single strokes, each glyph polylines in a box one unit tall, its
+// advance after (curves as fine polylines, so a round letter is round)
+const yostArc = (cx, cy, rx, ry, a0, a1, n = 14) => {
+  const out = [];
+  for (let k = 0; k <= n; k++) { const a = a0 + ((a1 - a0) * k) / n; out.push([cx + Math.cos(a) * rx, cy + Math.sin(a) * ry]); }
+  return out;
+};
+const D = Math.PI / 180;
+const YOST_GLYPHS = {
+  Y: [0.62, [[[0, 1], [0.31, 0.5], [0.62, 1]], [[0.31, 0.5], [0.31, 0]]]],
+  O: [0.66, [yostArc(0.33, 0.5, 0.33, 0.5, 0, Math.PI * 2, 28)]],
+  S: [0.56, [[...yostArc(0.28, 0.75, 0.26, 0.25, 25 * D, 270 * D, 12), ...yostArc(0.28, 0.25, 0.26, 0.25, 90 * D, -155 * D, 12)]]],
+  T: [0.6, [[[0, 1], [0.6, 1]], [[0.3, 1], [0.3, 0]]]],
+  I: [0.16, [[[0.08, 0], [0.08, 1]]]],
+  C: [0.6, [yostArc(0.33, 0.5, 0.33, 0.5, 45 * D, 315 * D, 22)]],
+  E: [0.5, [[[0.5, 1], [0, 1], [0, 0], [0.5, 0]], [[0, 0.5], [0.42, 0.5]]]],
+  A: [0.64, [[[0, 0], [0.32, 1], [0.64, 0]], [[0.11, 0.33], [0.53, 0.33]]]],
+  R: [0.56, [[[0, 0], [0, 1], [0.3, 1], ...yostArc(0.3, 0.75, 0.24, 0.25, 90 * D, -90 * D, 10).slice(1), [0, 0.5]], [[0.26, 0.5], [0.56, 0]]]],
+  N: [0.58, [[[0, 0], [0, 1], [0.58, 0], [0.58, 1]]]]
+};
+
+// Yost Ice Arena (1923, as Yost Field House; the ice since 1973): a long brick hall under a barrel vault on State
+// Street, its great arched window in each end, tall round-arched windows between brick piers down both sides.
+// - each window sits back in a deep reveal of darker brick round a true round arch, a limestone keystone at its crown,
+//   impost blocks where the arch springs and a stone sill under it;
+// - the side windows' sashes: a bold grid of four lights across, a heavy transom a storey up, the head a fanlight of
+//   radiating bars round a hub; the panes under the transom look into the dark hall, the ones over it and in the head
+//   give back the sky;
+// - the ends' great windows: five lights between four strong mullions under a broad limestone transom lettered
+//   YOST ICE ARENA (the cornice stops at the reveal, so the transom is the band across the window, not the cornice
+//   running through it), a fanlight of eight sectors round a half-wheel over it;
+// - the entrance on State: two bays' windows shortened over glass doors in bronze, a flat steel canopy on tie rods
+//   across them at a person's height, its blue fascia carrying the name in maize letters that light at dusk;
+// - at night the hall's lamps show through the bays in groups, a few dark, the end fanlights lit; the lobby doors are
+//   warm.
+// Its glass is a mesh of its own (yostGlass: its upper panes nearly a mirror, the lower rough and dark, each vertex
+// saying how it lights at night), all of it one draw; the frames, bars and letters are in the landmarks' masonry.
+const YOST_REVEAL = [0.4, 0.2, 0.15];
+const YOST_SASH = [0.8, 0.78, 0.72];
+const YOST_STEEL = [0.2, 0.22, 0.25];
+const YOST_LETTER = [0.98, 0.77, 0.12];
+const YOST_INK = [0.06, 0.13, 0.28];
+const YOST_SKY = [[0.5, 0.6, 0.7], [0.44, 0.54, 0.65], [0.55, 0.64, 0.73]];
+const YOST_DEEP = [[0.07, 0.08, 0.09], [0.09, 0.09, 0.1], [0.06, 0.07, 0.08]];
+const YOST_SKY_LO = [0.3, 0.38, 0.47];
+
 function yost(B, T) {
   const s = surveyAt(607, 1340);
   if (!s) return null;
   const x0 = s.b.minX + 0.5, x1 = s.b.maxX - 0.5, z0 = s.b.minZ + 0.5, z1 = s.b.maxZ - 0.5;
   const g = groundOf(s.ring) - 0.3, Y = (y) => g + y;
   const W = 12, cx = (x0 + x1) / 2, hw = (x1 - x0) / 2, wallH = 12, rise = 11;
+  const cz = (z0 + z1) / 2, len = z1 - z0;
   B.box(x0, x1, g - 2, Y(1.2), z0, z1, LIME_DARK);
   B.box(x0, x1, Y(1.2), Y(wallH), z0, z1, BRICK_RED);
-  B.box(x0 - 0.2, x1 + 0.2, Y(wallH), Y(wallH + 0.6), z0 - 0.2, z1 + 0.2, LIME);
+  // the cornice round the top of the walls, stopped either side of each end's great window
+  const endR = 8, endOut = endR + 0.6;
+  B.box(x0 - 0.2, x0, Y(wallH), Y(wallH + 0.6), z0 - 0.2, z1 + 0.2, LIME);
+  B.box(x1, x1 + 0.2, Y(wallH), Y(wallH + 0.6), z0 - 0.2, z1 + 0.2, LIME);
+  for (const [za, zb] of [[z0 - 0.2, z0], [z1, z1 + 0.2]]) {
+    B.box(x0, cx - endOut, Y(wallH), Y(wallH + 0.6), za, zb, LIME);
+    B.box(cx + endOut, x1, Y(wallH), Y(wallH + 0.6), za, zb, LIME);
+  }
   // the barrel vault along the hall, its arch in segments
   const arc = (k) => { const a = Math.PI - (k / W) * Math.PI; return [cx + Math.cos(a) * hw, Y(wallH + 0.6) + Math.sin(a) * rise]; };
   for (let k = 0; k < W; k++) {
     const [ax, ay] = arc(k), [bx, by] = arc(k + 1);
     B.quad(B.stone, [ax, ay, z0 - 0.3], [ax, ay, z1 + 0.3], [bx, by, z1 + 0.3], [bx, by, z0 - 0.3], k % 2 ? ROOF : [0.3, 0.3, 0.32]);
   }
-  // the gable ends: brick filling the arch, a great arched window in each, and the doors below
+
+  // Yost's glass, with what each vertex does at night: [glow, sheen, hue] (hue 0 a warm room, 0.5 the hall's cool
+  // lamps, 1 its own colour)
+  const G = B.yost || (B.yost = { pos: [], col: [], yost: [] });
+  const tag = (n0, a) => { for (let i = (G.pos.length - n0) / 3; i > 0; i--) G.yost.push(a[0], a[1], a[2]); };
+  const gtri = (a, b, c, col, at) => { const n0 = G.pos.length; B.tri(G, a, b, c, col); tag(n0, at); };
+  const gquad = (a, b, c, d, col, at) => { const n0 = G.pos.length; B.quad(G, a, b, c, d, col); tag(n0, at); };
+  // a fixed hash, so the panes' tints and the lit bays are the same each time
+  const hash = (a, b) => { const v = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return v - Math.floor(v); };
+
+  // a face of the hall: u along it, d out from it
+  const face = (side) => {
+    const [nx, nz] = [[0, -1], [1, 0], [0, 1], [-1, 0]][side], tx = -nz, tz = nx;
+    const half = side % 2 ? hw : len / 2;
+    return (u, y, d) => [cx + nx * (half + d) + tx * u, y, cz + nz * (half + d) + tz * u];
+  };
+  // a box on a face
+  const fbox = (P, u0, u1, y0, y1, d0, d1, col, m = B.stone) => {
+    const a = P(u0, y0, d0), b = P(u1, y0, d0), c = P(u1, y0, d1), f = P(u0, y0, d1);
+    const a2 = P(u0, y1, d0), b2 = P(u1, y1, d0), c2 = P(u1, y1, d1), f2 = P(u0, y1, d1);
+    B.quad(m, a2, f2, c2, b2, col); B.quad(m, a, b, c, f, col); B.quad(m, f, c, c2, f2, col);
+    B.quad(m, b, a, a2, b2, col); B.quad(m, c, b, b2, c2, col); B.quad(m, a, f, f2, a2, col);
+  };
+  // a bar of width w from (ua, ya) to (ub, yb) on a face, standing out from d0 to d1 (its ends run on by `run`)
+  const fbar = (P, ua, ya, ub, yb, w, d0, d1, col, run = 0) => {
+    const L = Math.hypot(ub - ua, yb - ya) || 1, du = (ub - ua) / L, dy = (yb - ya) / L, pu = -dy * w / 2, py = du * w / 2;
+    ua -= du * run; ya -= dy * run; ub += du * run; yb += dy * run;
+    const c = [[ua + pu, ya + py], [ub + pu, yb + py], [ub - pu, yb - py], [ua - pu, ya - py]];
+    const F = c.map(([u, y]) => P(u, y, d1)), Bk = c.map(([u, y]) => P(u, y, d0));
+    B.quad(B.stone, F[0], F[1], F[2], F[3], col);
+    for (let i = 0; i < 4; i++) { const j = (i + 1) % 4; B.quad(B.stone, Bk[i], Bk[j], F[j], F[i], col); }
+  };
+  // a round arch of masonry over (uc, ys): from radius r0 to r1, d0 to d1 out, and down its jambs to y0
+  const reveal = (P, uc, y0, ys, r0, r1, d0, d1, col, n) => {
+    for (let k = 0; k < n; k++) {
+      const a0 = (k / n) * Math.PI, a1 = ((k + 1) / n) * Math.PI;
+      const p = (a, r, d) => P(uc + Math.cos(a) * r, ys + Math.sin(a) * r, d);
+      B.quad(B.stone, p(a0, r0, d1), p(a0, r1, d1), p(a1, r1, d1), p(a1, r0, d1), col);
+      B.quad(B.stone, p(a0, r0, d0), p(a0, r0, d1), p(a1, r0, d1), p(a1, r0, d0), col);
+      B.quad(B.stone, p(a0, r1, d1), p(a0, r1, d0), p(a1, r1, d0), p(a1, r1, d1), col);
+    }
+    fbox(P, uc - r1, uc - r0, y0, ys, d0, d1, col);
+    fbox(P, uc + r0, uc + r1, y0, ys, d0, d1, col);
+  };
+  // the stone round a window: keystone at the crown, impost blocks at the springing, the sill under it
+  const dress = (P, uc, y0, ys, r0, r1, d1, big) => {
+    const k = big ? 1.4 : 0.5, kh = big ? 1.6 : 0.75;
+    const top = ys + r0;
+    const kq = [[uc - k * 0.32, top - 0.1], [uc + k * 0.32, top - 0.1], [uc + k * 0.5, top + kh], [uc - k * 0.5, top + kh]];
+    const F = kq.map(([u, y]) => P(u, y, d1 + 0.06)), Bk = kq.map(([u, y]) => P(u, y, 0));
+    B.quad(B.stone, F[0], F[1], F[2], F[3], LIME);
+    for (let i = 0; i < 4; i++) { const j = (i + 1) % 4; B.quad(B.stone, Bk[i], Bk[j], F[j], F[i], LIME); }
+    const ih = big ? 0.6 : 0.3;
+    fbox(P, uc - r1 - 0.06, uc - r0, ys - ih, ys, 0, d1 + 0.05, LIME);
+    fbox(P, uc + r0, uc + r1 + 0.06, ys - ih, ys, 0, d1 + 0.05, LIME);
+    const sw = big ? 0.5 : 0.22;
+    fbox(P, uc - r1 - sw, uc + r1 + sw, y0 - (big ? 0.45 : 0.24), y0, 0, d1 + (big ? 0.25 : 0.16), LIME);
+  };
+  // one pane of glass (a quad, or a fan sector given as a triangle), its tint by where it is: a lit bay's panes glow,
+  // the upper ones with the hall's cool lamps, the lower with a warmer, dimmer room
+  const pane = (pts, upper, lit, seed) => {
+    const t = hash(seed, pts.length), tint = upper ? YOST_SKY[Math.floor(t * 3)] : YOST_DEEP[Math.floor(t * 3)];
+    const at = upper ? [lit * (0.5 + 0.5 * t), 1, 0.5] : [lit * (0.3 + 0.6 * t), 0, 0];
+    if (pts.length === 3) { gtri(pts[0], pts[1], pts[2], tint, at); return; }
+    // a quad's two lower corners: the sky paler toward the top of an upper pane
+    const n0 = G.pos.length;
+    B.quad(G, pts[0], pts[1], pts[2], pts[3], tint);
+    if (upper) {
+      const lo = YOST_SKY_LO.map((v) => v ** 2.2);
+      [0, 1, 3].forEach((i) => { const o = n0 + i * 3; G.col[o] = lo[0]; G.col[o + 1] = lo[1]; G.col[o + 2] = lo[2]; });
+    }
+    tag(n0, at);
+  };
+
+  // A side window, centre uc: glass from y0 up to the springing ys, a half-round head of radius r over it
+  const sideWindow = (P, uc, y0, ys, r, lit, seed) => {
+    const dg = 0.05, n = 20;
+    const rows = y0 + 2.6 < ys - 0.6 ? [y0, y0 + (ys - y0) * 0.42, ys] : [y0, ys];
+    const transom = rows.length > 2 ? rows[1] : null;
+    // the panes: four lights across, each storey split once more
+    const cols = [-r, -r / 2, 0, r / 2, r];
+    const ys2 = [];
+    for (let i = 0; i < rows.length - 1; i++) { const a = rows[i], b = rows[i + 1]; ys2.push([a, (a + b) / 2], [(a + b) / 2, b]); }
+    ys2.forEach(([a, b], j) => {
+      for (let i = 0; i < 4; i++) {
+        const upper = transom == null ? a >= y0 + 1.6 : a >= transom - 0.01;
+        pane([P(uc + cols[i], a, dg), P(uc + cols[i + 1], a, dg), P(uc + cols[i + 1], b, dg), P(uc + cols[i], b, dg)], upper, lit, seed * 31 + j * 4 + i);
+      }
+    });
+    // the head: a fan of panes round a small hub
+    for (let k = 0; k < n; k++) {
+      const a0 = (k / n) * Math.PI, a1 = ((k + 1) / n) * Math.PI;
+      gtri(P(uc, ys, dg), P(uc + Math.cos(a0) * r, ys + Math.sin(a0) * r, dg), P(uc + Math.cos(a1) * r, ys + Math.sin(a1) * r, dg),
+        YOST_SKY[Math.floor(hash(seed, Math.floor(k / 5)) * 3)], [lit * (0.6 + 0.4 * hash(seed, k >> 2)), 1, 0.5]);
+    }
+    // the sash: bold mullions, a heavier transom, the springing bar, the fan's bars and its hub
+    const db = dg + 0.02, df = dg + 0.13;
+    for (const u of [-r / 2, 0, r / 2]) fbar(P, uc + u, y0, uc + u, ys, 0.12, db, df, YOST_SASH);
+    for (let i = 0; i < ys2.length; i++) if (i > 0) fbar(P, uc - r, ys2[i][0], uc + r, ys2[i][0], ys2[i][0] === transom ? 0.22 : 0.1, db, df, YOST_SASH);
+    fbar(P, uc - r, ys, uc + r, ys, 0.16, db, df, YOST_SASH);
+    const hub = r * 0.3;
+    for (const a of [45, 90, 135]) fbar(P, uc + Math.cos(a * D) * hub, ys + Math.sin(a * D) * hub, uc + Math.cos(a * D) * r, ys + Math.sin(a * D) * r, 0.1, db, df, YOST_SASH);
+    for (let k = 0; k < 8; k++) {
+      const a0 = (k / 8) * Math.PI, a1 = ((k + 1) / 8) * Math.PI;
+      fbar(P, uc + Math.cos(a0) * hub, ys + Math.sin(a0) * hub, uc + Math.cos(a1) * hub, ys + Math.sin(a1) * hub, 0.1, db, df, YOST_SASH, 0.04);
+    }
+    reveal(P, uc, y0, ys, r, r + 0.34, 0, 0.3, YOST_REVEAL, n);
+    dress(P, uc, y0, ys, r, r + 0.34, 0.3, false);
+  };
+
+  // lettering on a face: `text` centred on uc, its baseline at y, letters h tall, standing from d0 to d1
+  const letters = (Pf, text, uc, y, h, d0, d1, col, glass) => {
+    // (a face's u runs to the left as you look at it: the letters run the other way, to read)
+    const P = (q, w, d) => Pf(2 * uc - q, w, d);
+    const sw = 0.15 * h, gap = 0.2 * h, space = 0.42 * h;
+    let width = 0;
+    for (const ch of text) width += ch === ' ' ? space : YOST_GLYPHS[ch][0] * h + sw + gap;
+    width -= gap;
+    let u = uc - width / 2 + sw / 2;
+    for (const ch of text) {
+      if (ch === ' ') { u += space; continue; }
+      const [adv, strokes] = YOST_GLYPHS[ch];
+      for (const line of strokes) {
+        for (let i = 0; i + 1 < line.length; i++) {
+          const [a, b] = [line[i], line[i + 1]];
+          const ua = u + a[0] * h, ya = y + a[1] * h, ub = u + b[0] * h, yb = y + b[1] * h;
+          const L = Math.hypot(ub - ua, yb - ya);
+          if (L < 1e-4) continue;
+          const du = (ub - ua) / L, dy = (yb - ya) / L, pu = -dy * sw / 2, py = du * sw / 2, run = line.length > 3 ? sw * 0.12 : sw / 2;
+          const c = [[ua - du * run + pu, ya - dy * run + py], [ub + du * run + pu, yb + dy * run + py], [ub + du * run - pu, yb + dy * run - py], [ua - du * run - pu, ya - dy * run - py]];
+          const F = c.map(([q, w]) => P(q, w, d1)), Bk = c.map(([q, w]) => P(q, w, d0));
+          if (glass) gquad(F[0], F[1], F[2], F[3], col, [1.8, 0, 1]);
+          else B.quad(B.stone, F[0], F[1], F[2], F[3], col);
+          for (let k = 0; k < 4; k++) { const j = (k + 1) % 4; B.quad(B.stone, Bk[k], Bk[j], F[j], F[k], glass ? [0.5, 0.4, 0.12] : col); }
+        }
+      }
+      u += adv * h + sw + gap;
+    }
+  };
+
+  // the gable ends: brick filling the arch, the great window in each, and the doors below
   for (const [z, side] of [[z0, 0], [z1, 2]]) {
     for (let k = 0; k < W; k++) {
       const [ax, ay] = arc(k), [bx, by] = arc(k + 1);
       B.quad(B.stone, [ax, Y(wallH), z], [bx, Y(wallH), z], [bx, by, z], [ax, ay, z], BRICK_RED);
       B.quad(B.stone, [bx, Y(wallH), z], [ax, Y(wallH), z], [ax, ay, z], [bx, by, z], BRICK_RED);
     }
-    B.faceArch(cx, (z0 + z1) / 2, (z1 - z0) / 2, side, 0, Y(5), Y(wallH + rise - 2), 16, 0.03, GLASS);
-    B.faceBox(cx, (z0 + z1) / 2, (z1 - z0) / 2, side, -3, 3, Y(0.3), Y(3.6), 0.02, 0.06, BRONZE);
-    B.faceBox(cx, (z0 + z1) / 2, (z1 - z0) / 2, side, -9, 9, Y(4.2), Y(4.6), 0, 0.3, LIME);
-  }
-  // tall arched windows down both sides, between brick buttresses
-  for (const side of [1, 3]) {
-    const half = hw, len = z1 - z0, cz = (z0 + z1) / 2;
-    for (let u = -len / 2 + 5; u < len / 2 - 3; u += 7) {
-      B.faceArch(cx, cz, half, side, u + 3.5, Y(3.5), Y(10.6), 2.6, 0.03, GLASS);
-      B.faceBox(cx, cz, half, side, u - 0.5, u + 0.5, Y(1.2), Y(wallH), 0, 0.6, BRICK_RED);
+    const P = face(side), y0 = Y(5), tr0 = Y(11.7), ys = Y(12.9), r = endR, dg = 0.05, n = 40;
+    // the lights under the transom: five between strong mullions, each in three by five panes
+    const m = [-r, -r * 0.6, -r * 0.2, r * 0.2, r * 0.6, r];
+    const rowsY = [0, 1, 2, 3, 4, 5].map((i) => y0 + ((tr0 - y0) * i) / 5);
+    for (let i = 0; i < 5; i++) {
+      // the middle three lights lit at night, the outer two dark
+      const lit = i > 0 && i < 4 ? 1 : 0;
+      for (let j = 0; j < 5; j++) for (let q = 0; q < 3; q++) {
+        const ua = m[i] + ((m[i + 1] - m[i]) * q) / 3, ub = m[i] + ((m[i + 1] - m[i]) * (q + 1)) / 3;
+        pane([P(ua, rowsY[j], dg), P(ub, rowsY[j], dg), P(ub, rowsY[j + 1], dg), P(ua, rowsY[j + 1], dg)], j >= 2, lit * (j >= 2 ? 1 : 0.8), side * 97 + i * 15 + j * 3 + q);
+      }
     }
+    // the fanlight: eight sectors round a half-wheel, each sector split by a ring of bars
+    for (let k = 0; k < n; k++) {
+      const a0 = (k / n) * Math.PI, a1 = ((k + 1) / n) * Math.PI, sector = Math.floor((k / n) * 8);
+      gtri(P(0, ys, dg), P(Math.cos(a0) * r, ys + Math.sin(a0) * r, dg), P(Math.cos(a1) * r, ys + Math.sin(a1) * r, dg),
+        YOST_SKY[Math.floor(hash(side, sector) * 3)], [0.65 + 0.35 * hash(sector, side + 5), 1, 0.5]);
+    }
+    const db = dg + 0.02, df = dg + 0.2;
+    for (const u of m.slice(1, -1)) fbar(P, u, y0, u, tr0, 0.32, db, df + 0.08, YOST_SASH);
+    for (let i = 0; i < 5; i++) {
+      for (let q = 1; q < 3; q++) { const u = m[i] + ((m[i + 1] - m[i]) * q) / 3; fbar(P, u, y0, u, tr0, 0.1, db, df, YOST_SASH); }
+    }
+    for (let j = 1; j < 5; j++) fbar(P, -r, rowsY[j], r, rowsY[j], 0.1, db, df, YOST_SASH);
+    const hub = 2.2;
+    for (let k = 1; k < 8; k++) { const a = (k / 8) * Math.PI; fbar(P, Math.cos(a) * hub, ys + Math.sin(a) * hub, Math.cos(a) * r, ys + Math.sin(a) * r, k % 2 ? 0.12 : 0.26, db, df + (k % 2 ? 0 : 0.06), YOST_SASH); }
+    for (const [rr, w] of [[hub, 0.24], [5.3, 0.12]]) {
+      for (let k = 0; k < 24; k++) {
+        const a0 = (k / 24) * Math.PI, a1 = ((k + 1) / 24) * Math.PI;
+        fbar(P, Math.cos(a0) * rr, ys + Math.sin(a0) * rr, Math.cos(a1) * rr, ys + Math.sin(a1) * rr, w, db, df, YOST_SASH, 0.06);
+      }
+    }
+    // the hub itself, solid stone
+    for (let k = 0; k < 16; k++) {
+      const a0 = (k / 16) * Math.PI, a1 = ((k + 1) / 16) * Math.PI;
+      B.tri(B.stone, P(0, ys, df), P(Math.cos(a0) * (hub - 0.1), ys + Math.sin(a0) * (hub - 0.1), df), P(Math.cos(a1) * (hub - 0.1), ys + Math.sin(a1) * (hub - 0.1), df), LIME);
+    }
+    // the transom: a broad band of limestone across the window, lettered
+    fbox(P, -r, r, tr0, ys, dg, 0.36, LIME);
+    letters(P, 'YOST ICE ARENA', 0, tr0 + 0.22, 0.76, 0.36, 0.44, YOST_INK, false);
+    reveal(P, 0, y0, ys, r, endOut, 0, 0.45, YOST_REVEAL, n);
+    dress(P, 0, y0, ys, r, endOut, 0.45, true);
+    fbox(P, -3, 3, Y(0.3), Y(3.6), 0.02, 0.06, BRONZE);
+  }
+
+  // down both sides, tall arched windows between brick piers; on State (the east side) the entrance in the middle two
+  // bays, under the canopy
+  const piers = [];
+  for (let u = -len / 2 + 5; u < len / 2 - 3; u += 7) piers.push(u);
+  const door = piers.reduce((b, u) => (Math.abs(u) < Math.abs(b) ? u : b), piers[0]);
+  for (const side of [1, 3]) {
+    const P = face(side);
+    piers.forEach((u, i) => {
+      // the lit bays come in threes, by a fixed pattern, a few groups dark; on the west side a different run
+      const group = Math.floor(i / 3), lit = hash(group + side * 7, 3.3) < 0.62 ? 1 : 0;
+      const entrance = side === 1 && (u === door || u === door - 7);
+      const uc = (side === 1 ? u : -u - 7) + 3.5;
+      sideWindow(P, uc, Y(entrance ? 5.4 : 3.3), Y(8.9), 1.7, lit, side * 100 + i);
+      fbox(P, (side === 1 ? u : -u) - 0.5, (side === 1 ? u : -u) + 0.5, Y(1.2), Y(wallH), 0, 0.6, BRICK_RED);
+      if (entrance) {
+        // a glass front of four doors in bronze, a lit lobby behind
+        const dg = 0.05;
+        for (let k = 0; k < 4; k++) {
+          const a = uc - 2 + k, b = a + 1;
+          pane([P(a + 0.06, Y(0.35), dg), P(b - 0.06, Y(0.35), dg), P(b - 0.06, Y(2.5), dg), P(a + 0.06, Y(2.5), dg)], false, 1, i * 7 + k);
+          pane([P(a + 0.06, Y(2.62), dg), P(b - 0.06, Y(2.62), dg), P(b - 0.06, Y(3.2), dg), P(a + 0.06, Y(3.2), dg)], false, 1, i * 7 + k + 3);
+          fbar(P, a, Y(0.3), a, Y(3.3), 0.1, 0.04, 0.16, BRONZE);
+          fbar(P, a + 0.5, Y(0.95), a + 0.5, Y(1.25), 0.05, 0.12, 0.2, [0.75, 0.7, 0.6]);
+        }
+        fbar(P, uc + 2, Y(0.3), uc + 2, Y(3.3), 0.1, 0.04, 0.16, BRONZE);
+        fbar(P, uc - 2.05, Y(2.56), uc + 2.05, Y(2.56), 0.12, 0.04, 0.16, BRONZE);
+        fbar(P, uc - 2.05, Y(3.3), uc + 2.05, Y(3.3), 0.14, 0.04, 0.16, BRONZE);
+        fbox(P, uc - 2.1, uc + 2.1, Y(0.15), Y(0.3), 0, 0.5, CONCRETE);
+        // brick between the doors' head and the window's sill
+        fbox(P, uc - 2.3, uc + 2.3, Y(3.37), Y(5.0), 0, 0.04, BRICK_RED);
+      }
+    });
+  }
+  // the canopy over the doors: a flat steel deck at a person's height, a deep blue fascia lettered in maize, held to
+  // the wall by tie rods, its soffit's lamps lit at night
+  {
+    const P = face(1), u0 = door - 7.2, u1 = door + 7.2, y0 = Y(3.55), out = 3.3;
+    fbox(P, u0, u1, y0, y0 + 0.25, 0.6, out, YOST_STEEL);
+    fbox(P, u0, u1, y0 - 0.12, y0 + 0.62, out, out + 0.12, YOST_INK);
+    fbox(P, u0 - 0.12, u0, y0 - 0.12, y0 + 0.62, 0.6, out + 0.12, YOST_INK);
+    fbox(P, u1, u1 + 0.12, y0 - 0.12, y0 + 0.62, 0.6, out + 0.12, YOST_INK);
+    fbox(P, u0, u1, y0 + 0.25, y0 + 0.3, 0, 0.6, YOST_STEEL);
+    // the soffit's lamps
+    for (let u = u0 + 0.9; u < u1 - 0.5; u += 1.8) {
+      for (const d of [1.4, 2.6]) {
+        const a = P(u - 0.15, y0 - 0.02, d - 0.15), b = P(u + 0.15, y0 - 0.02, d - 0.15), c = P(u + 0.15, y0 - 0.02, d + 0.15), f = P(u - 0.15, y0 - 0.02, d + 0.15);
+        gquad(a, b, c, f, [0.85, 0.83, 0.78], [3, 0, 0]);
+      }
+    }
+    // tie rods up to the wall from the fascia
+    const rod = (u) => {
+      const a = P(u, y0 + 0.3, out - 0.2), b = P(u, Y(6.6), 0.6);
+      // its square section: across the wall (along the face) and square to the rod in its plane
+      const d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], L = Math.hypot(...d), t = d.map((v) => v / L);
+      const o = P(1, 0, 0), z = P(0, 0, 0), along = [o[0] - z[0], 0, o[2] - z[2]];
+      const q = [t[1] * along[2] - t[2] * along[1], t[2] * along[0] - t[0] * along[2], t[0] * along[1] - t[1] * along[0]];
+      const ql = Math.hypot(...q) || 1, w = 0.06, qq = q.map((v) => (v / ql) * w), ss = along.map((v) => v * w);
+      const c = [[1, 1], [-1, 1], [-1, -1], [1, -1]].map(([i, j]) => [qq[0] * i + ss[0] * j, qq[1] * i + ss[1] * j, qq[2] * i + ss[2] * j]);
+      const at = (p, k) => [p[0] + c[k][0], p[1] + c[k][1], p[2] + c[k][2]];
+      for (let i = 0; i < 4; i++) { const j = (i + 1) % 4; B.quad(B.stone, at(a, i), at(a, j), at(b, j), at(b, i), YOST_STEEL); }
+      fbox(P, u - 0.15, u + 0.15, Y(6.45), Y(6.8), 0.6, 0.72, YOST_STEEL);
+    };
+    for (const u of [door - 7, door, door + 7]) rod(u);
+    // the name, standing on the fascia's top
+    letters(P, 'YOST ICE ARENA', door, y0 + 0.66, 0.95, out - 0.02, out + 0.1, YOST_LETTER, true);
   }
   const ring = [x0, z0, x1, z0, x1, z1, x0, z1];
   return { s: { ...s, ring }, maxY: Y(wallH + rise) };
@@ -1994,6 +2288,20 @@ function clearGlass() {
   return m;
 }
 
+// Yost's glass: its colour the vertices', the upper panes (sheen 1) nearly a mirror and the lower rough and dark; lit at
+// dusk and night as much as each vertex's glow says, in a warm room's light, the hall's cooler lamps or its own colour
+// (the canopy's letters) by its hue
+function yostGlass() {
+  const m = new THREE.MeshStandardNodeMaterial({ side: THREE.DoubleSide });
+  const a = attribute('yost', 'vec3'), vc = vertexColor();
+  m.colorNode = vc;
+  m.roughnessNode = mix(float(0.6), float(0.06), a.y);
+  m.metalnessNode = mix(float(0.1), float(0.7), a.y);
+  const light = mix(mix(color(0xffc98a), color(0xe4ecff), clamp(a.z.mul(2), 0, 1)), vc.mul(3), clamp(a.z.mul(2).sub(1), 0, 1));
+  m.emissiveNode = light.mul(a.x).mul(mix(float(0.003), float(0.3), smoothstep(0.35, 1.3, cityUniforms.uInteriorGlow)));
+  return m;
+}
+
 // Wire glass, one see-through material (on the Xbox a pale opaque tint): a little green, a little milky, and lit from
 // below at dusk and night as the gallery's lamps come on
 function skylightGlass() {
@@ -2008,6 +2316,7 @@ function buildMoreLandmarks(group, colliders) {
   B.brick = { pos: [], col: [] };
   B.aoGlass = { pos: [], col: [] };
   B.skylight = { pos: [], col: [] };
+  B.yost = { pos: [], col: [], yost: [] };
   for (const [name, make] of MODELS) {
     const made = make(B, T);
     if (!made) continue;
@@ -2038,6 +2347,13 @@ function buildMoreLandmarks(group, colliders) {
     mesh(B.glass, landmarkGlass(), 'MoreLandmarksGlass'),
     mesh(B.brick, brickMaterial(), 'MoreLandmarksBrick'),
     mesh(B.aoGlass, clearGlass(), 'MoreLandmarksClearGlass'));
+  // Yost's glass, its night lighting in an attribute of its own (no shadow: the frames round it cast that)
+  if (B.yost.pos.length) {
+    const yg = mesh(B.yost, yostGlass(), 'YostGlass');
+    yg.geometry.setAttribute('yost', new THREE.Float32BufferAttribute(B.yost.yost, 3));
+    yg.castShadow = false;
+    group.add(yg);
+  }
   // the arcade's wire-glass skylight lets the sun through (no shadow of its own, only its iron's) and glows at night
   if (B.skylight.pos.length) {
     const sky = mesh(B.skylight, skylightGlass(), 'MoreLandmarksSkylight');

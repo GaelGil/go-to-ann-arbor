@@ -339,7 +339,11 @@ function buildBridges(group) {
       for (let i = 0; i + 1 < P.length;) {
         if (open(i)) { i++; continue; }
         let j = i + 1;
-        while (j + 1 < P.length && !open(j) && P[j + 1][2] - P[i][2] < 20 && T[j + 1][0] * T[i][0] + T[j + 1][1] * T[i][1] > 0.999) j++;
+        // (Lamp: and over a road passing under it no more than 0.3 m up or down along a run: each box stands from its run's
+        // lowest end, and on Broadway's climb over Depot St a 20 m run's hung 2 m under its parapet, a wall over the lanes)
+        const rise = d.under ? 0.3 : Infinity;
+        while (j + 1 < P.length && !open(j) && P[j + 1][2] - P[i][2] < 20 && T[j + 1][0] * T[i][0] + T[j + 1][1] * T[i][1] > 0.999
+          && Math.abs(P[j + 1][3] - P[i][3]) <= rise) j++;
         const ax = P[i][0], az = P[i][1], bx = P[j][0], bz = P[j][1], len = Math.hypot(bx - ax, bz - az);
         if (len > 0.1) {
           const ux = (bx - ax) / len, uz = (bz - az) / len, hx = len / 2, hz = edge[1];
@@ -551,6 +555,27 @@ function streetBridge(d, P, T, out) {
       if (hit) open[i] = open[i + 1] = true;
     }
   }
+  // (Lamp) over a road passing under it, its sidewalks too (terrain.js deck.under: Broadway's bridge over Depot St, at a
+  // skew): where its cross-section, or a support's thickness either way along it, reaches over one. Nothing of the
+  // bridge stands there: no retaining wall, no abutment or pier, and the span over it flat (Broadway's arch came down
+  // into Depot's eastbound lane, its abutment and a pier stood on Depot's sidewalks)
+  const under = d.under || [];
+  // (square across each piece's ends: the map's pieces of a street run on end to end, and a round end of a wider one
+  // where they meet reached out past its sidewalk)
+  const overUnder = (x, z) => under.some(([ax, az, bx, bz, r]) => {
+    const fx = bx - ax, fz = bz - az, m2 = fx * fx + fz * fz || 1, u = ((x - ax) * fx + (z - az) * fz) / m2;
+    return u >= 0 && u <= 1 && Math.hypot(x - ax - fx * u, z - az - fz * u) < r;
+  });
+  const roadUnder = P.map((p, i) => {
+    if (!under.length) return false;
+    for (const a of [-1, -0.5, 0, 0.5, 1]) {
+      for (let k = -1; k <= 1; k += 0.125) {
+        const [x, , z] = atW(i, (hw + 0.3) * k, 0);
+        if (overUnder(x + T[i][0] * a, z + T[i][1] * a)) return true;
+      }
+    }
+    return false;
+  });
   const fill = P.map((p, i) => !open[i] && lift[i] > 0.15);
 
   // (Lamp) a side with no sidewalk (a freeway's, or where the map has none: d.sw, 2 its left, 1 its right) has its road
@@ -614,7 +639,7 @@ function streetBridge(d, P, T, out) {
 
   // the fill's retaining walls: the faces carried down to the ground, and a footing's lip along their foot
   for (let i = 0; i + 1 < n; i++) {
-    if (!(fill[i] || fill[i + 1]) || open[i] && open[i + 1]) continue;
+    if (!(fill[i] || fill[i + 1]) || open[i] && open[i + 1] || roadUnder[i] || roadUnder[i + 1]) continue;
     for (const s of [1, -1]) {
       if (gapped(d, s, P[i][2], P[i + 1][2])) continue;
       quad(out.concrete, at(i, hw * s, -DECK_DEPTH), atW(i, hw * s, G[i] - 0.4), atW(i + 1, hw * s, G[i + 1] - 0.4), at(i + 1, hw * s, -DECK_DEPTH));
@@ -690,11 +715,32 @@ function streetBridge(d, P, T, out) {
     i0 = i1 + 1;
   }
   supports.sort((p, q) => p.i - q.i);
+  // (Lamp) none over a road passing under it or its sidewalks: each moved to the nearest point clear of them, a seat back
+  // toward its bank (the rest stay where they were: the spans over the railway and the water are as they were)
+  if (under.length) {
+    const used = new Set(supports.map((q) => q.i));
+    for (const sp of supports) {
+      if (!roadUnder[sp.i]) continue;
+      let best = -1;
+      if (sp.kind === 'seat') {
+        for (let c = sp.i; c >= 0 && c < n && best < 0; c -= sp.way) if (!roadUnder[c] && !used.has(c)) best = c;
+      } else {
+        for (let m = 1; m < n && best < 0; m++) for (const c of [sp.i + m, sp.i - m]) if (best < 0 && c > 0 && c < n - 1 && !roadUnder[c] && kept(c) && !used.has(c)) best = c;
+      }
+      used.delete(sp.i);
+      sp.i = best;
+      if (best >= 0) used.add(best);
+    }
+    for (let k = supports.length - 1; k >= 0; k--) if (supports[k].i < 0) supports.splice(k, 1);
+    supports.sort((p, q) => p.i - q.i);
+  }
   for (const sp of supports) {
     const i = sp.i, top = bottom[i];
     // the lowest ground about it (a seat stands on the foot of the bank before it, a pier on the bed)
     let foot = G[i];
     for (const j of [i - 1, i + 1]) if (j >= 0 && j < n) foot = Math.min(foot, G[j]);
+    // (Lamp: and beside a road passing under it, the lowest across it too: Depot St runs lower than the bank beside it)
+    if (under.length) for (let k = -1; k <= 1; k += 0.25) { const [x, , z] = atW(i, (hw + 0.25) * k, 0); foot = Math.min(foot, riverbedHeight(x, z)); }
     if (sp.kind === 'seat') {
       if (top - foot < 0.3) continue;
       // (Lamp: none where another road runs through it at the ground, under the deck's end)
@@ -708,7 +754,7 @@ function streetBridge(d, P, T, out) {
       }
     } else if (sp.kind === 'pier' || arched) {
       // a wall pier with rounded noses on a footing in the bed, under a cap beam
-      const bed = sp.kind === 'pier' ? riverbedHeight(P[i][0], P[i][1]) - 0.5 : G[i] - 0.4;
+      const bed = sp.kind === 'pier' ? riverbedHeight(P[i][0], P[i][1]) - 0.5 : (under.length ? foot : G[i]) - 0.4;
       const across = Math.max(2, hw * 2 - 3.2), thick = 1.1;
       box(out.concrete, i, across, thick, bed, top - 0.55);
       for (const s of [1, -1]) column(out.concrete, i, s * across / 2, thick / 2, bed, top - 0.55);
@@ -776,6 +822,8 @@ function streetBridge(d, P, T, out) {
     for (let k = 0; k + 1 < supports.length; k++) {
       const a = supports[k], b = supports[k + 1];
       if (!open.slice(a.i + 1, b.i).some(Boolean)) continue;
+      // (Lamp: over a road passing under it, flat: the deck's own underside)
+      if (roadUnder.slice(a.i, b.i + 1).some(Boolean)) continue;
       const sa = P[a.i][2] + 0.75, sb = P[b.i][2] - 0.75, span = sb - sa;
       if (span < 6) continue;
       const mid = pos((sa + sb) / 2);

@@ -370,6 +370,68 @@ for o in OVP:
             sub = np.where(lower, target, sub)
         H[r0_:r1_ + 1, c0_:c1_ + 1] = sub
 print(f'beside them: {wall_cells} cuts to the grade at the foot of their retaining walls')
+
+# --- (Lamp) Depot St dips under Broadway's bridge. Broadway's deck comes down to the ground at Beakes and Division only
+# 20 m from where Depot passes under it at a skew, and the ground there falls only 2.2 m to Depot, so the deck, its
+# arch and its abutment stood in Depot's lanes and sidewalks (a rider's head through the concrete). Depot's own grade
+# is lowered by DIP under the deck, its width and sidewalks (WALK) flat across at that, easing back to its grade over
+# EASE metres either way along it, and Carey St, which meets it just east of the bridge, comes down with it from its
+# own end; beside them the ground rises from the walk's back edge in a bank (river.js stands the abutment and the pier
+# clear of it, and terrain.js raises the deck's south approach to clear it)
+DIP_AT, DIP, DIP_FLAT, DIP_EASE = np.array([470.4, -859.7]), 1.4, 16.0, 36.0
+DIP_JOIN = np.array([486.7, -851.9])  # where Carey St meets Depot St
+
+
+def dip_of(dist):
+    f = np.clip((dist - DIP_FLAT) / DIP_EASE, 0, 1)
+    return DIP * (1 - f * f * (3 - 2 * f))
+
+
+dip_cells = 0
+H0 = H.copy()  # (each street's grade read before any of them is cut)
+for r in GEO['roads']:
+    if r[0] not in ('Depot St', 'Carey St'):
+        continue
+    pts = np.array(r[-1]).reshape(-1, 2)
+    if len(pts) < 2:
+        continue
+    line = []
+    for p_, q_ in zip(pts, pts[1:]):
+        L = float(np.hypot(*(q_ - p_)))
+        n = max(1, int(math.ceil(L / 2)))
+        line += [p_ + (q_ - p_) * (t / n) for t in range(n + 1)]
+    line = np.array(line)
+    # how far along the streets from under the bridge: Depot straight from it, Carey by way of where it meets Depot
+    if r[0] == 'Depot St':
+        dist = np.hypot(*(line - DIP_AT).T)
+    else:
+        dist = np.hypot(*(line - DIP_JOIN).T) + float(np.hypot(*(DIP_JOIN - DIP_AT)))
+    dip = dip_of(dist)
+    if dip.max() < 0.01:
+        continue
+    prof = bilinear(H0, GX0, GZ0, STEP, line[:, 0], line[:, 1])
+    half = r[1] / 2 + WALK
+    reach = half + SHOULDER
+    for s in range(len(line) - 1):
+        if dip[s] < 0.01 and dip[s + 1] < 0.01:
+            continue
+        p_, q_ = line[s], line[s + 1]
+        c0_ = max(0, int((min(p_[0], q_[0]) - reach - GX0) / STEP))
+        c1_ = min(N - 1, int((max(p_[0], q_[0]) + reach - GX0) / STEP) + 1)
+        r0_ = max(0, int((min(p_[1], q_[1]) - reach - GZ0) / STEP))
+        r1_ = min(N - 1, int((max(p_[1], q_[1]) + reach - GZ0) / STEP) + 1)
+        sx, sz = np.meshgrid(gx[c0_:c1_ + 1], gz[r0_:r1_ + 1])
+        ex, ez = q_ - p_
+        l2 = ex * ex + ez * ez or 1e-9
+        t = np.clip(((sx - p_[0]) * ex + (sz - p_[1]) * ez) / l2, 0, 1)
+        dd = np.hypot(sx - p_[0] - ex * t, sz - p_[1] - ez * t)
+        u = np.clip((dd - half) / SHOULDER, 0, 1)
+        target = prof[s] - dip[s] + (prof[s + 1] - dip[s + 1] - prof[s] + dip[s]) * t + u * 4  # (the bank beside it)
+        sub = H[r0_:r1_ + 1, c0_:c1_ + 1]
+        lower = (target < sub - 0.005) & (dd < reach)
+        dip_cells += int(lower.sum())
+        H[r0_:r1_ + 1, c0_:c1_ + 1] = np.where(lower, target, sub)
+print(f'Depot St under Broadway: {dip_cells} cuts, {DIP} m down under the bridge')
 print(f'under the streets\' own bridges: {cut_cells} cuts to the grade of the road or railway under them')
 
 H = np.clip(H, LO, 600)
