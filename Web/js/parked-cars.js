@@ -390,7 +390,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
   const setFor = (kind, cars = []) => {
     const spec = specOf(kind);
     // traffic's material; each car's state turns its lamps off (put)
-    const mat = spec.moto ? createMotoMaterial() : createLoftedCarMaterial(spec, null);
+    const mat = spec.moto ? createMotoMaterial(null, { parked: true }) : createLoftedCarMaterial(spec, null, { parked: true });
     const capacity = (streamed ? (most[kind] || 0) * (SMALL ? 1 : 2) : cars.length) + SPARE; // (a phone plays alone)
     const make = (geo, shadow = true) => {
       geo.setAttribute('paintColor', new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3), 3));

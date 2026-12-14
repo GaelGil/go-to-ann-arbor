@@ -24,10 +24,41 @@ const WIRES_GONE = 260; // (m) where they've faded out altogether: past it, a ce
 const UNDERGROUND = [[-300, 700, -170, 300], [700, 1450, -250, 820], [-120, 420, 1250, 1900]];
 const underground = (x, z) => UNDERGROUND.some(([x0, x1, z0, z1]) => x > x0 && x < x1 && z > z0 && z < z1);
 
+// Lamp: the squirrels' way along the wires (animals.js): each standing pole as a trunk to climb, and the phone line
+// (the higher of the two low lines, off the pole's middle) from it to the next pole along the run, as a path to run.
+// Rebuilt with the poles
+const PHONE_Y = 6.6, PHONE_SAG = 0.45;
+let PERCHES = [];
+const perchOf = (p) => p.perch ??= { x: p[0], z: p[2], g: p[1], trunk: 0.16, height: POLE_H, pole: p, wireH: PHONE_Y,
+  get down() { return !!p.fallen; } };
+// the standing poles within r of x, z that carry a wire
+function polesNear(x, z, r) {
+  const out = [];
+  for (const t of PERCHES) if (!t.down && (t.x - x) ** 2 + (t.z - z) ** 2 < r * r) out.push(t);
+  return out;
+}
+// the phone line's spans off a pole's perch, as [span, the pole at its other end], both poles standing
+function wiresFrom(t) {
+  const out = [];
+  for (const sp of t.pole.spans || []) {
+    const o = sp.p === t.pole ? sp.q : sp.p;
+    if (!o.fallen && !t.pole.fallen) out.push([sp, perchOf(o)]);
+  }
+  return out;
+}
+// a point on the phone line from perch `a` to perch `b`, u of the way (0 to 1), into out [x, y, z]
+function wirePoint(a, b, u, out) {
+  out[0] = a.x + (b.x - a.x) * u;
+  out[1] = a.g + PHONE_Y + (b.g - a.g) * u - PHONE_SAG * 4 * u * (1 - u);
+  out[2] = a.z + (b.z - a.z) * u;
+  return out;
+}
+
 const hash = (x, z) => { const v = Math.sin(x * 12.9898 + z * 78.233) * 43758.5453; return v - Math.floor(v); };
 
 function buildUtilityPoles(group) {
   group.name = 'UtilityPoles';
+  PERCHES = [];
   if (TIER.name === 'phone') return { poles: 0, spans: 0, obstacles: [] };
   const G = GEO.roadGraph, N = G.nodes;
   // curb cuts (driveways) in 20 m cells, to keep the poles off them
@@ -191,6 +222,7 @@ function buildUtilityPoles(group) {
     cellAttr.set(k, attr);
   }
   for (const sp of spans) sp.attr = cellAttr.get(sp.cell);
+  PERCHES = poles.filter((p) => p.spans).map(perchOf);
   // a pole going over (knockdowns.js hands over its turn about the foot each frame): its spans follow it down
   const fell = (p) => (turn) => {
     p.fallen ??= { turn: new THREE.Matrix4(), over: 0 };
@@ -232,4 +264,4 @@ function buildUtilityPoles(group) {
   return { poles: poles.length, spans: spans.length, obstacles };
 }
 
-export { buildUtilityPoles };
+export { buildUtilityPoles, polesNear, wiresFrom, wirePoint };

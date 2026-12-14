@@ -2019,8 +2019,10 @@ function ambulanceDecalTexture() {
 // ready in advance: main.js) builds and compiles nothing.
 // A fixed car's `style` (carStyleCode: livery, finish, trim, wheels, plate) is a uniform beside its paint, so a car
 // taken from traffic or a parking spot keeps its markings, roof, finish and plate without another shader.
-function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, style = 0 } = {}) {
-  const cacheKey = slot !== null && fixedColorHex !== null ? `${spec.name}_slot${slot}` : `${spec.name}_${fixedColorHex ?? 'instanced'}`;
+// `parked` gives the parked cars a material of their own, apart from the traffic's: the snow lies on theirs
+// (snow-cover.js), and a car out driving has none
+function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, style = 0, parked = false } = {}) {
+  const cacheKey = (slot !== null && fixedColorHex !== null ? `${spec.name}_slot${slot}` : `${spec.name}_${fixedColorHex ?? 'instanced'}`) + (parked ? '_parked' : '');
   if (_carMaterialCache.has(cacheKey)) {
     const made = _carMaterialCache.get(cacheKey);
     if (fixedColorHex !== null) made.userData.paint?.value.setHex(fixedColorHex);

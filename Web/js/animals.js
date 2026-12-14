@@ -11,6 +11,10 @@
 // have one is fixed by where the tree stands, so the same squirrels are there each time the player comes back. Only
 // those within POPULATE of the view are alive; the nearest NEAR of them are skinned bodies (animal-models.js), the rest
 // one instanced stand-in per coat.
+//
+// Where a street has overhead wires (utility-poles.js), a squirrel with a pole near its tree now and then goes for a
+// run along them: down its tree, over to the pole and up it, out along the phone line in bursts, stopping to sit and
+// flick its tail, on past a pole or two, then down a pole and back to a tree. Up on the wire nothing reaches it.
 import * as THREE from 'three/webgpu';
 import { groundHeight } from './terrain.js';
 import { GEO } from './city-geodata.js';
@@ -18,6 +22,7 @@ import { TIER } from './device-tier.js';
 import { log } from '../lamp-game.js';
 import { createSquirrelKit, poseSquirrel } from './animal-models.js';
 import { createDeer } from './deer.js';
+import { polesNear, wiresFrom, wirePoint } from './utility-poles.js';
 
 const BIRDS = false;
 // Lamp: but the river's ducks and geese are back (WATERFOWL), on the water and the grass by the Huron and along the
@@ -173,8 +178,8 @@ function buildAnimals(group) {
     return v;
   };
   // how far out the bark is at a height up the trunk: flared at the foot, tapering up
-  const barkR = (t, h) => (t.trunk || 0.2) * (1 + 0.75 * Math.exp(-h / 0.28)) * Math.max(0.35, 1 - 0.65 * h / Math.max(2, t.height || 6)) + 0.006;
-  const climbable = (t) => Math.max(1.2, Math.min(5, (t.height || 6) * 0.42));
+  const barkR = (t, h) => t.pole ? 0.16 - 0.05 * h / t.height + 0.01 : (t.trunk || 0.2) * (1 + 0.75 * Math.exp(-h / 0.28)) * Math.max(0.35, 1 - 0.65 * h / Math.max(2, t.height || 6)) + 0.006;
+  const climbable = (t) => t.pole ? t.wireH : Math.max(1.2, Math.min(5, (t.height || 6) * 0.42));
 
   // --- the squirrels -------------------------------------------------------------------------------------------
   const alive = new Map();
@@ -403,6 +408,7 @@ function buildAnimals(group) {
   let camNow = null;
   const inView = (s) => camNow && (s.x - camNow.x) ** 2 + (s.z - camNow.z) ** 2 < 90 * 90;
   function vanish(s) {
+    if (s.mode === 'wire') return; // (on its way: nothing to run from up there)
     if (inView(s)) {
       if (s.mode === 'trunk' && !s.tree.down) { s.state = 'climb'; s.hTo = climbable(s.tree); s.urgent = true; }
       else { if (s.mode === 'trunk') { s.mode = 'ground'; s.h = 0; } s.state = 'away'; s.timer = 2.5; }
@@ -411,6 +417,13 @@ function buildAnimals(group) {
     s.mode = 'gone'; s.state = 'gone'; s.goneFor = 0;
     if (s.partner) { s.partner.partner = null; s.partner = null; }
     dropBody(s);
+  }
+
+  // its wire's pole went over: it jumps clear and down
+  function dropOff(s) {
+    const a = s.r() * TAU;
+    s.mode = 'air'; s.state = 'leap'; s.wire = null; s.trip = null;
+    s.air = { x0: s.x, z0: s.z, y0: s.y, x1: s.x + Math.cos(a) * 2, z1: s.z + Math.sin(a) * 2, t: 0, dur: 0.9, top: 0.4 };
   }
 
   function groundStep(s, dt, tx, tz, speed, stopAt = 0.15) {
@@ -438,11 +451,39 @@ function buildAnimals(group) {
     s.down = false;
   }
 
+  // --- out along the wires ---
+  const WIRE_NEAR = 20; // m from its tree to a pole it'll go to
+  function startTrip(s) {
+    const poles = polesNear(s.tree.x, s.tree.z, WIRE_NEAR).filter((t) => wiresFrom(t).length);
+    if (!poles.length) return false;
+    s.trip = { pole: poles[Math.floor(s.r() * poles.length)], hops: 1 + Math.floor(s.r() * 3) };
+    s.home = s.tree;
+    return true;
+  }
+  // from the top of a pole, out along one of its wires (not back the way it came)
+  function ontoWire(s, from, came) {
+    const ways = wiresFrom(from).filter(([, to]) => to !== came);
+    if (!ways.length) return false;
+    const [, to] = ways[Math.floor(s.r() * ways.length)];
+    s.mode = 'wire'; s.state = 'wire'; s.wire = { a: from, b: to, u: 0, len: Math.hypot(to.x - from.x, to.z - from.z) || 1 };
+    s.tree = from; s.burst = true; s.timer = 1 + s.r() * 2.5; s.speed = 0; s.down = false;
+    s.want.sit = 0; s.want.dig = 0; s.want.alert = 0;
+    return true;
+  }
+  // off a pole at the bottom: back to a tree
+  function offPole(s) {
+    s.trip = null;
+    s.tree = refuge(s, null) || s.home || s.tree;
+    if (s.tree.pole) { s.state = 'away'; s.scare = null; s.timer = 2; return; }
+    s.state = 'home';
+  }
+
   function think(s, dt, now, ctx) {
     const R = s.r;
     camNow = ctx.camera.position;
     if (s.mode === 'gone') {
       s.goneFor += dt;
+      if (s.tree.pole) { s.tree = s.home && !s.home.down ? s.home : s.tree; s.trip = null; }
       // back later, up its tree, out of sight
       if (s.goneFor > 25 && ctx.look !== 'midnight') {
         const cp = ctx.camera.position;
@@ -454,10 +495,13 @@ function buildAnimals(group) {
     }
     if (s.tree.down) {
       // its tree went over: off it and away
+      if (s.mode === 'wire') { dropOff(s); return; }
       if (s.mode === 'trunk') { s.mode = 'ground'; s.h = 0; }
       const t = refuge(s, null);
       if (t) { s.tree = t; s.state = 'bolt'; } else { vanish(s); return; }
     }
+
+    if (s.mode === 'wire' && s.wire.b.down) { dropOff(s); return; }
 
     // --- the one thing that matters most: nothing ever touches it ---
     const th = danger(s);
@@ -503,6 +547,7 @@ function buildAnimals(group) {
         } else if (pick < 0.68) { s.want.sit = 1; s.timer = 1.5 + R() * 3; if (R() < 0.6) s.flick = 0.8; }
         else if (pick < 0.88) { s.want.dig = 1; s.timer = 1.4 + R() * 3.5; }
         else if (pick < 0.95) { s.want.alert = 1; s.timer = 0.8 + R() * 1.5; s.yawTo = (R() - 0.5) * 1.8; }
+        else if (ctx.look !== 'twilight' && R() < 0.5 && startTrip(s)) { s.tree = s.trip.pole; s.state = 'home'; }
         else { s.state = 'home'; }
         break;
       }
@@ -535,7 +580,7 @@ function buildAnimals(group) {
         if (arrived || Math.hypot(t.x - s.x, t.z - s.z) < R0 + 0.12) {
           toTrunk(s);
           s.state = ctx.look === 'midnight' ? 'bed' : 'climb';
-          s.hTo = urgent ? climbable(t) * (0.7 + R() * 0.3) : 1.2 + R() * (climbable(t) - 1.2);
+          s.hTo = t.pole ? climbable(t) : urgent ? climbable(t) * (0.7 + R() * 0.3) : 1.2 + R() * (climbable(t) - 1.2);
           s.omega = (R() < 0.5 ? -1 : 1) * (urgent ? 1.6 : 0.5);
           // round to the far side from what scared it
           if (s.scare) s.thetaTo = Math.atan2(t.z - s.scare.z, t.x - s.scare.x);
@@ -560,6 +605,11 @@ function buildAnimals(group) {
         s.h = Math.min(s.hTo, s.h + up * dt);
         if (s.thetaTo != null) s.theta += wrap(s.thetaTo - s.theta) * Math.min(1, dt * 2.5);
         else s.theta += s.omega * dt * 0.4;
+        if (s.h >= s.hTo - 0.01 && s.tree.pole && s.state === 'climb') {
+          s.trip ??= { pole: s.tree, hops: 1 };
+          if (!ontoWire(s, s.tree, null)) { s.state = 'descend'; s.down = true; }
+          break;
+        }
         if (s.h >= s.hTo - 0.01) {
           if (s.state === 'bed') { if (inView(s)) { s.timer = 30; break; } vanish(s); break; }
           s.state = 'perch'; s.timer = s.urgent ? 4 + R() * 5 : 3 + R() * 9; s.urgent = false; s.turnAt = R() * 2;
@@ -571,7 +621,10 @@ function buildAnimals(group) {
         if (s.turnAt != null && s.timer < s.turnAt + 2 && !s.down && R() < dt * 0.6) s.down = true;
         if (s.quiet < 3 && now - s.chatterAt > 1.4 + R() * 3) { s.chatterAt = now; s.flick = 1; sound('chatter', s, 0.7); }
         else if (R() < dt * 0.25) s.flick = 0.7;
-        if (s.timer <= 0 && s.quiet > 5) { s.state = 'descend'; s.down = true; }
+        if (s.timer <= 0 && s.quiet > 5) {
+          s.state = 'descend'; s.down = true;
+          if (ctx.look !== 'twilight' && R() < 0.3) startTrip(s);
+        }
         break;
       }
       case 'descend': {
@@ -585,6 +638,8 @@ function buildAnimals(group) {
           s.state = s.where.lawn ? 'forage' : 'perchSoon';
           s.timer = 0.4 + R();
           s.scare = null;
+          if (s.tree.pole) offPole(s);
+          else if (s.trip) { s.tree = s.trip.pole; s.state = 'home'; }
         }
         break;
       }
@@ -624,6 +679,33 @@ function buildAnimals(group) {
         if (s.leader && s.timer <= 0) endChase(s, now);
         break;
       }
+      case 'wire': {
+        // along the line in bursts: a dash, a stop to sit up and look round, flicking its tail
+        const w = s.wire;
+        if (s.timer <= 0) {
+          s.burst = !s.burst;
+          s.timer = s.burst ? 2 + R() * 4 : 0.6 + R() * 1.6;
+          s.runSpeed = 2.2 + R() * 1.6;
+          if (!s.burst && R() < 0.6) s.flick = 1;
+          if (!s.burst && R() < 0.15 && now - s.chatterAt > 4) { s.chatterAt = now; sound('chatter', s, 0.5); }
+        }
+        // (never stopping right by a pole: on and up to it)
+        const go = s.burst || w.u > 0.9 || w.u < 0.08;
+        s.speed += ((go ? s.runSpeed || 2.4 : 0) - s.speed) * Math.min(1, dt * 6);
+        s.want.sit = go ? 0 : 1;
+        s.want.alert = go ? 0 : 0.6;
+        w.u += s.speed * dt / w.len;
+        if (w.u >= 1) {
+          // at the next pole: on along the run, or down it
+          const at = w.b;
+          s.trip && s.trip.hops--;
+          if (s.trip && s.trip.hops > 0 && ontoWire(s, at, w.a)) break;
+          s.tree = at; s.mode = 'trunk'; s.h = climbable(at); s.down = true; s.state = 'descend';
+          s.theta = Math.atan2(w.a.z - at.z, w.a.x - at.x);
+          s.wire = null;
+        }
+        break;
+      }
       case 'leap':
         break;
     }
@@ -655,6 +737,7 @@ function buildAnimals(group) {
   const _tq = new THREE.Quaternion(), _p = new THREE.Vector3(), _s = new THREE.Vector3();
   const pose = { gait: 0, phase: 0, sit: 0, climb: 0, headDown: 0, dig: 0, flick: 0, time: 0, yaw: 0, pitch: 0, alert: 0, tilt: 0, seed: 0 };
 
+  const _wp = [0, 0, 0], _wq = [0, 0, 0];
   function move(s, dt, now, cam) {
     if (s.mode === 'gone') return;
     const approach = (v, to, k) => v + (to - v) * Math.min(1, dt * k);
@@ -668,7 +751,8 @@ function buildAnimals(group) {
       a.t += dt;
       const k = Math.min(1, a.t / a.dur);
       s.x = a.x0 + (a.x1 - a.x0) * k; s.z = a.z0 + (a.z1 - a.z0) * k;
-      s.y = groundHeight(s.x, s.z) + Math.sin(Math.PI * k) * a.top;
+      const g = groundHeight(s.x, s.z);
+      s.y = a.y0 + (g - a.y0) * k + Math.sin(Math.PI * k) * a.top;
       speed = 5;
       if (k >= 1) {
         s.mode = 'ground'; s.air = null;
@@ -677,6 +761,11 @@ function buildAnimals(group) {
       }
     } else if (s.mode === 'ground') {
       s.y = groundHeight(s.x, s.z);
+      speed = s.speed;
+    } else if (s.mode === 'wire') {
+      const w = s.wire;
+      wirePoint(w.a, w.b, Math.min(1, w.u), _wp);
+      s.x = _wp[0]; s.y = _wp[1]; s.z = _wp[2];
       speed = s.speed;
     } else {
       onTrunkAt(s);
@@ -703,6 +792,13 @@ function buildAnimals(group) {
       const round = s.state === 'spiral' ? (s.leader ? s.omega : (s.partner?.omega || 0)) * barkR(s.tree, s.h) : 0;
       const vert = s.down ? -1 : 1;
       _f.set(0, vert * (s.state === 'spiral' ? 1.2 : 1), 0).addScaledVector(tang, round * 0.6).normalize();
+    } else if (s.mode === 'wire') {
+      // along the line, nose up or down its sag
+      const w = s.wire, u = Math.min(1, w.u);
+      wirePoint(w.a, w.b, Math.min(1, u + 0.02), _wq);
+      _f.set(_wq[0] - s.x, _wq[1] - s.y, _wq[2] - s.z).normalize();
+      _u.set(0, 1, 0);
+      s.heading = Math.atan2(_f.x, _f.z);
     } else {
       _u.set(0, 1, 0);
       _f.set(Math.sin(s.heading), 0, Math.cos(s.heading));
@@ -778,9 +874,9 @@ function buildAnimals(group) {
     }
     if (elapsed - lastLog > 30) {
       lastLog = elapsed;
-      let up = 0, ground = 0;
-      for (const s of alive.values()) { if (s.mode === 'trunk') up++; else if (s.mode !== 'gone') ground++; }
-      if (alive.size) log(`[animals] ${alive.size} squirrels about (${ground} on the ground, ${up} up trees, ${nearInUse} close up)`);
+      let up = 0, ground = 0, wires = 0;
+      for (const s of alive.values()) { if (s.mode === 'wire' || s.tree?.pole && s.mode === 'trunk') wires++; else if (s.mode === 'trunk') up++; else if (s.mode !== 'gone') ground++; }
+      if (alive.size) log(`[animals] ${alive.size} squirrels about (${ground} on the ground, ${up} up trees, ${wires} on the wires, ${nearInUse} close up)`);
     }
   }
 

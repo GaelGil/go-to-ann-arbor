@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { Fn, abs, atan, cos, float, floor, hash, instanceIndex, max, mix, normalize, positionLocal, pow, sin, smoothstep, step, uniform, uniformArray, uv, vec3, vertexStage } from 'three/tsl';
+import { Fn, cos, float, floor, hash, instanceIndex, max, mix, normalize, positionLocal, sin, smoothstep, step, uniform, uniformArray, uv, vec3 } from 'three/tsl';
 import { cityUniforms } from './tsl-materials.js';
 
 // Lamp: Ann Arbor's weather as it is now, from the National Weather Service's latest observation at Ann Arbor
@@ -151,8 +151,8 @@ function weatherPreset(p, w) {
 }
 
 // Rain streaks or snowflakes in a 70 m box that follows the camera, every drop placed and moved in the shader
-const BOX = 70;
-const MAX_DROPS = 9000;
+const BOX = 70, SNOW_BOX = 34;
+const MAX_DROPS = 9000, MAX_FLAKES = 40000;
 // rooms walked into (more-landmarks.js walk-ins), where none falls: up to SHELTERS of them, each the inside of up to
 // SIDES lines
 const SHELTERS = 4, SIDES = 8;
@@ -192,6 +192,7 @@ function createPrecipitation() {
   const uFall = uniform(9);
   const uWind = uniform(new THREE.Vector2());
   const uSway = uniform(0);
+  const uBox = uniform(BOX);
 
   const geometry = new THREE.InstancedBufferGeometry().copy(new THREE.PlaneGeometry(1, 1));
   geometry.instanceCount = 0;
@@ -205,38 +206,49 @@ function createPrecipitation() {
   // it, so the snow is not a flurry of self-lit white dots over the dark street (night as moon.js reads it)
   const night = smoothstep(0.7, 1.45, cityUniforms.uInteriorGlow);
   material.colorNode = uColor.mul(mix(vec3(1), cityUniforms.uSkyHorizonColor.mul(0.6).add(0.1), night));
-  // a snowflake is a soft six-armed star, each its own size and turned its own way and slowly spinning, not a square
-  // (uFlake 1 for snow; rain keeps its plain streak)
+  // a snowflake is a small soft dot, each its own size (uFlake 1 for snow; rain keeps its plain streak)
   const uFlake = uniform(0);
-  const spin = vertexStage(hash(float(instanceIndex).add(9.13)).mul(6.283).add(uTime.mul(hash(float(instanceIndex).add(3.7)).sub(0.5).mul(1.6))));
   const flake = Fn(() => {
-    const c = uv().sub(0.5).mul(2), r = c.length();
-    const a = atan(c.y, c.x).add(spin);
-    const arm = pow(abs(cos(a.mul(3))), 6);
-    const arms = float(1).sub(smoothstep(arm.mul(0.75), arm.mul(0.75).add(0.25), r));
-    const core = float(1).sub(smoothstep(0.05, 0.38, r));
-    return max(arms.mul(0.8), core).mul(float(1).sub(smoothstep(0.85, 1, r)));
+    const r = uv().sub(0.5).mul(2).length();
+    return float(1).sub(smoothstep(0.35, 1, r));
   })();
   material.opacityNode = uOpacity.mul(mix(float(1), flake, uFlake));
   material.positionNode = Fn(() => {
     const i = float(instanceIndex);
-    const base = vec3(hash(i), hash(i.add(17.31)), hash(i.add(41.77))).mul(BOX);
-    const sway = sin(uTime.mul(0.9).add(i.mul(0.37))).mul(uSway);
-    const drift = vec3(uWind.x.mul(uTime).add(sway), uFall.mul(uTime).negate(), uWind.y.mul(uTime).add(sway.mul(0.7)));
+    const base = vec3(hash(i), hash(i.add(17.31)), hash(i.add(41.77))).mul(uBox);
+    // rain falls straight; snow drifts. Each flake falls at its own pace, spirals on its own small loop at its own
+    // rate, wanders slowly further, and the whole fall is pushed and let go by the gusts
+    const h1 = hash(i.add(2.9)), h2 = hash(i.add(7.3)), h3 = hash(i.add(11.1)), h4 = hash(i.add(13.7));
+    const fall = uFall.mul(mix(float(1), h1.mul(0.9).add(0.6), uFlake));
+    const turn = uTime.mul(h2.mul(1.8).add(0.7)).add(h3.mul(6.283));
+    const loop = h4.mul(0.3).add(0.1);
+    const wander = uTime.mul(h3.mul(0.25).add(0.1)).add(h1.mul(6.283));
+    const gust = sin(uTime.mul(0.23)).mul(1.6).add(sin(uTime.mul(0.61).add(1.3)).mul(0.5));
+    const flutter = vec3(cos(turn).mul(loop).add(sin(wander).mul(0.9)), sin(turn.mul(1.7)).mul(loop.mul(0.4)),
+      sin(turn).mul(loop).add(cos(wander.mul(0.8)).mul(0.9))).mul(uSway);
+    const drift = vec3(uWind.x.mul(uTime.add(gust.mul(uSway))), fall.mul(uTime).negate(), uWind.y.mul(uTime.add(gust.mul(uSway))))
+      .add(flutter);
     const p = base.add(drift).sub(uCam);
-    const rel = p.sub(floor(p.div(BOX)).mul(BOX)).sub(BOX / 2);
+    const rel = p.sub(floor(p.div(uBox)).mul(uBox)).sub(uBox.mul(0.5));
     const centre = uCam.add(rel);
     // a drop inside a room is drawn at no size: it isn't there
     const shown = outdoors(centre);
-    // turned to face the camera about the vertical, leaning with the wind
+    const dist = rel.length();
+    // rain turns to face the camera about the vertical, leaning with the wind; a flake faces it squarely
     const toCam = normalize(vec3(uCam.x.sub(centre.x), 0.0001, uCam.z.sub(centre.z)));
-    const right = vec3(toCam.z, 0, toCam.x.negate());
-    const lean = vec3(uWind.x, 0, uWind.y).div(uFall.max(1));
-    // drops right by the camera shrink away, so none streaks across the view like a pole
-    const near = rel.length().div(9).clamp(0.25, 1).mul(shown)
-      .mul(mix(float(1), hash(i.add(5.21)).mul(0.9).add(0.6), uFlake)); // (each flake its own size)
+    const flatRight = vec3(toCam.z, 0, toCam.x.negate());
+    const look = normalize(uCam.sub(centre));
+    const sqRight = normalize(vec3(look.z, 0, look.x.negate()));
+    const sqUp = vec3(look.y.mul(sqRight.z), look.z.mul(sqRight.x).sub(look.x.mul(sqRight.z)), look.y.mul(sqRight.x).negate());
+    const right = mix(flatRight, sqRight, uFlake);
+    const up = mix(vec3(0, 1, 0), sqUp, uFlake);
+    const lean = vec3(uWind.x, 0, uWind.y).div(uFall.max(1)).mul(float(1).sub(uFlake));
+    // drops right by the camera shrink away, so none streaks across the view like a pole; far flakes keep about
+    // a pixel or two rather than shimmering out
+    const near = dist.div(mix(float(9), float(3), uFlake)).clamp(0.25, 1).mul(shown)
+      .mul(mix(float(1), h2.mul(0.8).add(0.6).max(dist.mul(0.07).mul(uFlake)), uFlake));
     const y = positionLocal.y.mul(uSize.y).mul(near);
-    return centre.add(right.mul(positionLocal.x.mul(uSize.x).mul(near))).add(vec3(0, 1, 0).mul(y)).add(lean.mul(y));
+    return centre.add(right.mul(positionLocal.x.mul(uSize.x).mul(near))).add(up.mul(y)).add(lean.mul(y));
   })();
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = 'Precipitation';
@@ -250,13 +262,14 @@ function createPrecipitation() {
     mesh.visible = falling;
     if (!falling) return;
     const snow = kind === 'snow';
-    geometry.instanceCount = Math.round(MAX_DROPS * (snow ? 0.6 : 1) * Math.min(1, w.amount));
-    uFall.value = snow ? 1.2 : kind === 'storm' ? 11 : 9;
-    uSway.value = snow ? 0.6 : 0;
-    uSize.value.set(snow ? 0.12 : 0.014, snow ? 0.12 : 0.7);
+    geometry.instanceCount = Math.round((snow ? MAX_FLAKES : MAX_DROPS) * Math.min(1, w.amount));
+    uBox.value = snow ? SNOW_BOX : BOX;
+    uFall.value = snow ? 1.0 : kind === 'storm' ? 11 : 9;
+    uSway.value = snow ? 1 : 0;
+    uSize.value.set(snow ? 0.045 : 0.014, snow ? 0.045 : 0.7);
     uFlake.value = snow ? 1 : 0;
     uColor.value.setHex(snow ? 0xf4f7fa : 0xc8d2dc);
-    uOpacity.value = snow ? 0.85 : 0.22;
+    uOpacity.value = snow ? 0.9 : 0.22;
     const [wx, wz] = w.wind || [0, 0];
     uWind.value.set(wx * (snow ? 0.5 : 0.3), wz * (snow ? 0.5 : 0.3));
   };

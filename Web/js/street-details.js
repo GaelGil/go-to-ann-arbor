@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { Fn, float, color, positionWorld, uniform, mod, fract, step, smoothstep, mix, uv, fwidth, abs, min, max } from 'three/tsl';
+import { Fn, float, color, positionWorld, uniform, mod, fract, step, smoothstep, mix, uv, fwidth, abs, min, max, sin, cos, time, clamp, floor, length, vec2, vec3, instanceIndex, positionGeometry, positionLocal, varying, normalize, transformNormalToView, frontFacing } from 'three/tsl';
 import { groundHeight, groundHeightNode, groundStreamCenter, deckTop, drawOver } from './terrain.js';
 import { TIER } from './device-tier.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -16,7 +16,7 @@ import {
   BLOCKS,
   LANDMARK_SITES
 } from './city-config.js';
-import { bakeWoodsFloor, cityUniforms, createSteamMaterial, createTreeGrateMaterial } from './tsl-materials.js';
+import { bakeWoodsFloor, treeWind, cityUniforms, createSteamMaterial, createTreeGrateMaterial } from './tsl-materials.js';
 import { createTreeField, createShrubs } from './trees.js';
 import { b2bNearest, B2B_TREAD } from './b2b-route.js';
 import { log } from '../lamp-game.js';
@@ -1050,12 +1050,10 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
       furnPart(new THREE.CylinderGeometry(0.28, 0.28, 0.5, 14, 1, false, Math.PI / 2, Math.PI).rotateX(Math.PI / 2).scale(1, 0.55, 1), 0x1f4e96, 0, 1.06, 0),
       fBox(0.4, 0.1, 0.05, 0xb9bec4, 0, 0.92, 0.26), fBox(0.44, 0.03, 0.02, 0xb9bec4, 0, 0.6, 0.26)
     ]),
-    // a flagpole: a tapered white pole, a gold ball, and the flag out from it along +x
+    // a flagpole: a tapered white pole and a gold ball (its flag is cloth of its own, flown by the wind: below)
     flagpole: mergeGeometries([
       fCyl(0.22, 0.26, 0.2, 0x9a9890, 0, 0, 0, 12), fCyl(0.045, 0.075, 9, 0xeeeeea, 0, 0.2, 0, 10),
-      furnPart(new THREE.SphereGeometry(0.08, 10, 8), 0xc9a43a, 0, 9.26, 0),
-      ...Array.from({ length: 13 }, (_, k) => fBox(1.55, 0.069, 0.012, k % 2 ? 0xf4f2ee : 0xb22234, 0.81, 9.1 - (k + 1) * 0.069, 0)),
-      fBox(0.62, 0.483, 0.016, 0x3c3b6e, 0.35, 9.1 - 0.483, 0)
+      furnPart(new THREE.SphereGeometry(0.08, 10, 8), 0xc9a43a, 0, 9.26, 0)
     ]),
     // a blue recycling cart with its lid
     recycling: mergeGeometries([fBox(0.58, 0.95, 0.7, 0x2763a8, 0, 0, 0), fBox(0.62, 0.05, 0.74, 0x1f4f88, 0, 0.95, 0.01),
@@ -1155,6 +1153,62 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
       if (k !== 'shelter') inst.receiveShadow = true;
     }
   }
+
+  // Lamp: the flagpoles' American flags, cloth flown by the wind the trees feel (tsl-materials.js treeWind, KARB's
+  // report), as the golf pins' are (golf.js): out from the pole downwind and snapping in a strong wind, rippling in a
+  // breeze, hanging down the pole in still air, its ripples running out to the free end, each flag in its own time.
+  // Each flag's copy is only moved, never turned (the cloth is laid out in the world's directions from its pole's top);
+  // a pole knocked over carries its flag's top down with it (`flagPosed`)
+  const FLAG_W = 1.55, FLAG_H = 0.9, FLAG_TOP = 9.1;
+  let flagMesh = null;
+  if (furnSites.flagpole.length) {
+    const geo = new THREE.PlaneGeometry(FLAG_W, FLAG_H, 24, 10).translate(FLAG_W / 2 + 0.05, FLAG_TOP - FLAG_H / 2, 0);
+    const mat = new THREE.MeshStandardNodeMaterial({ roughness: 0.85, side: THREE.DoubleSide });
+    const d = uv().x, v = uv().y, h = positionGeometry.y.sub(FLAG_TOP);
+    // stars and stripes: thirteen stripes, red top and bottom; the blue canton over the top seven, its stars in rows
+    const stripe = mod(floor(v.mul(13)), 2);
+    const canton = step(d, 0.4).mul(step(6 / 13, v));
+    const cell = fract(vec2(d.div(0.4).mul(6), v.sub(6 / 13).div(7 / 13).mul(5)));
+    const star = float(1).sub(step(0.2, length(cell.sub(0.5))));
+    mat.colorNode = mix(mix(color(0xb22234), color(0xf4f2ee), stripe), mix(color(0x3c3b6e), color(0xf4f2ee), star), canton);
+    const along = d.mul(FLAG_W);
+    const speed = treeWind.strength.sub(0.2).mul(5.5).max(0);
+    const fly = clamp(speed.div(6), 0.04, 1);
+    const ph = instanceIndex.toFloat().mul(2.399);
+    const gust = sin(time.mul(0.6).add(ph)).mul(0.5).add(0.5);
+    const lift = fly.mul(gust.mul(0.25).add(0.75));
+    const droop = float(1).sub(lift).mul(1.45).mul(d.mul(0.7).add(0.3));
+    const out = along.mul(droop.cos()), down = along.mul(droop.sin());
+    const hn = h.div(FLAG_H);
+    const amp = mix(float(0.09), float(0.2), fly), freq = mix(float(2), float(7), fly);
+    const ph1 = time.mul(freq).add(ph).sub(d.mul(8)), ph2 = time.mul(freq.mul(1.63)).add(ph.mul(1.7)).sub(d.mul(13)).add(hn.mul(5));
+    const wave = sin(ph1).mul(amp).add(sin(ph2).mul(amp.mul(0.35))).mul(d);
+    const slope = sin(ph1).mul(amp).add(cos(ph1).mul(amp).mul(-8).mul(d))
+      .add(sin(ph2).mul(amp.mul(0.35)).add(cos(ph2).mul(amp.mul(0.35)).mul(-13).mul(d))).div(FLAG_W);
+    const wx = treeWind.dir.x, wz = treeWind.dir.y;
+    const pin = positionLocal.sub(positionGeometry);
+    mat.positionNode = pin.add(vec3(wx.mul(out.add(0.05)).sub(wz.mul(wave)), float(FLAG_TOP).add(h).sub(down), wz.mul(out.add(0.05)).add(wx.mul(wave))));
+    const across = vec3(wz.negate(), 0, wx), downwind = vec3(wx, 0, wz);
+    const n = varying(normalize(across.sub(downwind.mul(slope)).add(vec3(0, droop.sin().mul(0.4), 0))));
+    mat.normalNode = transformNormalToView(frontFacing.select(n, n.negate()));
+    const at = furnMatrices.flagpole.map((m) => new THREE.Matrix4().makeTranslation(m.elements[12], m.elements[13], m.elements[14]));
+    flagMesh = addMatrixArrayInstanced(geo, mat, at, false);
+    flagMesh.name = 'Flags';
+    flagMesh.frustumCulled = false; // (the cloth is placed in its shader, past the plane's own bounds)
+    flagMesh.userData.cullDistance = 280;
+  }
+  const _flagM = new THREE.Matrix4(), _flagP = new THREE.Vector3();
+  const flagPosed = (i) => {
+    let base = null;
+    return (turn) => {
+      if (!flagMesh) return;
+      if (!base) { base = new THREE.Vector3(); flagMesh.getMatrixAt(i, _flagM); base.setFromMatrixPosition(_flagM); }
+      _flagP.set(base.x, base.y + FLAG_TOP, base.z).applyMatrix4(turn);
+      _flagM.makeTranslation(_flagP.x, _flagP.y - FLAG_TOP, _flagP.z);
+      flagMesh.setMatrixAt(i, _flagM);
+      flagMesh.instanceMatrix.needsUpdate = true;
+    };
+  };
 
   // Courts and fields: tennis, basketball, pickleball and volleyball courts and soccer fields, each painted on its
   // own surface (OpenStreetMap's pitches), with nets, hoops and goals; laid on the ground's slope as one mesh
@@ -2126,7 +2180,7 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
   });
   for (const [kind, r, height] of [['flagpole', 0.1, 9], ['grill', 0.25, 1.1], ['fountain', 0.25, 1], ['rack', 0.4, 0.8]]) {
     furnSites[kind].forEach((t, i) => obstacles.push({ x: t.x, z: t.z, r, kind, height,
-      ...(furnMeshes[kind] ? { parts: [furnMeshes[kind], i] } : { fixed: true }) }));
+      ...(furnMeshes[kind] ? { parts: [furnMeshes[kind], i] } : { fixed: true }), ...(kind === 'flagpole' ? { posed: flagPosed(i) } : {}) }));
   }
   // (`streetTrees`: the trees along the curbs, for the parking meters to stand clear of: parking-meters.js)
   return { group, footprints, signalClock, signalIntersections, audioSignals, treeField, obstacles, update, canopy, blackout, streetTrees: sidewalkTreePositions };
