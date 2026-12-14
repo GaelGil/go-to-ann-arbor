@@ -1888,7 +1888,7 @@ print(f"{len(controls['signals']) // 2} traffic lights, {len(controls['stops']) 
 
 # --- Named places: OpenStreetMap's named shops, restaurants, cafes, bars and the like (poi/osm_pois.json, Overpass
 # nwr[shop|amenity|tourism|leisure][name], ODbL), each a sign over its storefront: on the wall of the building it's in
-# (or the nearest, within 18 m) that faces the street. GEO.signs = {names: [...], list: flat [x, z, heading (deg, the
+# (or the nearest, within 18 m) that faces the street or a parking lot (a shopping centre's: its lot). GEO.signs = {names: [...], list: flat [x, z, heading (deg, the
 # wall's outward normal, atan2(nx, nz)), width, height above ground, name index, category]} with categories 0 food,
 # 1 coffee & sweets, 2 bars, 3 shops, 4 services, 5 culture. And the city's building names (Bldg_Name), for the HUD as
 # you pass: GEO.places = {names, list: flat [x, z, radius, name index]}, one entry per building with a real name.
@@ -1906,6 +1906,11 @@ except FileNotFoundError:
 bldg_geoms = [b['geom'] for b in buildings]
 bldg_tree = shapely.STRtree(bldg_geoms)
 road_tree = shapely.STRtree(surface)
+# A shopping centre's and a strip mall's shops face their parking lot, not the street: a wall looking onto a lot (the
+# lots as `parking` has them, surface lots) is as much a storefront as one looking onto a street, and on a shopping
+# centre or big box (a low commercial building over 1,500 m2, as buildings.js's facade 15 is) the lot's side is
+# preferred, its shops' signs over their own bays along it, near each one's own point.
+lot_tree = shapely.STRtree(parking) if parking else None
 taken = {}  # (building, edge) -> [(s0, s1)] along the edge
 for e in pois:
     t = e.get('tags', {})
@@ -1936,7 +1941,9 @@ for e in pois:
     b = buildings[bi]
     if b['kind'] == 1 and b['height'] < 6:
         continue  # a house: a home business, no storefront
-    best = None
+    # (out past downtown, Kerrytown and the campus, whose big blocks front their streets and back onto the lots)
+    mall = b['kind'] == 2 and b['geom'].area > 1500 and b['height'] < 17 and math.hypot(px, pz) > 1500
+    best, cands = None, []
     for poly in parts(b['geom']):
         ring = list(orient(poly, 1.0).exterior.coords)
         for k in range(len(ring) - 1):
@@ -1952,28 +1959,59 @@ for e in pois:
             probe = Point(mx + nx * 6, mz + nz * 6)
             ri = road_tree.query_nearest(probe)
             dr = surface[ri[0]].distance(probe) if len(ri) else 99
-            if dr > 22:
+            li = lot_tree.query_nearest(probe) if lot_tree is not None else []
+            dl = parking[li[0]].distance(probe) if len(li) else 99
+            if min(dr, dl) > 22:
                 continue
             # along the edge, as near the place's point as fits
             sproj = max(0.0, min(L, (px - x0) * ux + (pz - z0) * uz))
             dp = math.hypot(x0 + ux * sproj - px, z0 + uz * sproj - pz)
-            score = dr + 0.35 * dp
+            # (a shopping centre's wall onto its lot wins over its walls onto the street; any other building's wall onto
+            # a lot only where none of its walls faces a street, so downtown's back walls onto the lots keep none)
+            score = ((dl if dl < 4 else dl + 12) if mall else dr if dr <= 22 else dl + 30) + 0.35 * dp
+            cands.append((score, k, x0, z0, ux, uz, nx, nz, L, sproj, dl, (dr if dr <= 22 else 99) + 0.35 * dp))
             if best is None or score < best[0]:
                 best = (score, k, x0, z0, ux, uz, nx, nz, L, sproj)
     if best is None:
         continue
+
+    def fit(k, L, sproj, w, both):
+        s0 = max(0.3, min(L - 0.3 - w, sproj - w / 2))
+        used = taken.setdefault((bi, k), [])
+        a = s0
+        for a0, a1 in sorted(used):
+            if a < a1 + 0.4 and a + w > a0 - 0.4:
+                a = a1 + 0.4
+        if a + w <= L - 0.3:
+            return a
+        if not both:
+            return None
+        # (a shopping centre's: or along to the left of the signs in the way)
+        a = s0
+        for a0, a1 in sorted(used, reverse=True):
+            if a < a1 + 0.4 and a + w > a0 - 0.4:
+                a = a0 - 0.4 - w
+        return a if a >= 0.3 else None
+
     _, k, x0, z0, ux, uz, nx, nz, L, sproj = best
     w = min(L - 0.6, max(2.4, 0.42 * len(name) + 0.8), 7.5)
     if w < 2.2:
         continue
-    s0 = max(0.3, min(L - 0.3 - w, sproj - w / 2))
-    used = taken.setdefault((bi, k), [])
-    for a0, a1 in sorted(used):
-        if s0 < a1 + 0.4 and s0 + w > a0 - 0.4:
-            s0 = a1 + 0.4
-    if s0 + w > L - 0.3:
+    s0 = fit(k, L, sproj, w, mall)
+    if s0 is None and mall:
+        # a shopping centre's lot front full where it's nearest: its next nearest wall onto the lot
+        # (and failing that its wall onto the street, as any building's)
+        for c in sorted(cands)[1:] + sorted((c for c in cands if c[11] < 99), key=lambda c: c[11]):
+            if c[10] >= 4 and c[11] >= 99:
+                continue
+            w = min(c[8] - 0.6, max(2.4, 0.42 * len(name) + 0.8), 7.5)
+            s0 = fit(c[1], c[8], c[9], w, True) if w >= 2.2 else None
+            if s0 is not None:
+                k, x0, z0, ux, uz, nx, nz, L, sproj = c[1:10]
+                break
+    if s0 is None:
         continue
-    used.append((s0, s0 + w))
+    taken[(bi, k)].append((s0, s0 + w))
     sm = s0 + w / 2
     if name not in sign_name_id:
         sign_name_id[name] = len(sign_names)

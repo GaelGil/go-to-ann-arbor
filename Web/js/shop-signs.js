@@ -11,7 +11,7 @@ import { marqueeSigns } from './theater-marquees.js';
 // a bar's black board with a line of neon, a grocer's bold capitals), the name in plain letters, every name in one
 // atlas, all the boards in two meshes (faces and their backing boxes).
 
-const CELL_W = 384, CELL_H = 60, COLS = 10, ROWS = 80; // an atlas up to 3840 x 4800: 800 signs
+const CELL_W = 384, CELL_H = 60, COLS = 10, ROWS = 128; // an atlas up to 3840 x 7680: 1,280 signs
 const OWN_SIGNS = [[-165, 632.4], [-314.6, 74.2], [1078.8, 1536.7]];
 const BOARD_H = 0.62;
 const DEPTH = 0.1;
@@ -109,7 +109,7 @@ function buildShopSigns(group) {
     // over its own bay, where the walls gave it one (shop-types.js)
     const place = signPlace(i);
     // (on a low building the generator hung it low, over what was blank wall: now up over the shopfront's glass)
-    if (place) { x = place.x; z = place.z; w = place.w; y = Math.min(3.4, y + 0.5); }
+    if (place) { x = place.x; z = place.z; w = place.w; y = place.fascia ?? Math.min(3.4, y + 0.5); }
     const name = names[ni];
     const style = CUISINE_STYLES[SHOP_CUISINES[signCuisine(i)]] || STYLES[SHOP_TYPES[signType(i)]];
     let pick = 0;
@@ -164,7 +164,9 @@ function buildShopSigns(group) {
     let nx = Math.sin(a), nz = Math.cos(a); // outward
     let ux = nz, uz = -nx; // along the wall, left to right as seen from the street
     // (on a slope the shopfront stands on its building's ground, not the sidewalk's below the sign: the board goes with it)
-    const g = place && place.ground != null ? Math.max(place.ground, groundHeight(x, z)) : groundHeight(x, z);
+    // (on a shopping centre's canopy, its fascia: shop-canopies.js, as high as the shopfront under it stands)
+    const g = place && place.fascia != null && place.ground != null ? place.ground
+      : place && place.ground != null ? Math.max(place.ground, groundHeight(x, z)) : groundHeight(x, z);
     let y0 = g + y - BOARD_H / 2, y1 = g + y + BOARD_H / 2;
     let hw = w / 2;
     let fx = x + nx * DEPTH, fz = z + nz * DEPTH;

@@ -106,10 +106,7 @@ function createPoliceHeli(scene) {
   const core = exp(gr.div(0.06).pow(2).negate()).mul(3);
   const halo = exp(gr.div(0.12).negate()).mul(0.45);
   const haze = exp(gr.div(0.4).pow(2).negate()).mul(0.04);
-  // looking up the beam, the faint coloured ring the eye's own lens makes round a bright light (red outside, blue in)
-  const ringAt = (r) => exp(gr.sub(r).div(0.03).pow(2).negate());
-  const ring = vec3(ringAt(0.62), ringAt(0.6), ringAt(0.57)).mul(0.16);
-  glareMat.colorNode = vec3(1.0, 0.96, 0.9).mul(core.add(halo.add(haze).mul(blaze))).add(ring.mul(blaze)).mul(float(1).sub(smoothstep(0.8, 1.0, gr)));
+  glareMat.colorNode = vec3(1.0, 0.96, 0.9).mul(core.add(halo.add(haze).mul(blaze))).mul(float(1).sub(smoothstep(0.8, 1.0, gr)));
   const glare = new THREE.Sprite(glareMat);
   glare.name = 'PoliceSearchlightGlare';
   glare.frustumCulled = false;

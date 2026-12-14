@@ -238,7 +238,7 @@ function createOutdoors({ scene, lightingSystem, audioSystem, controllerManager,
   const flash = { pulses: [], t: 0, wrote: null, base: null };
   const wind = { dir: new THREE.Vector2(0.86, 0.51), strength: 1, x: 0, z: 0, speed: 0 };
   const env = { x: 0, z: 0, canopy: 0, park: false, water: null, falls: null, waterAt: -10, envAt: -10, clockAt: -10, clock: null };
-  const state = { rain: 0, storm: 0, inCar: false, canopy: 0, water: null, falls: null, wind: 0, insects: {}, chirpRate: 1, snow: 0, altitude: 0, leafy: 1 };
+  const state = { rain: 0, storm: 0, inCar: false, indoors: false, canopy: 0, water: null, falls: null, wind: 0, insects: {}, chirpRate: 1, snow: 0, altitude: 0, leafy: 1 };
 
   // the weather now, put on the trees, the spray, the kayak and the water
   function setWeather(w, presetId) {
@@ -334,6 +334,8 @@ function createOutdoors({ scene, lightingSystem, audioSystem, controllerManager,
       env.canopy = clamp(treesNear(p.x, p.z) / 4 + (env.park ? 0.25 : 0));
       state.canopy = env.canopy;
       state.inCar = controllerManager?.activeMode === 'car';
+      // inside a shop walked into (more-landmarks.js): the rain heard through its walls and windows
+      state.indoors = Boolean(controllerManager?.walkIns?.roomAt(p.x, p.y, p.z));
       // the nearest weir or spillway, by how loud it would be here; louder with the river's flow (cfs ~ 500 scale^2.5)
       const cfs = 500 * (controllerManager?.riverScale || 1) ** 2.5;
       const flow = clamp(Math.sqrt(cfs / 500), 0.45, 2);

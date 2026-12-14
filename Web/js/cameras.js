@@ -495,13 +495,15 @@ class CameraSystem {
     const a = 0.45 * Math.sin(sc.t * 0.16) + 0.2 * Math.sin(sc.t * 0.41 + 1.3);
     const ca = Math.cos(a), sa = Math.sin(a);
     const dx = fx * ca - fz * sa, dz = fx * sa + fz * ca;
-    const g0 = groundHeight(ox, oz);
+    // (sat inside a shop walked into, more-landmarks.js: from its floor, near, and kept in its rooms below)
+    const indoors = sit && what.y != null ? cm.walkIns?.roomAt(ox, what.y, oz)?.room : null;
+    const g0 = indoors ? indoors.floor : groundHeight(ox, oz);
     // (the camera swings round behind them less than the view turns, so they stay in the lower middle of it)
     const b2 = a * 0.35, cb = Math.cos(b2), sb = Math.sin(b2);
     const bx = fx * cb - fz * sb, bz = fx * sb + fz * cb;
     // (closer in where a building or a wall stands behind them: sat at a cafe table against a shopfront)
-    let back = 12;
-    if (cm.solidAt) {
+    let back = indoors ? 3.2 : 12;
+    if (cm.solidAt && !indoors) {
       const hy = g0 + 1.6;
       const blocked = (d) => {
         for (let i = 1; i <= 8; i++) {
@@ -515,11 +517,12 @@ class CameraSystem {
     sc.back = sc.back == null ? back : sc.back + (back - sc.back) * Math.min(1, dt * 2);
     const cx = ox - bx * sc.back, cz = oz - bz * sc.back;
     // (low enough, under 3 m, to see out under the park's trees rather than from inside their leaves)
-    this._desiredPos.set(cx, Math.max(groundHeight(cx, cz) + 1.7, g0 + 1.6 + 1.3 * sc.back / 12), cz);
-    this._desiredLook.set(ox + dx * 30, g0 + 2.2 + 1.3 * Math.sin(sc.t * 0.11 + 0.7), oz + dz * 30);
+    this._desiredPos.set(cx, Math.max(indoors ? g0 + 1.7 : groundHeight(cx, cz) + 1.7, g0 + 1.6 + 1.3 * sc.back / 12), cz);
+    this._desiredLook.set(ox + dx * 30, g0 + (indoors ? 1.2 : 2.2) + 1.3 * Math.sin(sc.t * 0.11 + 0.7), oz + dz * 30);
     const k = 1 - Math.exp(-dt * (sc.t < 3 ? 0.8 : 1.8));
     this.currentPos.lerp(this._desiredPos, k);
     this.currentLookAt.lerp(this._desiredLook, k);
+    if (indoors) cm.walkIns.keepIndoors(this.currentPos, this.currentLookAt, { x: ox, y: indoors.floor + 0.1, z: oz });
     this.camera.position.copy(this.currentPos);
     this.camera.lookAt(this.currentLookAt);
     return true;
@@ -897,6 +900,8 @@ class CameraSystem {
           this.currentLookAt.y = Math.min(this.currentLookAt.y, roof - 0.4);
         }
       }
+      // inside a shop walked into (more-landmarks.js buildWalkIns): kept in its rooms and under its ceiling
+      this.controllerManager.walkIns?.keepIndoors(this.currentPos, this.currentLookAt, entity.position);
       // a car or bike driven into the river: once its roof is under, the camera goes under with it
       const level = entity.type === 'kayak' || entity.type === 'helicopter' ? null : waterLevel(entity.position.x, entity.position.z);
       if (level != null && riverDepth(entity.position.x, entity.position.z) > 0.2 && entity.position.y + 1.3 < level) {

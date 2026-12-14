@@ -41,7 +41,8 @@ import { REAL_BUILDINGS } from './building-geodata.js';
 // only where its photo says: one at random put a blue glass front on a block service building on Hill St)
 const collegiateCore = (x, z) => Math.hypot(x - 848, z - 317) < 600;
 import { createBuildingFootprints } from './building-footprints.js';
-import { beginShopBays, shopBayStats, setShopOutlines, setShopAwnings } from './shop-types.js';
+import { beginShopBays, shopBayStats, setShopOutlines, setShopAwnings, stripFronts, shopCanopies } from './shop-types.js';
+import { buildShopCanopies } from './shop-canopies.js';
 import { buildHouses, streamHouses, shopLook } from './houses.js';
 import { TIER } from './device-tier.js';
 import { groundStreamCenter } from './terrain.js';
@@ -558,6 +559,15 @@ function buildCityBlocks(scene, landmarkColliders = [], addresses = null, gasSta
       mat = builtIn < 1990 ? 10 : tone < 0.7 ? 16 : 14;
     }
     const record = { ...b, tone, ground, minGround, storefronts, shopLook: storefronts ? look : 0 };
+    // Lamp: a shopping centre's, a big box's or a strip mall's shops face its parking lot (shop-types.js stripFronts):
+    // a row of shopfronts under a canopy along that side, one bay a shop, its sign over it. A shopping centre's or big
+    // box's block (15) is blank on its other sides, where it has no sign. (Out past downtown, Kerrytown and the campus,
+    // as build-annarbor.py has it: their blocks front the street and back onto the lots)
+    if ((kind === 2 || use === LAND_USE.SHOPS) && kind !== 5 && kind !== 6 && (mat < 5 || mat > 7) && polyArea > 300
+      && b.height >= 2.5 && b.height < 17 && !inCore(b.cx, b.cz) && Math.hypot(b.cx, b.cz) > 1500) {
+      record.fronts = stripFronts(record);
+      record.frontsOnly = !!record.fronts && mat === 15;
+    }
     surveyedBuckets[mat].push(record);
     const detail = {
       cx: b.cx, cz: b.cz, minX: b.minX, maxX: b.maxX, minZ: b.minZ, maxZ: b.maxZ,
@@ -617,6 +627,8 @@ function buildCityBlocks(scene, landmarkColliders = [], addresses = null, gasSta
     const s = shopBayStats();
     log(`[shop bays] ${s.signs} named businesses over their own bays, ${s.bays} bays theirs on ${s.rows} walls`);
   }
+  // the shopping centres' and strip malls' canopies over the walks along their shopfronts (shop-canopies.js)
+  group.add(buildShopCanopies(shopCanopies()));
 
   // Narrow empty lots become sitting areas with trees.
   {

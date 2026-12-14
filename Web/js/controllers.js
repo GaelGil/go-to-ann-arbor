@@ -2485,6 +2485,8 @@ class ThirdPersonControllerManager {
     // up a parking structure: the deck or ramp under them, the highest within a step of where they are now (their
     // own height, else that mode's player's; -Infinity for the ground itself) (parking-structures.js)
     if (this.parking && mode !== 'kayak') ground = Math.max(ground, this.parking.top(x, z, y ?? this.entities?.[mode]?.position.y));
+    // on foot in a shop walked into, or up the steps to its door: its floor (more-landmarks.js buildWalkIns)
+    if (this.walkIns && mode === 'person') ground = Math.max(ground, this.walkIns.top(x, z, y ?? this.entities?.person?.position.y));
     // Inside a big park drawn on its own (none in Ann Arbor: city-config.js BIG_PARK_BOUNDS is far away)
     const cp = BIG_PARK_BOUNDS;
     if (x > cp.minX && x < cp.maxX && z > cp.minZ && z < cp.maxZ) {
@@ -4518,7 +4520,7 @@ class ThirdPersonControllerManager {
     const sn = Math.sin(c.heading), cs = Math.cos(c.heading);
     let roof = -Infinity;
     for (const k of this.nearColliders(x, z, 4)) {
-      if (isStadium(k) || k.stand || k.thin || k.knock || k.parked || k.onHit || k.maxY < lastY - 40 || k.maxY - (k.minY ?? 0) < 2.2) continue;
+      if (isStadium(k) || k.stand || k.thin || k.knock || k.parked || k.onHit || k.maxY < lastY - 40 || (!k.deck && k.maxY - (k.minY ?? 0) < 2.2)) continue;
       let top = -Infinity;
       for (const [s, f] of CAR_CORNERS) top = Math.max(top, roofHeightAt(k, x + cs * s + sn * f, z - sn * s + cs * f));
       if (!Number.isFinite(top) || top > lastY + 0.6) continue;
@@ -4537,7 +4539,8 @@ class ThirdPersonControllerManager {
     standing.clear();
     let roof = -Infinity;
     for (const k of this.nearColliders(x, z, 2)) {
-      if (isStadium(k) || k.stand || k.stepOn || k.thin || k.knock || k.parked || k.onHit || k.maxY < lastY - 40 || k.maxY - (k.minY ?? 0) < 2.2) continue;
+      // (a `deck`, a walk-in shop's floor, step or roof: more-landmarks.js, is stood on however thin)
+      if (isStadium(k) || k.stand || k.stepOn || k.thin || k.knock || k.parked || k.onHit || k.maxY < lastY - 40 || (!k.deck && k.maxY - (k.minY ?? 0) < 2.2)) continue;
       const top = roofHeightAt(k, x, z);
       if (!Number.isFinite(top) || top > lastY + 0.6) continue;
       standing.add(k);
@@ -4590,7 +4593,7 @@ class ThirdPersonControllerManager {
   solidAt(x, y, z) {
     for (const k of this.nearColliders(x, z, 0.5)) {
       if (isStadium(k) || k.stand || k.stepOn || k.thin || k.knock || k.parked || k.onHit) continue;
-      if (y > (k.minY ?? -Infinity) && y < roofHeightAt(k, x, z) && k.maxY - (k.minY ?? 0) >= 2.2) return true;
+      if (y > (k.minY ?? -Infinity) && y < roofHeightAt(k, x, z) && (k.deck || k.maxY - (k.minY ?? 0) >= 2.2)) return true;
     }
     return false;
   }

@@ -365,22 +365,23 @@ class OutdoorsAudio {
     // a storm about: its thunder made ahead, so the first clap isn't missed
     if (s.thunder) for (const n of ['thunderNear', 'thunderFar', 'thunderFar2']) this.buffer(n);
     const open = 1 - clamp(a.acoustics?.enclosure) * 0.4;
-    const inCar = s.inCar ? 1 : 0;
+    const inCar = s.inCar ? 1 : 0, indoors = s.indoors && !inCar ? 1 : 0;
     const high = 1 - clamp((s.altitude - 25) / 120);
 
     // rain: the hiss of it on everything, muffled inside the car, where the roof's patter is loud instead; under the
     // trees the leaves' drip; a brighter hiss over open water
     const rain = clamp(s.rain);
-    const hiss = this.setBed('rainHiss', rain * (0.11 + 0.08 * s.storm) * (1 - inCar * 0.6) * high, now,
+    // (indoors, in a shop walked into, a faint dull hush of it through the walls and windows)
+    const hiss = this.setBed('rainHiss', rain * (0.11 + 0.08 * s.storm) * (1 - inCar * 0.6) * (1 - indoors * 0.75) * high, now,
       () => this.bed('rainHiss', 'rain', [['highpass', 260, 0.5], ['lowpass', 7000, 0.5]], { stereo: true }));
-    if (hiss) for (const fs of hiss.filters) fs[1].frequency.setTargetAtTime(inCar ? 1100 : 7000, now, 0.2);
+    if (hiss) for (const fs of hiss.filters) fs[1].frequency.setTargetAtTime(inCar ? 1100 : indoors ? 800 : 7000, now, 0.2);
     // on the roof over them in the car
     this.setBed('rainRoof', rain * inCar * (0.3 + 0.12 * s.storm) * high, now,
       () => this.bed('rainRoof', 'roof', [['lowpass', 2400, 0.5]], { stereo: true }));
-    this.setBed('rainPatter', rain * (1 - inCar) * 0.1 * clamp(s.canopy) * high, now,
+    this.setBed('rainPatter', rain * (1 - inCar) * (1 - indoors) * 0.1 * clamp(s.canopy) * high, now,
       () => this.bed('rainPatter', 'patter', [['bandpass', 2000, 0.4]], { stereo: true }));
     const onWater = s.water ? clamp(1 - s.water.distance / 40) : 0;
-    this.setBed('rainWater', rain * onWater * 0.05 * (1 - inCar * 0.7), now,
+    this.setBed('rainWater', rain * onWater * 0.05 * (1 - inCar * 0.7) * (1 - indoors), now,
       () => this.bed('rainWater', 'noise', [['highpass', 2600, 0.6], ['lowpass', 9000, 0.4]], { stereo: true, rate: 0.8 }));
 
     // the river along its banks: a murmur from the nearest open water, more of it the faster it runs

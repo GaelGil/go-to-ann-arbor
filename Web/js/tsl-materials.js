@@ -88,7 +88,7 @@ import { CASCADE_WAVES } from './cascades.js';
 import { hot } from '../lamp-game.js';
 import { onSeason } from './seasons.js';
 import { TIER, richLights } from './device-tier.js';
-import { SHOP, SHOP_TYPES, SHOP_CUISINES, SHOP_LOOK_TABLES, shopBayMap, SHOP_BAY_COLS, SHOP_BAY_ROWS, BAY_WIDTH, shopOpenShares, noteShopHour } from './shop-types.js';
+import { SHOP, SHOP_TYPES, SHOP_CUISINES, SHOP_LOOK_TABLES, shopBayMap, SHOP_BAY_COLS, SHOP_BAY_ROWS, BAY_WIDTH, shopOpenShares, noteShopHour, CANOPY } from './shop-types.js';
 
 // Procedural city materials: facades and interiors, vegetation, roads, water and lighting effects.
 
@@ -794,7 +794,7 @@ function createStorefront(facade, seed, local) {
   const x = fract(grid).mul(width), y = vCoord;
   const fw = vec2(fwidth(grid).mul(width), fwidth(y)).toVar();
   // (a low building's one storey may be short of a whole one, and so solid wall: not where a named business is)
-  const mask = isGroundFloor.mul(float(1).sub(max(max(solid.mul(float(1).sub(step(0.5, row))), isRoof), coping))).mul(step(2.4, width)).toVar();
+  const wallMask = isGroundFloor.mul(float(1).sub(max(max(solid.mul(float(1).sub(step(0.5, row))), isRoof), coping))).mul(step(2.4, width)).toVar();
   const id = vec2(floor(grid), boxSeed.add(seed));
   const choice = hash2D(id.add(vec2(3.1, 17.2)));
   const band = (p, a, b, w) => boxCoverage(p, a, b, w.mul(0.5));
@@ -803,15 +803,18 @@ function createStorefront(facade, seed, local) {
 
   // Lamp: whose bay this is: the business's kind (0 nobody's), whether its sign hangs here, its variant, and a number
   // of its own
-  const bay = !local ? vec3(0) : Fn(() => {
-    const t = vec3(0).toVar();
-    If(mask.greaterThan(0.001).and(row.greaterThan(0.5)), () => {
+  // (its a: 255 where a shopping centre's front onto its lot is plain block, not a shop, 64 where it's a shop under the
+  // front's canopy, the block over it: shop-types.js)
+  const bay = !local ? vec4(0) : Fn(() => {
+    const t = vec4(0).toVar();
+    If(wallMask.greaterThan(0.001).and(row.greaterThan(0.5)), () => {
       const col = clamp(floor(grid), 0, min(bays, SHOP_BAY_COLS).sub(1));
       const at = vec2(col.add(0.5).div(SHOP_BAY_COLS), row.add(0.5).div(SHOP_BAY_ROWS));
-      t.assign(floor(texture(shopBayMap, at).level(0).rgb.mul(255).add(0.5)));
+      t.assign(floor(texture(shopBayMap, at).level(0).mul(255).add(0.5)));
     });
     return t;
   })().toVar();
+  const mask = wallMask.mul(float(1).sub(step(127.5, bay.w)).mul(float(1).sub(step(31.5, bay.w).mul(step(CANOPY.top, y))))).toVar();
   const type = mod(bay.x, 32).toVar();
   const typeI = int(type);
   const shopLook = Object.fromEntries(SHOP_LOOK_NAMES.map((name, t) => [name, { element: () => shopLookRows.element(typeI.add(t * SHOP_TYPES.length)) }]));

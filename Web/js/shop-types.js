@@ -54,6 +54,10 @@ const state = hot(import.meta).keep('shopTypeState', () => ({ types: null, varia
 // the building it's in; `hour` is the town's hour as the shopfronts last heard it (setShopHour, tsl-materials.js)
 state.bays ??= [];
 state.hour ??= 12;
+// the runs of shopfront along the lot fronts of the shopping centres and strip malls, each under its canopy
+// (shop-canopies.js): { x, z (where the run starts on the wall), ux, uz (along it), nx, nz (out), length, ground, height }
+state.canopies ??= [];
+export const shopCanopies = () => state.canopies;
 export const shopBays = () => state.bays;
 // every building's outline as it stands (buildings.js's colliders with a `polygon`), so a room is never set where a
 // neighbouring building's walls run through it (shop-interiors.js)
@@ -145,13 +149,14 @@ export function beginShopBays() {
   state.placed.clear();
   state.nextRow = 1;
   state.bays = [];
+  state.canopies = [];
   shopBayMap.image.data.fill(0);
   shopBayMap.needsUpdate = true;
 }
 
 // The row of the bay texture for the shop wall from a to b ({x, y: z}, the building on the left: its outward normal is
 // (-dz, dx)), or 0 when no named business is on it
-export function shopWallRow(a, b, record = null, polygon = null) {
+export function shopWallRow(a, b, record = null, polygon = null, front = null) {
   if (!state.grid || !state.types) return 0;
   const dx = b.x - a.x, dz = b.y - a.y, W = Math.hypot(dx, dz);
   // the bays, as createStorefront cuts them
@@ -175,7 +180,7 @@ export function shopWallRow(a, b, record = null, polygon = null) {
       }
     }
   }
-  if (!found.length) return 0;
+  if (!found.length && !front) return 0;
   if (state.nextRow >= SHOP_BAY_ROWS) return 0;
   found.sort((p, q) => p.s - q.s);
   const cols = Math.min(bays, SHOP_BAY_COLS);
@@ -195,6 +200,41 @@ export function shopWallRow(a, b, record = null, polygon = null) {
   }
   const row = state.nextRow++;
   const data = shopBayMap.image.data;
+  // a shopping centre's or strip mall's front onto its lot: which bays are shopfronts (the rest plain block, the texel's
+  // a 255): a named business's and the bays beside it as ever; on a strip of shops (no deeper than BIG_BOX) every
+  // bay, the ones nobody named being shops the map doesn't know; on a big box or an anchor store only the bays by a
+  // sign, and those between two signs a few bays apart, or the middle two where it has no sign. Each run of
+  // shopfront gets a canopy, its signs hung on the canopy's fascia (shop-canopies.js, shop-signs.js)
+  if (front) {
+    const shop = new Array(cols).fill(false);
+    const named = [];
+    for (let c = 0; c < cols; c++) if (owner[c] >= 0) named.push(c);
+    const deep = front.depth > BIG_BOX;
+    for (let c = 0; c < cols; c++) {
+      if (!deep) { shop[c] = true; continue; }
+      for (const n of named) {
+        const reach = state.types[owner[n]] === SHOP.grocery && state.variants[owner[n]] ? 2 : 1;
+        if (Math.abs(n - c) <= reach) shop[c] = true;
+      }
+      const before = named.filter((n) => n < c), after = named.filter((n) => n > c);
+      if (before.length && after.length && after[0] - before[before.length - 1] <= 5) shop[c] = true;
+    }
+    if (!named.length && deep) for (let c = Math.max(0, (cols >> 1) - 1); c <= Math.min(cols - 1, cols >> 1); c++) shop[c] = true;
+    // (a: 255 plain block; 64 a shopfront under the canopy, the wall's own block above it)
+    for (let c = 0; c < cols; c++) data[(row * SHOP_BAY_COLS + c) * 4 + 3] = shop[c] ? 64 : 255;
+    for (let c = 0; c < cols;) {
+      if (!shop[c]) { c++; continue; }
+      let e = c;
+      while (e + 1 < cols && shop[e + 1]) e++;
+      state.canopies.push({ x: a.x + ux * c * width, z: a.y + uz * c * width, ux, uz, nx, nz, length: (e - c + 1) * width,
+        ground: record ? record.ground : 0, height: record ? record.height : 4 });
+      for (let k = c; k <= e; k++) {
+        const p = owner[k] >= 0 ? state.placed.get(owner[k]) : null;
+        if (p) { p.x += nx * (CANOPY.out - 0.18 + 0.02); p.z += nz * (CANOPY.out - 0.18 + 0.02); p.fascia = CANOPY.signY; }
+      }
+      c = e + 1;
+    }
+  }
   for (let c = 0; c < cols; c++) {
     let i = owner[c], own = 32;
     if (i < 0) {
@@ -219,6 +259,121 @@ export function shopWallRow(a, b, record = null, polygon = null) {
   }
   shopBayMap.needsUpdate = true;
   return row;
+}
+
+// a shopping centre's canopy over its walk: out from the wall, its soffit and its fascia's top over the shopfront's
+// ground, and the height of the middle of a sign on the fascia
+export const CANOPY = { out: 2.6, soffit: 3.05, top: 3.75, signY: 3.4 };
+// a front deeper than this behind it is a big box's or an anchor store's (Kroger, a Target), not a strip of shops'
+const BIG_BOX = 45;
+
+// --- The shopping centres' and strip malls' fronts onto their parking lots (GEO.parking: surface lots, [[outer,
+// ...holes]] flat x, z): a wall of one with a lot within 22 m out before most of it. A building with a
+// named business's sign on a wall fronts the lot on that side; one with none on the side where the most lot lies
+// before it (a back lot of loading docks is the smaller); and any wall a sign hangs on. `stripFronts` gives a building's front walls by their middle
+// (`wallKey`), with how deep the building is behind each.
+const LOT_CELL = 100;
+let lotGrid = null;
+function lotsAt(x, z) {
+  if (!lotGrid) {
+    lotGrid = new Map();
+    for (const rings of GEO.parking || []) {
+      const o = rings[0];
+      let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+      for (let i = 0; i < o.length; i += 2) { x0 = Math.min(x0, o[i]); x1 = Math.max(x1, o[i]); z0 = Math.min(z0, o[i + 1]); z1 = Math.max(z1, o[i + 1]); }
+      const lot = { rings, x0, x1, z0, z1 };
+      for (let cx = Math.floor(x0 / LOT_CELL); cx <= Math.floor(x1 / LOT_CELL); cx++) {
+        for (let cz = Math.floor(z0 / LOT_CELL); cz <= Math.floor(z1 / LOT_CELL); cz++) {
+          const k = cx + ',' + cz;
+          if (!lotGrid.has(k)) lotGrid.set(k, []);
+          lotGrid.get(k).push(lot);
+        }
+      }
+    }
+  }
+  return lotGrid.get(Math.floor(x / LOT_CELL) + ',' + Math.floor(z / LOT_CELL)) || [];
+}
+export function inLot(x, z) {
+  for (const lot of lotsAt(x, z)) {
+    if (x < lot.x0 || x > lot.x1 || z < lot.z0 || z > lot.z1) continue;
+    let inside = false;
+    for (const r of lot.rings) {
+      for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+        if ((r[i + 1] > z) !== (r[j + 1] > z) && x < r[i] + (r[j] - r[i]) * (z - r[i + 1]) / (r[j + 1] - r[i + 1])) inside = !inside;
+      }
+    }
+    if (inside) return true;
+  }
+  return false;
+}
+// a wall by its middle, the same whichever way round it's walked ({x, z} or a Vector2's {x, y})
+export const wallKey = (a, b) => Math.round((a.x + b.x) * 2.5) + ',' + Math.round(((a.z ?? a.y) + (b.z ?? b.y)) * 2.5);
+const inside = (polygon, x, z) => {
+  let n = false;
+  for (const ring of [polygon.outer, ...(polygon.holes || [])]) {
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const p = ring[i], q = ring[j];
+      if ((p.z > z) !== (q.z > z) && x < p.x + (q.x - p.x) * (z - p.z) / (q.z - p.z)) n = !n;
+    }
+  }
+  return n;
+};
+export function stripFronts(record) {
+  const walls = [];
+  const list = (GEO.signs && GEO.signs.list) || [];
+  for (const polygon of record.polygons) {
+    const ring = polygon.outer;
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i], b = ring[(i + 1) % ring.length];
+      const L = Math.hypot(b.x - a.x, b.z - a.z);
+      if (L < 6) continue;
+      const ux = (b.x - a.x) / L, uz = (b.z - a.z) / L;
+      let nx = -uz, nz = ux;
+      const mx = (a.x + b.x) / 2, mz = (a.z + b.z) / 2;
+      if (inside(polygon, mx + nx * 0.6, mz + nz * 0.6)) { nx = -nx; nz = -nz; }
+      if (!inside(polygon, mx - nx * 0.6, mz - nz * 0.6)) continue;
+      // (the lot within 22 m out, past the walk and the drive along the front, along most of the wall)
+      let lot = 0, along = 0;
+      for (const t of [0.2, 0.5, 0.8]) {
+        let here = 0;
+        for (const d of [4, 9, 15, 22]) if (inLot(a.x + (b.x - a.x) * t + nx * d, a.z + (b.z - a.z) * t + nz * d)) here++;
+        lot += here;
+        if (here) along++;
+      }
+      let signs = 0;
+      if (state.grid) {
+        for (let cx = Math.floor((Math.min(a.x, b.x) - 1) / CELL); cx <= Math.floor((Math.max(a.x, b.x) + 1) / CELL); cx++) {
+          for (let cz = Math.floor((Math.min(a.z, b.z) - 1) / CELL); cz <= Math.floor((Math.max(a.z, b.z) + 1) / CELL); cz++) {
+            for (const k of state.grid.get(cx + ',' + cz) || []) {
+              if (!state.types[k]) continue;
+              const rx = list[k * 7] - a.x, rz = list[k * 7 + 1] - a.z, s = rx * ux + rz * uz, d = rx * nx + rz * nz;
+              const deg = (list[k * 7 + 2] * Math.PI) / 180;
+              if (s >= 0 && s <= L && Math.abs(d - 0.18) <= 0.7 && Math.sin(deg) * nx + Math.cos(deg) * nz >= 0.9) signs++;
+            }
+          }
+        }
+      }
+      let depth = 0;
+      for (const p of ring) depth = Math.max(depth, (a.x - p.x) * nx + (a.z - p.z) * nz);
+      walls.push({ key: wallKey(a, b), L, nx, nz, lot: along >= 2, lots: lot, signs, depth });
+    }
+  }
+  const lotWalls = walls.filter((w) => w.lot);
+  if (!lotWalls.length && !walls.some((w) => w.signs)) return null;
+  const signed = walls.filter((w) => w.signs);
+  let dirs = signed.map((w) => [w.nx, w.nz]);
+  if (!dirs.length && lotWalls.length) {
+    let best = null, most = 0;
+    for (const w of lotWalls) {
+      const sum = lotWalls.reduce((n, v) => n + (v.nx * w.nx + v.nz * w.nz > 0.5 ? v.L * v.lots : 0), 0);
+      if (sum > most) { most = sum; best = w; }
+    }
+    dirs = [[best.nx, best.nz]];
+  }
+  const fronts = new Map();
+  // (and every wall a sign hangs on: a strip's front onto a lot the map draws as no lot, or onto the street)
+  for (const w of walls) if (w.signs || (w.lot && dirs.some(([x, z]) => x * w.nx + z * w.nz > 0.5))) fronts.set(w.key, { depth: w.depth });
+  return fronts.size ? fronts : null;
 }
 
 export function shopBayStats() {

@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { positionWorld, normalWorld, cameraPosition, vertexColor, mx_noise_float, smoothstep, step, mix, max, abs, floor, fract, float, vec3, color, attribute, clamp, texture } from 'three/tsl';
+import { positionWorld, normalWorld, cameraPosition, vertexColor, mx_noise_float, smoothstep, step, mix, max, abs, floor, fract, float, vec3, color, attribute, clamp, texture, uniform } from 'three/tsl';
 import { builder, groundOf, strips, landmarkGlass } from './campus-landmarks.js';
 import { REAL_BUILDINGS } from './building-geodata.js';
 import { polygonContains } from './building-collision.js';
@@ -7,6 +7,8 @@ import { groundHeight } from './terrain.js';
 import { LIFT } from './ground-lifts.js';
 import { cityUniforms } from './tsl-materials.js';
 import { XBOX, TIER, phoneCanvas, uploadOnce } from './device-tier.js';
+import { onStreetLife } from './street-life.js';
+import { log } from '../lamp-game.js';
 
 // Lamp: the rest of Ann Arbor's landmark buildings, modelled by hand on the city survey's own outline of each (found by
 // a point inside it, so the model stands exactly where the survey's plain block stood, which it replaces):
@@ -2323,6 +2325,72 @@ function lampWash(B, c, a, b, col, n = 20) {
 
 // a sign's face: a rectangle of the sign atlas (`cell`) on the corners [bottom-left, bottom-right, top-right, top-left],
 // lit by itself after dark as much as `glow` says (a neon tube 1, a painted board under a lamp a little)
+// Furniture a model puts out that's solid and can be sat on. `solidBox` is a box turned to lie along (ax, az), centre
+// (cx, cz), half-lengths hx along and hz across, from y0 to y1: the car crashes into it and the player walks round it
+// (controllers.js, an oriented collider; `thin`, so the helicopter isn't stopped by a table). `seatAt` is a place to sit
+// (seats.js: the prompt, the sit-down and the camera, and the town's people sit there too): the hips at (x, y, z),
+// facing (fx, fz). buildMoreLandmarks hands both on, so a shop's interior can set out its own chairs the same way.
+function solidBox(B, cx, cz, ax, az, hx, hz, y0, y1) {
+  const l = Math.hypot(ax, az), cs = ax / l, sn = -az / l;
+  const ex = Math.abs(cs) * hx + Math.abs(sn) * hz, ez = Math.abs(sn) * hx + Math.abs(cs) * hz;
+  B.solids.push({ minX: cx - ex, maxX: cx + ex, minZ: cz - ez, maxZ: cz + ez, minY: y0, maxY: y1,
+    obb: { cx, cz, cs, sn, hx, hz }, thin: true, keepsSurvey: true });
+}
+function seatAt(B, x, y, z, fx, fz, kind) {
+  B.seats.push({ x, z, y, yaw: Math.atan2(fx, fz), kind });
+}
+
+// The colliders of a shop that's walked into (buildWalkIns): a polygon from y0 to y1 (`deck`: one stood on whatever
+// its height, a floor, a step or a roof; controllers.js personRoof), its corners [x, z]
+function polyCollider(pts, y0, y1, extra = {}) {
+  const outer = pts.map(([x, z]) => ({ x, z }));
+  const xs = pts.map((q) => q[0]), zs = pts.map((q) => q[1]);
+  return { minX: Math.min(...xs), maxX: Math.max(...xs), minZ: Math.min(...zs), maxZ: Math.max(...zs), minY: y0, maxY: y1, polygon: { outer, holes: [] }, keepsSurvey: true, ...extra };
+}
+const ringPairs = (ring) => { const out = []; for (let i = 0; i < ring.length; i += 2) out.push([ring[i], ring[i + 1]]); return out; };
+// a wall's colliders along e from u0 to u1, t thick (inward), y0 to y1, open where `doors` ([u0, u1, top]) are: solid
+// beside them, and a lintel over each from its top
+function wallColliders(e, u0, u1, y0, y1, t, doors = []) {
+  const box = (a, b, lo, hi) => polyCollider([[a, -t - 0.02], [b, -t - 0.02], [b, 0.03], [a, 0.03]].map(([u, d]) => [e.ax + e.tx * u + e.nx * d, e.az + e.tz * u + e.nz * d]), lo, hi);
+  const out = [];
+  let u = u0;
+  for (const [a, b, top] of doors.slice().sort((p, q) => p[0] - q[0])) {
+    if (a > u) out.push(box(u, a, y0, y1));
+    out.push(box(a, b, top, y1));
+    u = b;
+  }
+  if (u < u1) out.push(box(u, u1, y0, y1));
+  return out;
+}
+// a flight of steps (as shopKit's `steps` draws them) as decks, each stood on
+function stepColliders(e, u0, u1, y0, y1) {
+  const n = Math.max(1, Math.round((y1 - y0) / 0.18)), h = (y1 - y0) / n, run = 0.3, out = [];
+  for (let k = 1; k <= n; k++) {
+    const d = (n - k + 1) * run;
+    out.push(polyCollider([[u0 - 0.25, 0], [u1 + 0.25, 0], [u1 + 0.25, d], [u0 - 0.25, d]].map(([u, dd]) => [e.ax + e.tx * u + e.nx * dd, e.az + e.tz * u + e.nz * dd]), y0 - 0.6, y0 + h * k, { deck: true }));
+  }
+  return out;
+}
+// the same as decks to walk up (buildWalkIns top)
+const stepDecks = (e, u0, u1, y0, y1) => stepColliders(e, u0, u1, y0, y1).map((c) => ({ ring: c.polygon.outer.flatMap((q) => [q.x, q.z]), top: c.maxY }));
+// the part of a ring (flat [x, z, ...]) on the side x >= x0 of a line across it
+function clipRingX(ring, x0) {
+  const pts = ringPairs(ring), out = [];
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length], ia = a[0] >= x0, ib = b[0] >= x0;
+    if (ia) out.push(a);
+    if (ia !== ib) { const t = (x0 - a[0]) / (b[0] - a[0]); out.push([x0, a[1] + (b[1] - a[1]) * t]); }
+  }
+  return out.flat();
+}
+
+// Signs lit only while the shop is open (a negative glow on their vertices: shopSignMaterial): dark outside its hours,
+// by the game's clock and the time of year (street-life.js). Washtenaw Dairy is open every day from 5 in the morning,
+// until 8 at night and in summer (June through August) until 10.
+const dairyHours = (l) => l.hour >= 5 && l.hour < (l.month >= 6 && l.month <= 8 ? 22 : 20);
+const uShopOpen = uniform(1);
+onStreetLife((l) => { uShopOpen.value = dairyHours(l) ? 1 : 0; });
+
 function signFace(B, corners, cell, glow) {
   const S = B.signs, [x, y, w, h] = SIGN_CELLS[cell];
   const u0 = x / SIGN_W, u1 = (x + w) / SIGN_W, v0 = 1 - (y + h) / SIGN_H, v1 = 1 - y / SIGN_H;
@@ -2423,7 +2491,9 @@ function paintShopSigns() {
 function shopSignMaterial() {
   const tex = paintShopSigns();
   const m = new THREE.MeshStandardNodeMaterial({ map: tex, alphaTest: 0.35, roughness: 0.7, side: THREE.DoubleSide });
-  m.emissiveNode = texture(tex).rgb.mul(attribute('glow', 'float')).mul(mix(float(0.25), float(2.4), smoothstep(0.35, 1.3, cityUniforms.uInteriorGlow)));
+  // (a negative glow is a sign lit only in opening hours: its size, times whether the shop is open)
+  const g = attribute('glow', 'float'), lit = mix(g, g.negate().mul(uShopOpen), step(g, float(0)));
+  m.emissiveNode = texture(tex).rgb.mul(lit).mul(mix(float(0.25), float(2.4), smoothstep(0.35, 1.3, cityUniforms.uInteriorGlow)));
   return m;
 }
 // Lamps' bulbs, neon tubes, a cooler's lit front: their colour, faint by day and bright after dark
@@ -2436,8 +2506,10 @@ function lampMaterial() {
 // A shop's lit room: its own light, the daylight in from the windows by day and the ceiling lights after dark
 function roomMaterial() {
   const m = new THREE.MeshStandardNodeMaterial({ roughness: 0.8, side: THREE.DoubleSide });
-  m.colorNode = vertexColor();
-  m.emissiveNode = vertexColor().mul(mix(float(0.05), float(0.3), smoothstep(0.35, 1.3, cityUniforms.uInteriorGlow)));
+  // (lit mostly by itself: the sun through the windows and doors only a little, as a room's own light is most of it,
+  // so a low sun in at the door doesn't white out the far wall; its shading by the scene's light kept, faint)
+  m.colorNode = vertexColor().mul(0.32);
+  m.emissiveNode = vertexColor().mul(mix(float(0.42), float(0.5), smoothstep(0.35, 1.3, cityUniforms.uInteriorGlow)));
   return m;
 }
 // awnings, a flag: cloth, shaded smoothly round its curves
@@ -2499,8 +2571,10 @@ function shopKit(B, T) {
     if (sill) box(e, u0 - 0.1, u1 + 0.1, y0 - 0.09, y0 + 0.01, -0.06, 0.07, sill);
   };
   // a door in a hole: a solid panel below, `lights` [cols, rows] of glass above in stiles and rails, a knob
-  const door = (e, u0, u1, y0, y1, col, { lights = [2, 3], d = -0.2, knob = [0.78, 0.66, 0.36], panel = 0.95 } = {}) => {
+  // (`part`: 'leaf' only the door itself, 'frame' only its casing and sill, for a door that swings: buildWalkIns)
+  const door = (e, u0, u1, y0, y1, col, { lights = [2, 3], d = -0.2, knob = [0.78, 0.66, 0.36], panel = 0.95, part = 'all' } = {}) => {
     const f = 0.11, d0 = d - 0.03, d1 = d + 0.03;
+    if (part !== 'frame') {
     box(e, u0, u1, y0, y0 + panel, d0, d1, col);
     box(e, u0, u0 + f, y0 + panel, y1, d0, d1, col);
     box(e, u1 - f, u1, y0 + panel, y1, d0, d1, col);
@@ -2513,6 +2587,10 @@ function shopKit(B, T) {
     // a raised panel's moulding on the lower part
     box(e, u0 + 0.16, u1 - 0.16, y0 + 0.14, y0 + panel - 0.12, d1, d1 + 0.015, col);
     lathe(B, B.stone, ...P(e, u1 - 0.17, y0 + 1.0, d1), [[0.012, 0], [0.03, 0.01], [0.032, 0.03], [0.02, 0.05], [0, 0.05]].map(([r, h]) => [r, h - 0.025]), knob, 10);
+    // and a knob inside
+    lathe(B, B.stone, ...P(e, u1 - 0.17, y0 + 1.0, d0 - 0.05), [[0.012, 0], [0.03, 0.01], [0.032, 0.03], [0.02, 0.05], [0, 0.05]].map(([r, h]) => [r, h - 0.025]), knob, 10);
+    }
+    if (part === 'leaf') return;
     box(e, u0 - 0.05, u0, y0, y1 + 0.05, -0.04, 0.025, col);
     box(e, u1, u1 + 0.05, y0, y1 + 0.05, -0.04, 0.025, col);
     box(e, u0 - 0.05, u1 + 0.05, y1, y1 + 0.05, -0.04, 0.025, col);
@@ -2615,6 +2693,12 @@ function shopKit(B, T) {
       plank(a - 0.04, a + 0.04, -0.85, 0.85, 0.38, 0.42);
       plank(a - 0.04, a + 0.04, -0.4, 0.4, 0.68, 0.72);
     }
+    // solid to the car, and two places on each bench facing the table
+    solidBox(B, x, z, ax, az, L / 2, 0.82, y - 0.3, y + 0.8);
+    for (const sb of [-0.62, 0.62]) for (const a of [-0.45, 0.45]) {
+      const [sx, , sz] = Q(a, sb, 0);
+      seatAt(B, sx, y + 0.47, sz, -bx * Math.sign(sb), -bz * Math.sign(sb), 'picnic table');
+    }
   };
   // a clay pot of plants at (x, y, z)
   const pot = (x, y, z, r, green = [0.2, 0.36, 0.14], flower = null) => {
@@ -2639,6 +2723,7 @@ const WD_BLUE = [0.06, 0.2, 0.58];
 const WD_NAVY = [0.06, 0.09, 0.22];
 const WD_COPING = [0.6, 0.61, 0.62];
 const WD_PLASTER = [0.82, 0.76, 0.64];
+const DARK_REG = [0.12, 0.12, 0.13];
 function washtenawDairy(B, T) {
   const s = surveyAt(-166, 641);
   if (!s) return null;
@@ -2692,43 +2777,186 @@ function washtenawDairy(B, T) {
   }
   B.box(PX - 0.15, PX, FL, TOP - 0.3, 632.5, 648.7, WD_PLASTER, B.room);
   for (const [x, z] of [[-155, 636], [-155, 641.5], [-155, 646], [-159, 638.5], [-159, 644]]) B.box(x - 0.6, x + 0.6, TOP - 0.32, TOP - 0.3, z - 0.3, z + 0.3, [1, 0.96, 0.86], B.lit);
-  // the dipping cabinet: white, its sloped glass over two rows of tubs
-  B.box(-158.6, -157.7, FL, FL + 0.95, 636.2, 646, [0.93, 0.93, 0.91], B.room);
-  B.box(-158.6, -157.68, FL + 0.08, FL + 0.18, 636.2, 646, [0.5, 0.5, 0.52], B.room);
-  const TUBS = [[0.96, 0.92, 0.8], [0.36, 0.2, 0.12], [0.72, 0.92, 0.76], [0.96, 0.66, 0.74], [0.86, 0.62, 0.32], [0.6, 0.2, 0.34], [0.9, 0.84, 0.5]];
-  for (let k = 0; k < 28; k++) {
-    const z = 636.45 + (k % 14) * 0.68, x = k < 14 ? -158.35 : -157.98;
-    B.box(x - 0.16, x + 0.16, FL + 0.95, FL + 1.04, z - 0.27, z + 0.27, TUBS[(k * 3) % TUBS.length], B.room);
-  }
-  for (const z of [636.2, 646]) B.tri(B.room, [-158.6, FL + 1.4, z], [-157.7, FL + 0.95, z], [-158.6, FL + 0.95, z], [0.9, 0.9, 0.9]);
-  B.quad(B.see, [-157.7, FL + 0.95, 636.2], [-157.7, FL + 0.95, 646], [-158.35, FL + 1.4, 646], [-158.35, FL + 1.4, 636.2], [0.6, 0.68, 0.72]);
-  // the donut case on its wooden counter, glazed, frosted and chocolate rings on two shelves
-  B.box(-158.6, -157.7, FL, FL + 0.95, 633.5, 635.6, [0.44, 0.28, 0.16], B.room);
-  B.box(-158.55, -157.75, FL + 0.95, FL + 1.5, 633.55, 635.55, [0.6, 0.68, 0.72], B.see);
-  B.box(-158.5, -157.8, FL + 1.2, FL + 1.21, 633.6, 635.5, [0.85, 0.85, 0.85], B.room);
-  const DONUT = [[0.62, 0.38, 0.18], [0.92, 0.56, 0.66], [0.3, 0.17, 0.1]];
-  for (let k = 0; k < 16; k++) {
-    const sh = k < 8 ? FL + 0.96 : FL + 1.215, z = 633.8 + (k % 4) * 0.48, x = -158.3 + ((k >> 2) % 2) * 0.32;
-    lathe(B, B.room, x, sh, z, [[0.03, 0.015], [0.045, 0], [0.065, 0.006], [0.075, 0.025], [0.065, 0.042], [0.045, 0.048], [0.03, 0.035], [0.03, 0.015]], DONUT[k % 3], 12);
-  }
-  // the back counter, its shake mixers, and the menu boards over it
-  B.box(PX, PX + 0.65, FL, FL + 0.92, 633, 648, [0.62, 0.64, 0.66], B.room);
-  for (const z of [637.5, 638.1, 638.7]) {
-    B.box(PX + 0.1, PX + 0.3, FL + 0.92, FL + 1.38, z - 0.08, z + 0.08, [0.82, 0.82, 0.8], B.room);
-    lathe(B, B.room, PX + 0.35, FL + 0.95, z, [[0.06, 0], [0.07, 0.2], [0, 0.2]], [0.78, 0.8, 0.82], 10);
-  }
-  for (const z of [635.6, 638.2, 640.8]) signFace(B, [[PX + 0.01, FL + 1.75, z + 1.15], [PX + 0.01, FL + 1.75, z - 1.15], [PX + 0.01, FL + 2.9, z - 1.15], [PX + 0.01, FL + 2.9, z + 1.15]], 'menu', 0.35);
-
+  // (its fittings, made near the player in full and coarse from afar: furnish below)
+  const STEEL = [0.7, 0.72, 0.74], WHITE = [0.93, 0.93, 0.91], WOOD = [0.44, 0.28, 0.16];
+  // where its stools stand at the window counter, and its table and two chairs, by the Ashley side door
+  const STOOLS = [7.6, 8.65, 9.7, 10.75].map((u) => P(E, u, FL, -1.1));
+  const TBL = [-153.4, 647.3], CHAIRS = [[-154.05, 647.3, 1, 0], [-152.75, 647.3, -1, 0]];
+  const furnish = (B, T, hi) => {
+    const K = shopKit(B, T), { box } = K, R = B.room;
+    const Ls = (x, y, z, prof, col, n) => lathe(B, R, x, y, z, prof, col, hi ? n : Math.max(5, n >> 2));
+    // the dipping cabinet: white, a steel band, two rows of tubs under curved glass, steel rims; a dipper well behind
+    B.box(-158.6, -157.7, FL, FL + 0.95, 636.2, 646, WHITE, R);
+    B.box(-157.71, -157.69, FL + 0.08, FL + 0.18, 636.2, 646, [0.5, 0.5, 0.52], R);
+    const TUBS = [[0.96, 0.92, 0.8], [0.36, 0.2, 0.12], [0.72, 0.92, 0.76], [0.96, 0.66, 0.74], [0.86, 0.62, 0.32], [0.6, 0.2, 0.34], [0.9, 0.84, 0.5], [0.98, 0.82, 0.86], [0.55, 0.34, 0.2]];
+    for (let k = 0; k < 28; k++) {
+      const z = 636.45 + (k % 14) * 0.68, x = k < 14 ? -158.35 : -157.98, c = TUBS[(k * 4 + (k >> 3)) % TUBS.length];
+      if (!hi) { B.box(x - 0.16, x + 0.16, FL + 0.95, FL + 1.04, z - 0.27, z + 0.27, c, R); continue; }
+      // a steel-rimmed tub sunk in the top, the ice cream in it worked into a rough mound by the scoop
+      lathe(B, R, x, FL + 0.9, z, [[0.15, 0], [0.155, 0.08], [0.17, 0.085], [0.17, 0.095], [0, 0.095]], STEEL, 18, 1, 1.6);
+      const w = (k * 7) % 5;
+      lathe(B, R, x, FL + 0.97, z, [[0.15, 0], [0.145, 0.04], [0.13, 0.08 + w * 0.006], [0.1, 0.11], [0.07, 0.125 + w * 0.008], [0.04, 0.14], [0.015, 0.135 + w * 0.004], [0, 0.13]], c, 16, 1, 1.6);
+      B.box(x - 0.08, x + 0.08, FL + 0.93, FL + 0.95, z - 0.3, z - 0.27, [0.95, 0.95, 0.95], R);
+    }
+    if (hi) {
+      for (let z = 637.43; z < 646; z += 1.23) B.box(-157.7, -157.685, FL + 0.22, FL + 0.9, z - 0.008, z + 0.008, [0.78, 0.78, 0.78], R);
+      rod(B, R, [-157.68, FL + 0.95, 636.2], [-157.68, FL + 0.95, 646], 0.018, STEEL, 8);
+      rod(B, R, [-158.62, FL + 1.4, 636.2], [-158.62, FL + 1.4, 646], 0.018, STEEL, 8);
+      // the dipper well: a steel basin of running water with three scoops standing in it
+      lathe(B, R, -158.45, FL + 0.95, 635.95, [[0.09, 0], [0.09, 0.12], [0.1, 0.13], [0, 0.13]], STEEL, 16);
+      for (const dz of [-0.04, 0, 0.04]) {
+        rod(B, R, [-158.45 + dz, FL + 1.0, 635.95 + dz], [-158.45 + dz * 2, FL + 1.24, 635.95], 0.009, [0.2, 0.2, 0.22], 6);
+        Ls(-158.45 + dz, FL + 0.99, 635.95 + dz, [[0, 0], [0.03, 0.01], [0.035, 0.03], [0, 0.03]], STEEL, 10);
+      }
+    }
+    // the curved glass over the tubs, and the ends
+    const arc = hi ? 6 : 1;
+    for (let k = 0; k < arc; k++) {
+      const a0 = (k / arc) * Math.PI / 2, a1 = ((k + 1) / arc) * Math.PI / 2;
+      const p = (a) => [-157.7 - (1 - Math.cos(a)) * 0.65, FL + 0.95 + Math.sin(a) * 0.45];
+      const [x0, y0] = p(a0), [x1, y1] = p(a1);
+      B.quad(B.see, [x0, y0, 636.2], [x0, y0, 646], [x1, y1, 646], [x1, y1, 636.2], [0.6, 0.68, 0.72]);
+      for (const z of [636.2, 646]) B.tri(R, [-158.6, FL + 0.95, z], [x0, y0, z], [x1, y1, z], [0.9, 0.9, 0.9]);
+    }
+    B.tri(R, [-158.6, FL + 0.95, 636.2], [-158.35, FL + 1.4, 636.2], [-158.6, FL + 1.4, 636.2], [0.9, 0.9, 0.9]);
+    B.tri(R, [-158.6, FL + 0.95, 646], [-158.35, FL + 1.4, 646], [-158.6, FL + 1.4, 646], [0.9, 0.9, 0.9]);
+    // the donut case on its wooden counter: glazed, frosted and chocolate rings on two shelves, sprinkles on some
+    B.box(-158.6, -157.7, FL, FL + 0.95, 633.5, 635.6, WOOD, R);
+    if (hi) for (const [z0, z1] of [[633.6, 634.5], [634.6, 635.5]]) {
+      B.box(-157.7, -157.68, FL + 0.12, FL + 0.16, z0, z1, WOOD.map((v) => v * 1.3), R);
+      B.box(-157.7, -157.68, FL + 0.8, FL + 0.84, z0, z1, WOOD.map((v) => v * 1.3), R);
+      for (const z of [z0, z1 - 0.04]) B.box(-157.7, -157.68, FL + 0.16, FL + 0.8, z, z + 0.04, WOOD.map((v) => v * 1.3), R);
+    }
+    B.box(-158.55, -157.75, FL + 0.95, FL + 1.5, 633.55, 635.55, [0.6, 0.68, 0.72], B.see);
+    if (hi) for (const [x, y] of [[-157.75, FL + 1.5], [-158.55, FL + 1.5], [-157.75, FL + 0.95]]) rod(B, R, [x, y, 633.55], [x, y, 635.55], 0.012, STEEL, 6);
+    B.box(-158.5, -157.8, FL + 1.2, FL + 1.21, 633.6, 635.5, [0.85, 0.85, 0.85], R);
+    const DONUT = [[0.62, 0.38, 0.18], [0.92, 0.56, 0.66], [0.3, 0.17, 0.1], [0.95, 0.9, 0.8]];
+    const ring = [[0.03, 0.015], [0.045, 0], [0.065, 0.006], [0.075, 0.025], [0.065, 0.042], [0.045, 0.048], [0.03, 0.035], [0.03, 0.015]];
+    const nd = hi ? 24 : 12;
+    for (let k = 0; k < nd; k++) {
+      const half = nd / 2, sh = k < half ? FL + 0.96 : FL + 1.215, i = k % half, rows = hi ? 6 : 3;
+      const z = 633.75 + (i % rows) * (1.7 / rows), x = -158.35 + Math.floor(i / rows) * 0.3, c = DONUT[k % 4];
+      Ls(x, sh, z, ring, [0.78, 0.52, 0.26], 14);
+      if (!hi) continue;
+      // the icing over its top half, and sprinkles on the pink
+      Ls(x, sh + 0.024, z, [[0.032, 0.012], [0.047, 0.022], [0.066, 0.022], [0.077, 0.004], [0.077, 0.0], [0.07, 0.016], [0.05, 0.026], [0.034, 0.014]], c, 14);
+      if (k % 4 === 1) for (let j = 0; j < 7; j++) {
+        const a = j * 0.9 + k, r = 0.05;
+        B.box(x + Math.cos(a) * r - 0.005, x + Math.cos(a) * r + 0.005, sh + 0.048, sh + 0.052, z + Math.sin(a) * r - 0.003, z + Math.sin(a) * r + 0.003, [[0.95, 0.2, 0.3], [0.2, 0.5, 0.9], [0.95, 0.85, 0.2]][j % 3], R);
+      }
+    }
+    // the register's stand between them, and the register
+    B.box(-158.6, -157.7, FL, FL + 0.95, 635.6, 636.2, [0.2, 0.2, 0.22], R);
+    B.box(-158.45, -157.9, FL + 0.95, FL + 1.05, 635.65, 636.15, DARK_REG, R);
+    if (hi) {
+      B.box(-158.4, -158.0, FL + 1.05, FL + 1.09, 635.7, 636.1, [0.25, 0.25, 0.27], R);
+      for (let i = 0; i < 4; i++) for (let j = 0; j < 3; j++) B.box(-158.1 + j * 0.06 - 0.022, -158.1 + j * 0.06 + 0.022, FL + 1.09, FL + 1.1, 635.75 + i * 0.07 - 0.025, 635.75 + i * 0.07 + 0.025, [0.82, 0.82, 0.8], R);
+      B.quad(B.lit, [-158.42, FL + 1.12, 635.75], [-158.42, FL + 1.12, 636.05], [-158.3, FL + 1.3, 636.05], [-158.3, FL + 1.3, 635.75], [0.25, 0.42, 0.4]);
+      Ls(-158.2, FL + 1.09, 636.08, [[0, 0], [0.04, 0], [0.04, 0.06], [0, 0.06]], [0.95, 0.95, 0.92], 10);
+    }
+    // the low gates at either end of the counter, into the back
+    for (const [z0, z1] of [[632.4, 633.5], [646, 648.2]]) {
+      B.box(-158.6, -157.7, FL, FL + 0.95, z0, z1, WHITE, R);
+      if (hi) { B.box(-157.7, -157.68, FL + 0.08, FL + 0.9, (z0 + z1) / 2 - 0.006, (z0 + z1) / 2 + 0.006, [0.6, 0.6, 0.6], R); rod(B, R, [-158.6, FL + 0.96, z0], [-158.6, FL + 0.96, z1], 0.015, STEEL, 6); }
+    }
+    // the back counter, its shake mixers, cones, coffee and cups, under the menu boards
+    B.box(PX, PX + 0.65, FL, FL + 0.92, 633, 648, [0.62, 0.64, 0.66], R);
+    if (hi) {
+      B.box(PX, PX + 0.68, FL + 0.92, FL + 0.96, 633, 648, STEEL, R);
+      for (let z = 633.6; z < 648; z += 0.6) B.box(PX + 0.65, PX + 0.665, FL + 0.08, FL + 0.86, z - 0.006, z + 0.006, [0.45, 0.46, 0.48], R);
+      for (let z = 633.3; z < 648; z += 0.6) rod(B, R, [PX + 0.68, FL + 0.7, z], [PX + 0.68, FL + 0.7, z + 0.12], 0.008, STEEL, 6);
+    }
+    for (const z of [637.5, 638.1, 638.7]) {
+      B.box(PX + 0.1, PX + 0.3, FL + 0.96, FL + 1.0, z - 0.1, z + 0.1, [0.82, 0.82, 0.8], R);
+      B.box(PX + 0.1, PX + 0.18, FL + 1.0, FL + 1.38, z - 0.06, z + 0.06, [0.82, 0.82, 0.8], R);
+      B.box(PX + 0.1, PX + 0.38, FL + 1.3, FL + 1.42, z - 0.07, z + 0.07, [0.82, 0.82, 0.8], R);
+      if (hi) rod(B, R, [PX + 0.33, FL + 1.3, z], [PX + 0.33, FL + 1.1, z], 0.006, STEEL, 6);
+      Ls(PX + 0.33, FL + 0.98, z, [[0.045, 0], [0.065, 0.2], [0.068, 0.205], [0, 0.205]], [0.78, 0.8, 0.82], 14);
+    }
+    // the cones, stood in clear tubes on the wall, and stacks of cups and lids
+    for (const z of [640.2, 640.6, 641.0]) {
+      Ls(PX + 0.18, FL + 1.1, z, [[0.06, 0], [0.06, 0.62], [0, 0.62]], [0.75, 0.82, 0.86], 12);
+      if (hi) for (let j = 0; j < 8; j++) Ls(PX + 0.18, FL + 1.14 + j * 0.065, z, [[0.01, 0], [0.045, 0.12], [0.05, 0.13], [0, 0.13]], [0.82, 0.6, 0.32], 12);
+    }
+    for (const [z, c] of [[642, WHITE], [642.3, WHITE], [642.6, [0.2, 0.4, 0.75]]]) Ls(PX + 0.3, FL + 0.96, z, [[0.035, 0], [0.045, 0.32], [0, 0.32]], c, 12);
+    // two coffee urns
+    for (const z of [644.3, 645.1]) {
+      Ls(PX + 0.32, FL + 0.96, z, [[0.16, 0], [0.16, 0.05], [0.13, 0.08], [0.13, 0.58], [0.14, 0.6], [0.1, 0.66], [0.03, 0.7], [0, 0.71]], STEEL, 18);
+      if (hi) B.box(PX + 0.44, PX + 0.5, FL + 1.04, FL + 1.1, z - 0.02, z + 0.02, [0.1, 0.1, 0.1], R);
+    }
+    // a sink
+    if (hi) {
+      B.box(PX + 0.12, PX + 0.55, FL + 0.9, FL + 0.97, 646.3, 646.9, [0.5, 0.52, 0.55], R);
+      rod(B, R, [PX + 0.08, FL + 0.96, 646.6], [PX + 0.08, FL + 1.3, 646.6], 0.014, STEEL, 8);
+      rod(B, R, [PX + 0.08, FL + 1.3, 646.6], [PX + 0.3, FL + 1.25, 646.6], 0.012, STEEL, 8);
+    }
+    // the milk cooler on the south wall: lit inside, glass doors, shelves of gallon and half-gallon jugs
+    const u0 = 4.0, u1 = 6.2;
+    box(S, u0, u1, FL, FL + 0.12, -1.0, -0.3, [0.2, 0.2, 0.22], R);
+    box(S, u0, u1, FL + 1.95, FL + 2.1, -1.0, -0.3, WHITE, R);
+    for (const u of [u0, u1 - 0.06]) box(S, u, u + 0.06, FL, FL + 2.1, -1.0, -0.3, WHITE, R);
+    box(S, u0 + 0.06, u1 - 0.06, FL + 0.12, FL + 1.95, -0.36, -0.3, [0.42, 0.46, 0.48], B.lit);
+    for (let r = 0; r < 4; r++) {
+      const y = FL + 0.14 + r * 0.45;
+      box(S, u0 + 0.06, u1 - 0.06, y, y + 0.02, -0.95, -0.36, STEEL, R);
+      for (let k = 0; k < 7; k++) {
+        const u = u0 + 0.22 + k * 0.29, cap = [[0.85, 0.15, 0.12], [0.15, 0.35, 0.8], [0.2, 0.6, 0.25], [0.9, 0.6, 0.1]][(k + r) % 4];
+        for (const d of [-0.5, -0.8]) {
+          const [x, , z] = P(S, u, 0, d);
+          if (!hi) { B.box(x - 0.08, x + 0.08, y + 0.02, y + 0.3, z - 0.08, z + 0.08, [0.95, 0.95, 0.93], R); continue; }
+          const big = r < 2;
+          lathe(B, R, x, y + 0.02, z, (big ? [[0, 0], [0.075, 0], [0.08, 0.02], [0.08, 0.2], [0.06, 0.25], [0.025, 0.28], [0.022, 0.3], [0, 0.3]]
+            : [[0, 0], [0.06, 0], [0.064, 0.015], [0.064, 0.16], [0.045, 0.2], [0.02, 0.22], [0.018, 0.24], [0, 0.24]]), [0.96, 0.96, 0.94], 14, 1, 0.85);
+          lathe(B, R, x, y + (big ? 0.3 : 0.24), z, [[0, 0], [0.025, 0], [0.025, 0.025], [0, 0.025]], cap, 10);
+        }
+      }
+    }
+    for (const [a, b] of [[u0 + 0.06, (u0 + u1) / 2], [(u0 + u1) / 2, u1 - 0.06]]) {
+      box(S, a + 0.03, b - 0.03, FL + 0.18, FL + 1.9, -1.0, -0.99, [0.6, 0.68, 0.72], B.see);
+      for (const [p, q, r0, r1] of [[a, a + 0.04, FL + 0.12, FL + 1.95], [b - 0.04, b, FL + 0.12, FL + 1.95], [a, b, FL + 0.12, FL + 0.18], [a, b, FL + 1.9, FL + 1.95]]) box(S, p, q, r0, r1, -1.02, -0.98, [0.12, 0.12, 0.13], R);
+      if (hi) { const [x, , z] = P(S, b - 0.1, 0, -1.04); rod(B, R, [x, FL + 0.8, z], [x, FL + 1.3, z], 0.012, STEEL, 8); }
+    }
+    // the window counter under the Ashley window, and its four stools
+    box(E, 6.9, 11.3, FL + 1.0, FL + 1.05, -0.75, -0.3, WOOD.map((v) => v * 1.2), R);
+    if (hi) for (const u of [7.2, 9.1, 11.0]) box(E, u - 0.02, u + 0.02, FL + 0.75, FL + 1.0, -0.5, -0.3, [0.15, 0.15, 0.16], R);
+    for (const [x, , z] of STOOLS) {
+      if (!hi) { B.box(x - 0.17, x + 0.17, FL, FL + 0.76, z - 0.17, z + 0.17, [0.2, 0.24, 0.5], R); continue; }
+      lathe(B, R, x, FL, z, [[0, 0], [0.22, 0], [0.22, 0.02], [0.05, 0.04], [0, 0.04]], [0.15, 0.15, 0.16], 18);
+      rod(B, R, [x, FL + 0.03, z], [x, FL + 0.7, z], 0.028, STEEL, 10);
+      for (let j = 0; j < 12; j++) { const a0 = (j / 12) * Math.PI * 2, a1 = ((j + 1) / 12) * Math.PI * 2; rod(B, R, [x + Math.cos(a0) * 0.16, FL + 0.28, z + Math.sin(a0) * 0.16], [x + Math.cos(a1) * 0.16, FL + 0.28, z + Math.sin(a1) * 0.16], 0.01, STEEL, 5); }
+      lathe(B, R, x, FL + 0.68, z, [[0, 0], [0.17, 0], [0.19, 0.03], [0.19, 0.07], [0.17, 0.09], [0, 0.095]], WD_BLUE, 20);
+    }
+    // a little round table and two chairs
+    {
+      const [x, z] = TBL;
+      Ls(x, FL, z, [[0, 0], [0.24, 0], [0.24, 0.02], [0.04, 0.05], [0.03, 0.7], [0.36, 0.71], [0.37, 0.74], [0.36, 0.76], [0, 0.76]], [0.88, 0.88, 0.86], 24);
+      for (const [cx, cz, fx, fz] of CHAIRS) {
+        if (!hi) { B.box(cx - 0.2, cx + 0.2, FL, FL + 0.47, cz - 0.2, cz + 0.2, [0.25, 0.18, 0.12], R); continue; }
+        lathe(B, R, cx, FL + 0.43, cz, [[0, 0], [0.2, 0], [0.21, 0.02], [0.2, 0.04], [0, 0.045]], [0.3, 0.2, 0.12], 20);
+        for (const [lx, lz] of [[0.14, 0.14], [-0.14, 0.14], [0.14, -0.14], [-0.14, -0.14]]) rod(B, R, [cx + lx, FL + 0.43, cz + lz], [cx + lx * 1.2, FL, cz + lz * 1.2], 0.014, [0.25, 0.17, 0.1], 6);
+        // its bentwood back, a hoop behind the sitter
+        const bx = cx - fx * 0.19, bz = cz - fz * 0.19, sx = -fz, sz = fx;
+        let prev = null;
+        for (let j = 0; j <= 10; j++) {
+          const a = (j / 10) * Math.PI, pt = [bx + sx * Math.cos(a) * 0.17 - fx * Math.sin(a) * 0.03, FL + 0.46 + Math.sin(a) * 0.42, bz + sz * Math.cos(a) * 0.17 - fz * Math.sin(a) * 0.03];
+          if (prev) rod(B, R, prev, pt, 0.012, [0.3, 0.2, 0.12], 6);
+          prev = pt;
+        }
+      }
+    }
+    // a waste bin by the side door
+    { const [x, , z] = P(E, 5.9, FL, -0.55); Ls(x, FL, z, [[0, 0], [0.18, 0], [0.2, 0.7], [0.21, 0.72], [0.17, 0.74], [0, 0.74]], [0.32, 0.34, 0.36], 16); }
+  };
   // Ashley St: the side door up its steps, the big window over a block ledge of pots, neon in it
   const swE = walk(E, 3.7) - g, swEw = walk(E, 9) - g;
-  K.door(E, 3.2, 4.25, FL, DOOR, WD_BLUE);
+  K.door(E, 3.2, 4.25, FL, DOOR, WD_BLUE, { part: 'frame' });
   K.steps(E, 3.2, 4.25, g + swE, FL);
   K.win(E, 7.0, 11.2, WIN0, WIN1, WD_BLUE, { cols: 2 });
   box(E, 6.6, 11.6, g + swEw - 0.2, g + swEw + 0.48, 0, 0.42, WD_BLOCK, B.rock);
   box(E, 6.56, 11.64, g + swEw + 0.48, g + swEw + 0.54, -0.02, 0.46, [0.68, 0.67, 0.64]);
   for (const [u, fl] of [[7.0, [0.9, 0.3, 0.4]], [8.6, null], [10.1, [0.95, 0.85, 0.3]], [11.2, [0.9, 0.5, 0.6]]]) K.pot(...P(E, u, g + swEw + 0.54, 0.22), 0.17, [0.22, 0.38, 0.15], fl);
   wallSign(B, E, 7.25, 8.95, WIN0 + 0.75, WIN0 + 1.32, -0.24, 'neonShakes', 1);
-  wallSign(B, E, 9.35, 11.0, WIN0 + 0.75, WIN0 + 1.3, -0.24, 'neonOpen', 1);
+  wallSign(B, E, 9.35, 11.0, WIN0 + 0.75, WIN0 + 1.3, -0.24, 'neonOpen', -1); // lit only while it's open
   // Madison St: two windows (ICE CREAM in the first) and a door to the back room
   const swN = walk(N, 12.1) - g;
   K.win(N, 3.0, 6.4, WIN0, WIN1, WD_BLUE, { cols: 2 });
@@ -2738,7 +2966,7 @@ function washtenawDairy(B, T) {
   wallSign(B, N, 3.4, 6.0, WIN0 + 0.7, WIN0 + 1.22, -0.24, 'neonIce', 1);
   // the corner: its door up three steps, 602 over it on a blue panel
   const swC = walk(C, C.L / 2) - g;
-  K.door(C, C.L / 2 - 0.6, C.L / 2 + 0.6, FL, DOOR + 0.05, WD_BLUE, { lights: [3, 3] });
+  K.door(C, C.L / 2 - 0.6, C.L / 2 + 0.6, FL, DOOR + 0.05, WD_BLUE, { lights: [3, 3], part: 'frame' });
   K.steps(C, C.L / 2 - 0.6, C.L / 2 + 0.6, g + swC, FL);
   box(C, C.L / 2 - 0.62, C.L / 2 + 0.62, DOOR + 0.1, DOOR + 0.52, 0, 0.04, WD_BLUE);
   wallSign(B, C, C.L / 2 - 0.36, C.L / 2 + 0.36, DOOR + 0.14, DOOR + 0.5, 0.045, 'num602', 0.3);
@@ -2791,7 +3019,37 @@ function washtenawDairy(B, T) {
   K.string(hooks, 0.2);
   // white picnic tables on the Madison sidewalk by the back room
   for (const x of [-166.4, -170.6]) K.picnic(x, 630.75, 1, -0.034, groundHeight(x, 630.75), [0.92, 0.92, 0.9]);
-  return { s, maxY: PAR + 0.1 };
+
+  // Walked into by the corner door and the Ashley side door (the Madison door is the back room's, kept shut): the shop
+  // floor from the back counter to the street walls, its fittings, the doors' leaves that swing (buildWalkIns)
+  B.walkIns.push({
+    name: 'Washtenaw Dairy', key: 'Dairy', furnish,
+    rooms: [{ ring: clipRingX(inner, PX), floor: FL, ceil: TOP - 0.3 }],
+    decks: [{ ring: shell, top: FL }, ...stepDecks(E, 3.2, 4.25, g + swE, FL), ...stepDecks(C, C.L / 2 - 0.6, C.L / 2 + 0.6, g + swC, FL), ...stepDecks(N, 11.6, 12.6, g + swN, FL)],
+    doors: [
+      { e: C, u0: C.L / 2 - 0.6, u1: C.L / 2 + 0.6, y0: FL, d: -0.2, leaf: (B, T) => shopKit(B, T).door(C, C.L / 2 - 0.6, C.L / 2 + 0.6, FL, DOOR + 0.05, WD_BLUE, { lights: [3, 3], part: 'leaf' }) },
+      { e: E, u0: 3.2, u1: 4.25, y0: FL, d: -0.2, leaf: (B, T) => shopKit(B, T).door(E, 3.2, 4.25, FL, DOOR, WD_BLUE, { part: 'leaf' }) }
+    ]
+  });
+  // the places to sit: the stools at the window counter (facing the window) and the two chairs at the table
+  for (const [x, , z] of STOOLS) seatAt(B, x, FL + 0.8, z, E.nx, E.nz, 'stool');
+  for (const [x, z, fx, fz] of CHAIRS) seatAt(B, x, FL + 0.47, z, fx, fz, 'chair');
+  // Its colliders: the walls (open at the two doors), the partition to the back room, the roof (a deck, stood on), the
+  // counters, the cooler, the window counter and the table
+  const cols = [
+    ...wallColliders(E, 0, E.L - CUT, g - 1, PAR, 0.3, [[3.2, 4.25, DOOR]]),
+    ...wallColliders(C, 0, C.L, g - 1, PAR, 0.3, [[C.L / 2 - 0.6, C.L / 2 + 0.6, DOOR + 0.05]]),
+    ...wallColliders(N, CUT, N.L, g - 1, PAR, 0.3),
+    ...wallColliders(S, 0, S.L, g - 1, PAR, 0.3),
+    ...wallColliders(W, 0, W.L, g - 1, PAR, 0.3),
+    polyCollider([[PX - 0.15, 632.3], [PX, 632.3], [PX, 649], [PX - 0.15, 649]], FL - 1, TOP),
+    polyCollider(ringPairs(shell), TOP - 0.3, TOP, { deck: true }),
+    polyCollider([[-158.65, 632.3], [-157.65, 632.3], [-157.65, 648.3], [-158.65, 648.3]], FL - 0.5, FL + 1.5),
+    polyCollider([[4.0, -1.05], [6.2, -1.05], [6.2, -0.3], [4.0, -0.3]].map(([u, d]) => { const p = P(S, u, 0, d); return [p[0], p[2]]; }), FL - 0.5, FL + 2.1),
+    polyCollider([[6.9, -0.78], [11.3, -0.78], [11.3, -0.3], [6.9, -0.3]].map(([u, d]) => { const p = P(E, u, 0, d); return [p[0], p[2]]; }), FL + 0.9, FL + 1.06),
+    polyCollider([[TBL[0] - 0.38, TBL[1] - 0.38], [TBL[0] + 0.38, TBL[1] - 0.38], [TBL[0] + 0.38, TBL[1] + 0.38], [TBL[0] - 0.38, TBL[1] + 0.38]], FL - 0.5, FL + 0.76)
+  ];
+  return { s, maxY: PAR + 0.1, colliders: cols };
 }
 
 // Argus Farm Stop, 325 W Liberty (at Second St): a 1930s filling station (a Gulf, later a Sunoco, shut about 2007)
@@ -2830,6 +3088,10 @@ function argusLiberty(B, T) {
   wall(Es, 0, 4, PAR);
   wall(Mid, 0, 7.5, PAR, [[2.8, 4.0, FL, FL + 2.1]]);
   wall(Gs, 0, 7, PAR, [[2.0, 4.6, FL, FL + 2.3]]);
+  // the back room's wall to the shop (the back room is the staff's: its door from the greenhouse is kept shut)
+  const Pt = wallFrame(-308.5, 77.5, -308.5, 81.5, 1, 0);
+  wall(Pt, 0, 4, TOP);
+  K.door(Mid, 2.8, 4.0, FL, FL + 2.1, AR_RED, { lights: [1, 1], panel: 2.0, knob: [0.7, 0.7, 0.68] });
   // copings: green metal along the parapets, the front's raised to carry the sign
   box(F, -0.05, 6.05, SIGN, SIGN + 0.07, -0.3, 0.06, AR_GREEN);
   for (const e of [Wst, Bk, Es, Mid]) box(e, -0.05, e.L + 0.05, PAR, PAR + 0.06, -0.3, 0.06, AR_GREEN);
@@ -2902,7 +3164,7 @@ function argusLiberty(B, T) {
   // the shopfront under its long awning: green-framed windows, the red door, a kick plate
   K.win(F, 0.45, 3.2, FL + 0.55, FL + 2.55, AR_GREEN, { cols: 3, bars: [1.55], sill: AR_GREEN });
   K.win(F, 4.85, 5.65, FL + 0.55, FL + 2.55, AR_GREEN, { bars: [1.55], sill: AR_GREEN });
-  K.door(F, 3.55, 4.55, FL, FL + 2.2, AR_RED, { lights: [1, 1], panel: 0.6, knob: [0.7, 0.7, 0.68] });
+  K.door(F, 3.55, 4.55, FL, FL + 2.2, AR_RED, { lights: [1, 1], panel: 0.6, knob: [0.7, 0.7, 0.68], part: 'frame' });
   K.shed(F, -0.15, 6.15, FL + 2.95, 0.6, 1.65, AR_GREEN);
   // the greenhouse: a block knee wall, slim black posts and rails, glass all round and over, its roof leaning against
   // the shop's back room
@@ -2916,12 +3178,10 @@ function argusLiberty(B, T) {
       const u0 = (e.L * k) / n, u1 = (e.L * (k + 1)) / n;
       const door = e === GF && k === 3;
       const y0 = door ? FL : KNEE + 0.05;
+      // (the door's own glass and frame swing: ghDoor below; over it, a pane to the rail)
+      if (door) { B.quad(B.see, P(e, u0, FL + 2.18, -0.1), P(e, u1, FL + 2.18, -0.1), P(e, u1, top(u1), -0.1), P(e, u0, top(u0), -0.1), [0.62, 0.7, 0.7]); continue; }
       const q = [P(e, u0, y0, -0.1), P(e, u1, y0, -0.1), P(e, u1, top(u1), -0.1), P(e, u0, top(u0), -0.1)];
       B.quad(B.see, q[0], q[1], q[2], q[3], [0.62, 0.7, 0.7]);
-      if (door) {
-        for (const [a, b, c, d] of [[u0 + 0.03, u0 + 0.12, FL, FL + 2.15], [u1 - 0.12, u1 - 0.03, FL, FL + 2.15], [u0 + 0.03, u1 - 0.03, FL + 2.06, FL + 2.15], [u0 + 0.03, u1 - 0.03, FL, FL + 0.12], [u0 + 0.03, u1 - 0.03, FL + 1.0, FL + 1.07]]) box(e, a, b, c, d, -0.14, -0.06, AR_BLACK);
-        box(e, u1 - 0.2, u1 - 0.17, FL + 0.95, FL + 1.12, -0.06, -0.02, [0.7, 0.7, 0.68]);
-      }
     }
     for (let k = 0; k <= n; k++) {
       const u = (e.L * k) / n;
@@ -2943,9 +3203,6 @@ function argusLiberty(B, T) {
   flatFace(B, B.room, [-308.5, 72.6, -301.1, 72.6, -301.1, 77.4, -308.5, 77.4], FL - 0.02, [0.55, 0.3, 0.22]);
   B.box(-308.2, -301.4, FL, FL + 0.75, 76.6, 77.3, AR_WOOD, B.room);
   for (let k = 0; k < 11; k++) K.pot(-307.9 + k * 0.62, FL + 0.75, 76.95, 0.14, [0.18 + (k % 3) * 0.05, 0.36, 0.14], k % 2 ? [0.9, 0.3, 0.5] : null);
-  for (const x of [-306.5, -303.4]) {
-    lathe(B, B.stone, x, FL, 74.6, [[0.25, 0], [0.25, 0.03], [0.04, 0.05], [0.035, 0.72], [0.42, 0.72], [0.42, 0.75], [0, 0.76]], [0.12, 0.13, 0.12], 14);
-  }
   for (let k = 0; k < 9; k++) {
     const x = -307.95 + k * 0.82;
     if (Math.abs(x + 304.1) < 0.5) continue; // (the door)
@@ -2962,12 +3219,6 @@ function argusLiberty(B, T) {
   flatFace(B, B.room, [-314.25, 70.75, -308.75, 70.75, -308.75, 81.25, -314.25, 81.25], FL - 0.02, [0.5, 0.36, 0.24]);
   flatFace(B, B.room, [-314.25, 70.75, -308.75, 70.75, -308.75, 81.25, -314.25, 81.25], TOP - 0.25, [0.92, 0.9, 0.84]);
   for (const z of [72.5, 75, 77.5]) B.box(-312.2, -310.8, TOP - 0.27, TOP - 0.25, z - 0.25, z + 0.25, [1, 0.95, 0.85], B.lit);
-  B.box(-314.25, -313.6, FL, FL + 2.1, 72, 78.5, [0.42, 0.46, 0.48], B.lit);
-  for (let k = 0; k < 4; k++) B.box(-313.62, -313.58, FL + 0.3 + k * 0.45, FL + 0.33 + k * 0.45, 72, 78.5, [0.3, 0.3, 0.3], B.room);
-  B.box(-312.3, -310.4, FL, FL + 0.85, 73.4, 75.6, AR_WOOD, B.room);
-  for (let k = 0; k < 8; k++) B.box(-312.2 + (k % 2) * 0.95, -311.35 + (k % 2) * 0.95, FL + 0.85, FL + 0.97, 73.5 + (k >> 1) * 0.52, 73.98 + (k >> 1) * 0.52, PRODUCE[k % PRODUCE.length], B.room);
-  B.box(-313.4, -309, FL, FL + 2.2, 77.6, 78.1, [0.56, 0.42, 0.28], B.room);
-  for (let r = 0; r < 4; r++) for (let k = 0; k < 9; k++) B.box(-313.3 + k * 0.48, -312.92 + k * 0.48, FL + 0.25 + r * 0.5, FL + 0.5 + r * 0.5, 77.45, 77.6, PRODUCE[(k + r * 2) % PRODUCE.length].map((v) => v * 0.9 + 0.08), B.room);
   // the apron: produce tables, the flower stand along the greenhouse, a chalkboard, parking blocks
   const table = (x0, x1, z0, z1, h = 0.8) => {
     const y = groundHeight((x0 + x1) / 2, (z0 + z1) / 2);
@@ -2995,7 +3246,154 @@ function argusLiberty(B, T) {
     }
   }
   for (let k = 0; k < 4; k++) { const x = -313.4 + k * 3.1, gy = groundHeight(x, 63.6); B.box(x - 0.9, x + 0.9, gy - 0.05, gy + 0.12, 63.45, 63.75, [0.92, 0.78, 0.12]); }
-  return { s, maxY: SIGN + 0.1 };
+
+  // Inside, walked into by the red front door and the greenhouse's glass door (buildWalkIns): the market's coolers of
+  // milk, eggs and cheese down the west wall, a stand of produce in crates in the middle, shelves of jars, syrup and
+  // bread across the back, the counter with the till and the espresso machine by the way through to the greenhouse;
+  // the café's tables and chairs among the plants in the greenhouse. Made in full near the player, coarse from afar.
+  const CAFE = [-306.5, -303.4], CHAIR_DX = 0.66;
+  const furnish = (B, T, hi) => {
+    const K = shopKit(B, T), R = B.room;
+    const L = (x, y, z, prof, col, n, sx = 1, sz = 1) => lathe(B, R, x, y, z, prof, col, hi ? n : Math.max(5, n >> 2), sx, sz);
+    const STEEL = [0.7, 0.72, 0.74];
+    // the coolers: glass doors on lit shelves
+    B.box(-314.25, -313.6, FL, FL + 2.1, 72, 78.5, [0.42, 0.46, 0.48], B.lit);
+    for (let k = 0; k < 4; k++) B.box(-313.62, -313.58, FL + 0.3 + k * 0.45, FL + 0.33 + k * 0.45, 72, 78.5, [0.3, 0.3, 0.3], R);
+    B.box(-314.25, -313.5, FL + 2.1, FL + 2.3, 72, 78.5, [0.12, 0.12, 0.13], R);
+    if (hi) {
+      for (let d = 0; d < 4; d++) {
+        const z0 = 72 + d * 1.625, z1 = z0 + 1.625;
+        B.box(-313.52, -313.5, FL + 0.08, FL + 2.08, z0 + 0.04, z1 - 0.04, [0.6, 0.68, 0.72], B.see);
+        for (const [a, b, y0, y1] of [[z0, z0 + 0.05, FL, FL + 2.1], [z1 - 0.05, z1, FL, FL + 2.1], [z0, z1, FL, FL + 0.08], [z0, z1, FL + 2.04, FL + 2.1]]) B.box(-313.54, -313.48, y0, y1, a, b, [0.12, 0.12, 0.13], R);
+        rod(B, R, [-313.45, FL + 0.8, z1 - 0.15], [-313.45, FL + 1.4, z1 - 0.15], 0.012, STEEL, 8);
+      }
+      // what's on the shelves: milk in glass bottles, eggs by the dozen, tubs of yogurt, wedges of cheese, butter
+      for (let r = 0; r < 4; r++) {
+        const y = FL + 0.33 + r * 0.45;
+        for (let z = 72.15; z < 78.35; z += r === 1 ? 0.34 : 0.17) {
+          const kind = (r + Math.floor((z - 72) / 1.625)) % 4;
+          if (r === 1) { B.box(-314.1, -313.8, y, y + 0.07, z, z + 0.28, [0.82, 0.74, 0.6], R); for (let j = 0; j < 6; j++) L(-314.05 + (j % 2) * 0.17, y + 0.07, z + 0.04 + (j >> 1) * 0.1, [[0, 0], [0.03, 0], [0.032, 0.02], [0, 0.03]], [0.85, 0.78, 0.66], 8); continue; }
+          if (kind === 0) { L(-313.95, y, z, [[0, 0], [0.055, 0], [0.058, 0.02], [0.058, 0.17], [0.03, 0.22], [0.024, 0.27], [0.026, 0.29], [0, 0.29]], [0.96, 0.96, 0.93], 12); L(-313.95, y + 0.29, z, [[0, 0], [0.027, 0], [0.027, 0.012], [0, 0.012]], [[0.2, 0.4, 0.75], [0.85, 0.15, 0.12], [0.2, 0.55, 0.25]][Math.floor(z * 7) % 3], 8); }
+          else if (kind === 2) L(-313.95, y, z, [[0, 0], [0.05, 0], [0.062, 0.1], [0.064, 0.11], [0, 0.11]], [0.95, 0.92, 0.85], 12);
+          else { const c = kind === 1 ? [0.95, 0.8, 0.35] : [0.97, 0.9, 0.55]; B.box(-314.08, -313.8, y, y + 0.08, z, z + 0.13, c, R); }
+        }
+      }
+    }
+    // the produce stand: crates tipped toward the aisles on a wooden stand, apples, squash, onions, potatoes, greens
+    B.box(-312.3, -310.4, FL, FL + 0.7, 73.4, 75.6, AR_WOOD, R);
+    const PROD = [[0.72, 0.1, 0.08], [0.55, 0.7, 0.18], [0.9, 0.55, 0.12], [0.75, 0.62, 0.38], [0.5, 0.34, 0.2], [0.24, 0.45, 0.16], [0.42, 0.14, 0.3], [0.9, 0.78, 0.2]];
+    for (let k = 0; k < 8; k++) {
+      const sx = k % 2 ? 1 : -1, x0 = sx < 0 ? -312.25 : -311.35, x1 = x0 + 0.9, z0 = 73.45 + (k >> 1) * 0.54, z1 = z0 + 0.5;
+      const yb = FL + 0.7, tilt = 0.12, yo = (x) => yb + (sx < 0 ? (x - x0) : (x1 - x)) * tilt;
+      if (!hi) { B.box(x0, x1, yb, yb + 0.2, z0, z1, PROD[k], R); continue; }
+      // the crate: slatted sides and ends round a bottom
+      B.quad(R, [x0, yo(x0), z0], [x1, yo(x1), z0], [x1, yo(x1), z1], [x0, yo(x0), z1], [0.6, 0.46, 0.3]);
+      for (const z of [z0, z1 - 0.02]) for (const h of [0.02, 0.1]) B.quad(R, [x0, yo(x0) + h, z], [x1, yo(x1) + h, z], [x1, yo(x1) + h + 0.06, z], [x0, yo(x0) + h + 0.06, z], [0.66, 0.5, 0.32]);
+      for (const x of [x0, x1]) B.box(x - 0.01, x + 0.01, yo(x), yo(x) + 0.17, z0, z1, [0.62, 0.47, 0.3], R);
+      // heaped in it
+      const n = k === 2 || k === 5 ? 6 : 12;
+      for (let j = 0; j < n * 2; j++) {
+        const u = ((j * 0.618) % 1), v = ((j * 0.382 + 0.17) % 1), x = x0 + 0.08 + u * 0.74, z = z0 + 0.07 + v * 0.36, y = yo(x) + 0.03 + (j % 3) * 0.035;
+        const c = PROD[k].map((cv, i) => cv * (0.85 + ((j * 13 + i * 7) % 10) * 0.03));
+        if (k === 2 || k === 5) L(x, y, z, [[0, 0], [0.04, 0.02], [0.06, 0.08], [0.055, 0.16], [0.03, 0.22], [0, 0.23]], c, 10, 1, 1.4); // squash and leeks
+        else if (k === 4) L(x, y, z, [[0, 0], [0.04, 0.01], [0.05, 0.035], [0.04, 0.06], [0, 0.065]], c, 10, 1.3, 1); // potatoes
+        else L(x, y, z, [[0, 0], [0.025, 0.003], [0.042, 0.02], [0.044, 0.045], [0.03, 0.07], [0.008, 0.078], [0, 0.072]], c, 12); // apples, onions, tomatoes
+      }
+      B.box((x0 + x1) / 2 - 0.08, (x0 + x1) / 2 + 0.08, yo((x0 + x1) / 2) + 0.2, yo((x0 + x1) / 2) + 0.26, z0 - 0.005, z0, [0.95, 0.93, 0.85], R);
+    }
+    // the shelves across the back: jars of honey and jam, maple syrup, bread, bags of flour and coffee
+    B.box(-313.4, -309, FL, FL + 0.06, 77.6, 78.1, [0.4, 0.3, 0.2], R);
+    for (const x of [-313.4, -311.2, -309.05]) B.box(x, x + 0.05, FL, FL + 2.2, 77.6, 78.1, [0.45, 0.33, 0.21], R);
+    B.box(-313.4, -309, FL + 0.1, FL + 2.2, 78.05, 78.1, [0.5, 0.38, 0.25], R);
+    for (let r = 0; r < 4; r++) {
+      const y = FL + 0.25 + r * 0.5;
+      B.box(-313.4, -309, y - 0.03, y, 77.6, 78.1, [0.56, 0.42, 0.28], R);
+      for (let k = 0; k < 9; k++) {
+        const x = -313.15 + k * 0.48, c = PRODUCE[(k + r * 2) % PRODUCE.length].map((v) => v * 0.9 + 0.08);
+        if (!hi) { B.box(x - 0.19, x + 0.19, y, y + 0.25, 77.45, 77.6, c, R); continue; }
+        if (r === 3) { B.box(x - 0.18, x + 0.18, y, y + 0.16, 77.62, 77.98, [0.78, 0.6, 0.36], R); L(x, y + 0.16, 77.8, [[0.18, 0], [0.16, 0.06], [0.08, 0.1], [0, 0.11]], [0.7, 0.48, 0.24], 10, 1, 1); continue; } // loaves
+        for (const dx of [-0.12, 0, 0.12]) {
+          if (r === 0) L(x + dx, y, 77.72, [[0, 0], [0.04, 0], [0.042, 0.1], [0.032, 0.12], [0.034, 0.14], [0, 0.14]], [0.85, 0.55, 0.12], 12); // honey
+          else if (r === 1) L(x + dx, y, 77.72, [[0, 0], [0.035, 0], [0.036, 0.13], [0.012, 0.19], [0.012, 0.23], [0, 0.23]], [0.55, 0.28, 0.08], 12); // syrup
+          else B.box(x + dx - 0.05, x + dx + 0.05, y, y + 0.2, 77.66, 77.82, c, R); // bags
+        }
+      }
+    }
+    // the counter: the till, a card reader, a pastry dome, and the espresso machine, grinder and cups behind
+    B.box(-309.55, -308.8, FL, FL + 0.95, 75.3, 77.4, AR_WOOD, R);
+    B.box(-309.6, -308.8, FL + 0.95, FL + 0.99, 75.25, 77.45, [0.2, 0.2, 0.2], R);
+    B.box(-309.4, -309.05, FL + 0.99, FL + 1.09, 75.5, 75.85, [0.12, 0.12, 0.13], R);
+    B.quad(B.lit, [-309.42, FL + 1.12, 75.52], [-309.42, FL + 1.12, 75.83], [-309.3, FL + 1.32, 75.83], [-309.3, FL + 1.32, 75.52], [0.25, 0.42, 0.4]);
+    B.box(-309.15, -308.95, FL + 1.0, FL + 1.38, 76.1, 76.55, [0.7, 0.71, 0.72], R);
+    B.box(-309.15, -308.95, FL + 1.0, FL + 1.08, 76.0, 76.65, [0.6, 0.61, 0.62], R);
+    if (hi) {
+      for (let k = 0; k < 6; k++) B.box(-309.6, -309.55, FL + 0.08, FL + 0.9, 75.4 + k * 0.33, 75.42 + k * 0.33, AR_WOOD.map((v) => v * 0.8), R);
+      for (const z of [76.2, 76.45]) { rod(B, R, [-309.0, FL + 1.18, z], [-309.0, FL + 1.12, z], 0.015, [0.1, 0.1, 0.1], 6); L(-309.0, FL + 1.0, z, [[0, 0], [0.035, 0], [0.04, 0.07], [0, 0.07]], [0.95, 0.95, 0.93], 10); }
+      rod(B, R, [-309.05, FL + 1.38, 76.65], [-309.05, FL + 1.5, 76.65], 0.008, STEEL, 6);
+      L(-309.05, FL + 0.99, 76.95, [[0, 0], [0.06, 0], [0.06, 0.18], [0.08, 0.2], [0.09, 0.32], [0, 0.34]], [0.15, 0.15, 0.16], 12); // grinder
+      L(-309.25, FL + 0.99, 77.2, [[0, 0], [0.16, 0], [0.16, 0.012], [0.14, 0.03], [0.14, 0.15], [0.11, 0.24], [0.04, 0.27], [0, 0.27]], [0.75, 0.82, 0.85], 18); // pastry dome
+      for (let j = 0; j < 4; j++) L(-309.25 + (j % 2) * 0.08 - 0.04, FL + 1.01, 77.2 + (j >> 1) * 0.08 - 0.04, [[0, 0], [0.035, 0], [0.04, 0.03], [0.02, 0.05], [0, 0.05]], [0.78, 0.55, 0.3], 10);
+      for (let j = 0; j < 3; j++) L(-309.4, FL + 0.99, 76.75 + j * 0.07, [[0, 0], [0.03, 0], [0.04, 0.12], [0, 0.12]], [0.92, 0.9, 0.86], 10);
+    }
+    // the café's two round tables in the greenhouse, each with a green chair either side
+    for (const x of CAFE) {
+      L(x, FL, 74.6, [[0.25, 0], [0.25, 0.03], [0.04, 0.05], [0.035, 0.72], [0.42, 0.72], [0.42, 0.75], [0, 0.76]], [0.12, 0.13, 0.12], 20);
+      for (const sd of [-1, 1]) {
+        const cx = x + sd * CHAIR_DX, cz = 74.6;
+        if (!hi) { B.box(cx - 0.2, cx + 0.2, FL, FL + 0.46, cz - 0.2, cz + 0.2, AR_GREEN, R); continue; }
+        L(cx, FL + 0.43, cz, [[0, 0], [0.2, 0], [0.205, 0.015], [0.2, 0.03], [0, 0.035]], AR_GREEN.map((v) => v * 1.4), 18);
+        for (const [lx, lz] of [[0.14, 0.14], [-0.14, 0.14], [0.14, -0.14], [-0.14, -0.14]]) rod(B, R, [cx + lx, FL + 0.43, cz + lz], [cx + lx * 1.25, FL, cz + lz * 1.25], 0.011, AR_GREEN, 6);
+        // its back: three slats on two posts, behind the sitter
+        const bx = cx + sd * 0.18;
+        for (const z of [cz - 0.15, cz + 0.15]) rod(B, R, [bx, FL + 0.43, z], [bx + sd * 0.05, FL + 0.88, z], 0.012, AR_GREEN, 6);
+        for (const y of [0.6, 0.72, 0.84]) B.box(bx + sd * (y - 0.43) * 0.1 - 0.012, bx + sd * (y - 0.43) * 0.1 + 0.012, FL + y - 0.03, FL + y + 0.03, cz - 0.17, cz + 0.17, AR_GREEN.map((v) => v * 1.4), R);
+      }
+    }
+  };
+  // the greenhouse door's leaf: black frame and glass, a bar across, a pull
+  const ghDoor = (B, T) => {
+    const K = shopKit(B, T), u0 = 3.75, u1 = 5;
+    for (const [a, b, c, d] of [[u0 + 0.03, u0 + 0.12, FL, FL + 2.15], [u1 - 0.12, u1 - 0.03, FL, FL + 2.15], [u0 + 0.03, u1 - 0.03, FL + 2.06, FL + 2.15], [u0 + 0.03, u1 - 0.03, FL, FL + 0.12], [u0 + 0.03, u1 - 0.03, FL + 1.0, FL + 1.07]]) K.box(GF, a, b, c, d, -0.14, -0.06, AR_BLACK);
+    K.box(GF, u0 + 0.12, u1 - 0.12, FL + 0.12, FL + 2.06, -0.105, -0.095, [0.62, 0.7, 0.7], B.see);
+    K.box(GF, u1 - 0.2, u1 - 0.17, FL + 0.95, FL + 1.12, -0.06, -0.02, [0.7, 0.7, 0.68]);
+    K.box(GF, u1 - 0.2, u1 - 0.17, FL + 0.95, FL + 1.12, -0.18, -0.14, [0.7, 0.7, 0.68]);
+  };
+  const shop = [-314.5, 70.5, -308.5, 70.5, -308.5, 81.5, -314.5, 81.5], gh = [-308.5, 72.5, -301, 72.5, -301, 77.5, -308.5, 77.5];
+  B.walkIns.push({
+    name: 'the farm stop on W Liberty', key: 'Liberty', furnish,
+    rooms: [
+      { ring: [-314.25, 70.75, -308.75, 70.75, -308.75, 81.25, -314.25, 81.25], floor: FL, ceil: TOP - 0.25 },
+      // (the greenhouse's reaching back through the way in from the shop, so the camera passes from one to the other)
+      { ring: [-308.95, 72.72, -301.22, 72.72, -301.22, 77.28, -308.95, 77.28], floor: FL, ceil: EAVE - 0.1 }
+    ],
+    decks: [{ ring: shop, top: FL }, { ring: gh, top: FL }],
+    doors: [
+      { e: F, u0: 3.55, u1: 4.55, y0: FL, d: -0.2, leaf: (B, T) => shopKit(B, T).door(F, 3.55, 4.55, FL, FL + 2.2, AR_RED, { lights: [1, 1], panel: 0.6, knob: [0.7, 0.7, 0.68], part: 'leaf' }) },
+      { e: GF, u0: 3.75, u1: 5, y0: FL, d: -0.1, leaf: ghDoor }
+    ]
+  });
+  for (const x of CAFE) for (const sd of [-1, 1]) seatAt(B, x + sd * CHAIR_DX, FL + 0.47, 74.6, -sd, 0, 'chair');
+  const cols = [
+    ...wallColliders(F, 0, 6, g - 1, SIGN, 0.25, [[3.55, 4.55, FL + 2.2]]),
+    ...wallColliders(Wst, 0, 11, g - 1, PAR, 0.25),
+    ...wallColliders(Bk, 0, 13.5, g - 1, PAR, 0.25),
+    ...wallColliders(Gs, 0, 7, g - 1, PAR, 0.25, [[2.0, 4.6, FL + 2.3]]),
+    ...wallColliders(Pt, 0, 4, g - 1, TOP, 0.25),
+    ...wallColliders(GF, 0, 7.5, g - 1, EAVE, 0.22, [[3.75, 5, FL + 2.15]]),
+    ...wallColliders(GE, 0, 5, g - 1, EAVE, 0.22),
+    // the back room, shut (a block to its roof), the shop's roof and the greenhouse's (decks: stood on, landed on)
+    polyCollider([[-308.5, 77.5], [-301, 77.5], [-301, 81.5], [-308.5, 81.5]], g - 1, TOP),
+    polyCollider(ringPairs(shop), TOP - 0.2, TOP, { deck: true }),
+    polyCollider(ringPairs(gh), HIGH - 0.4, (EAVE + HIGH) / 2, { deck: true }),
+    // the coolers, the produce stand, the shelves, the counter, the greenhouse's bench of plants and its two tables
+    polyCollider([[-314.3, 71.95], [-313.45, 71.95], [-313.45, 78.55], [-314.3, 78.55]], FL - 0.5, FL + 2.3),
+    polyCollider([[-312.35, 73.35], [-310.35, 73.35], [-310.35, 75.65], [-312.35, 75.65]], FL - 0.5, FL + 1.0),
+    polyCollider([[-313.45, 77.4], [-308.95, 77.4], [-308.95, 78.15], [-313.45, 78.15]], FL - 0.5, FL + 2.2),
+    polyCollider([[-309.65, 75.2], [-308.75, 75.2], [-308.75, 77.5], [-309.65, 77.5]], FL - 0.5, FL + 1.0),
+    polyCollider([[-308.25, 76.55], [-301.35, 76.55], [-301.35, 77.35], [-308.25, 77.35]], FL - 0.5, FL + 1.1),
+    ...CAFE.map((x) => polyCollider([[x - 0.43, 74.17], [x + 0.43, 74.17], [x + 0.43, 75.03], [x - 0.43, 75.03]], FL - 0.5, FL + 0.76))
+  ];
+  return { s, maxY: SIGN + 0.1, colliders: cols };
 }
 
 // Argus Farm Stop's cafe, 1200 Packard (Clague's grocery 1926-68, then a pet shop and a bike shop; the cafe since 2017,
@@ -3130,6 +3528,9 @@ function argusPackard(B, T) {
     box(Pk, 2.6, 4.6, gy + 0.42, gy + 0.48, 0.3, 0.75, AR_WOOD);
     box(Pk, 2.6, 4.6, gy + 0.5, gy + 0.85, 0.22, 0.3, AR_WOOD);
     for (const u of [2.75, 4.45]) box(Pk, u - 0.05, u + 0.05, gy - 0.05, gy + 0.42, 0.32, 0.72, AR_WOOD.map((v) => v * 0.8));
+    const [cx, , cz] = P(Pk, 3.6, gy, 0.485);
+    solidBox(B, cx, cz, Pk.tx, Pk.tz, 1.0, 0.27, gy - 0.3, gy + 0.85);
+    for (const u of [3.1, 4.1]) { const [sx, , sz] = P(Pk, u, gy, 0.55); seatAt(B, sx, gy + 0.47, sz, Pk.nx, Pk.nz, 'bench'); }
   }
   return { s, maxY: RIDGE + 0.2 };
 }
@@ -3210,8 +3611,9 @@ function skylightGlass() {
   return m;
 }
 
-function buildMoreLandmarks(group, colliders) {
-  const B = builder(), T = tools(B), built = [];
+// A builder with every channel the models draw into
+function shopBuilder() {
+  const B = builder();
   B.brick = { pos: [], col: [] };
   B.aoGlass = { pos: [], col: [] };
   B.skylight = { pos: [], col: [] };
@@ -3220,6 +3622,212 @@ function buildMoreLandmarks(group, colliders) {
   // light their lamps throw, and their signs' lettering)
   for (const k of ['rock', 'paint', 'room', 'lit', 'cloth', 'see', 'wash']) B[k] = { pos: [], col: [] };
   B.signs = { pos: [], uv: [], glow: [] };
+  B.solids = [];
+  B.seats = [];
+  B.walkIns = [];
+  return B;
+}
+
+// The materials, made once and shared by the town's landmarks and the walk-in shops' furniture and doors (made later,
+// as the player comes near)
+let MATS = null;
+function shopMats() {
+  if (MATS) return MATS;
+  MATS = {
+    stone: new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.85, side: THREE.DoubleSide, flatShading: true }),
+    glass: landmarkGlass(), brick: brickMaterial(), aoGlass: clearGlass(), rock: blockMaterial(1), paint: blockMaterial(0),
+    room: roomMaterial(), lit: lampMaterial(), cloth: clothMaterial(), see: shopWindowGlass(), wash: washMaterial(), signs: shopSignMaterial()
+  };
+  return MATS;
+}
+
+// The corner shops' channels as meshes into `group` (all but the landmarks' own: masonry and glass are drawn here too
+// when `all`), each named `prefix` and its part
+function shopMeshes(B, group, prefix, all = false) {
+  const M = shopMats();
+  const mesh = (m, mat, name, shadow = true) => {
+    if (!m.pos.length) return null;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(m.pos, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(m.col, 3));
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    const out = new THREE.Mesh(geo, mat);
+    out.name = prefix + name;
+    out.castShadow = shadow;
+    out.receiveShadow = true;
+    group.add(out);
+    return out;
+  };
+  if (all) { mesh(B.stone, M.stone, 'Masonry'); mesh(B.glass, M.glass, 'Glass'); }
+  mesh(B.rock, M.rock, 'RockBlock');
+  mesh(B.paint, M.paint, 'PaintedBlock');
+  // (a room's inside is lit by itself, not the sun through its roof: no shadows on it)
+  const room = mesh(B.room, M.room, 'Rooms', false);
+  if (room) room.receiveShadow = false;
+  mesh(B.lit, M.lit, 'Lamps', false);
+  mesh(B.cloth, M.cloth, 'Awnings');
+  const see = mesh(B.see, M.see, 'WindowGlass', false);
+  if (see) { see.receiveShadow = false; see.renderOrder = 2; }
+  if (B.wash.pos.length) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(B.wash.pos, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(B.wash.col, 3));
+    geo.computeBoundingSphere();
+    const w = new THREE.Mesh(geo, M.wash);
+    w.name = prefix + 'LampLight';
+    w.renderOrder = 3;
+    group.add(w);
+  }
+  if (B.signs.pos.length) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(B.signs.pos, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(B.signs.uv, 2));
+    geo.setAttribute('glow', new THREE.Float32BufferAttribute(B.signs.glow, 1));
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    const sg = new THREE.Mesh(geo, M.signs);
+    sg.name = prefix + 'Signs';
+    sg.receiveShadow = true;
+    group.add(sg);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Shops the player walks into on foot (Washtenaw Dairy, the farm stop on W Liberty). Each model gives (B.walkIns):
+//   rooms: [{ ring: [x, z, ...], floor, ceil }] the floor the player walks inside, the ceiling the camera keeps under
+//   decks: [{ ring, top }] what's walked on: the floor (out under the doors' sills) and the steps up to it
+//   furnish(B, T, near): draws its fittings: coarse from afar (seen through the glass), and in full, high poly, only
+//     while the player is within NEAR_IN (and dropped again past NEAR_OUT: it's made and let go as they come and go)
+//   doors: [{ e, u0, u1, y0, d, leaf(B, T) }] each door's leaf (drawn as it stands shut), hinged at u0, d out from
+//     the wall's face: it swings in as the player on foot comes up to it from either side, and shuts behind them
+// Their walls, floors, steps and roofs are colliders of the model's own; the places to sit inside are seats.js's.
+// rooms and doors are what the camera (cameras.js keepIndoors) and this file's update need; the rest is the model's.
+const NEAR_IN = 30, NEAR_OUT = 42, DOOR_REACH = 2.4, DOOR_OPEN = 1.5;
+function buildWalkIns(group, specs = []) {
+  const built = (draw, name) => {
+    const B = shopBuilder(), T = tools(B), g = new THREE.Group();
+    draw(B, T);
+    shopMeshes(B, g, name, true);
+    g.name = name;
+    return g;
+  };
+  const drop = (g) => { g.removeFromParent(); g.traverse((o) => o.geometry?.dispose()); };
+  const shops = specs.map((sp) => {
+    const far = built((B, T) => sp.furnish(B, T, false), 'WalkInFar' + sp.key);
+    group.add(far);
+    const doors = sp.doors.map((d) => {
+      const e = d.e, hx = e.ax + e.tx * d.u0 + e.nx * d.d, hz = e.az + e.tz * d.u0 + e.nz * d.d;
+      const leaf = built((B, T) => d.leaf(B, T), 'WalkInDoor' + sp.key);
+      leaf.traverse((o) => o.geometry?.translate(-hx, 0, -hz));
+      const pivot = new THREE.Group();
+      pivot.position.set(hx, 0, hz);
+      pivot.add(leaf);
+      group.add(pivot);
+      // which way round swings it in (away from the street, -n)
+      const sign = -e.tz * e.nx + e.tx * e.nz > 0 ? 1 : -1;
+      const w = d.u1 - d.u0;
+      return { pivot, sign, t: 0, x: hx + e.tx * w / 2, z: hz + e.tz * w / 2, y: d.y0 };
+    });
+    let cx = 0, cz = 0, n = 0;
+    for (const r of sp.rooms) for (let i = 0; i < r.ring.length; i += 2) { cx += r.ring[i]; cz += r.ring[i + 1]; n++; }
+    return { sp, far, near: null, doors, cx: cx / n, cz: cz / n };
+  });
+  log(`[walk-in shops] ${shops.map((s) => s.sp.name).join(', ')}`);
+
+  // the player's position (x, y, z), on foot or not
+  function update(dt, x, y, z, onFoot) {
+    for (const s of shops) {
+      const d = Math.hypot(x - s.cx, z - s.cz);
+      if (!s.near && d < NEAR_IN) {
+        s.near = built((B, T) => s.sp.furnish(B, T, true), 'WalkInNear' + s.sp.key);
+        group.add(s.near);
+        s.far.visible = false;
+      } else if (s.near && d > NEAR_OUT) {
+        drop(s.near);
+        s.near = null;
+        s.far.visible = true;
+      }
+      for (const dr of s.doors) {
+        const near = onFoot && Math.hypot(x - dr.x, z - dr.z) < DOOR_REACH && Math.abs(y - dr.y) < 2;
+        const t = Math.max(0, Math.min(1, dr.t + (near ? dt * 2.4 : -dt * 1.4)));
+        if (t === dr.t) continue;
+        dr.t = t;
+        dr.pivot.rotation.y = dr.sign * DOOR_OPEN * t * t * (3 - 2 * t);
+        // (the scene's matrices update only for what main.js lists as moving: this places itself)
+        dr.pivot.updateMatrixWorld(true);
+      }
+    }
+  }
+  // The floor or step under (x, z) the player on foot stands on, coming from height y: the highest of a shop's decks
+  // (its floor, the steps up to its doors) no more than a step above them, or -Infinity (controllers.js
+  // getGroundHeight, as a parking structure's decks)
+  function top(x, z, y) {
+    let best = -Infinity;
+    for (const s of shops) {
+      if (Math.abs(x - s.cx) > 30 || Math.abs(z - s.cz) > 30) continue;
+      for (const d of s.sp.decks) if (d.top > best && d.top <= y + 0.62 && inRing(d.ring, x, z)) best = d.top;
+    }
+    return best;
+  }
+  // the room the player at (x, y, z) is in, or null: { shop, room }
+  function roomAt(x, y, z) {
+    for (const s of shops) {
+      if (Math.abs(x - s.cx) > 40 || Math.abs(z - s.cz) > 40) continue;
+      for (const r of s.sp.rooms) if (y > r.floor - 0.6 && y < r.ceil && inRing(r.ring, x, z)) return { shop: s, room: r };
+    }
+    return null;
+  }
+  // Keeps a camera following the player indoors inside: drawn in along the line from them (head height) until every
+  // point of the way is inside one of the shop's rooms, a hand's width from the walls, and kept under the ceiling
+  function keepIndoors(cam, look, at) {
+    const hit = roomAt(at.x, at.y, at.z);
+    if (!hit) return false;
+    const rooms = hit.shop.sp.rooms;
+    const inside = (x, z) => rooms.some((r) => inRing(r.ring, x, z) && inRing(r.ring, x + 0.2, z) && inRing(r.ring, x - 0.2, z) && inRing(r.ring, x, z + 0.2) && inRing(r.ring, x, z - 0.2));
+    const ceilAt = (x, z) => { let c = hit.room.ceil; for (const r of rooms) if (inRing(r.ring, x, z)) c = r.ceil; return c; };
+    let f = 1;
+    const N = 24;
+    for (let i = 1; i <= N; i++) {
+      const t = i / N;
+      if (!inside(at.x + (cam.x - at.x) * t, at.z + (cam.z - at.z) * t)) { f = (i - 1) / N; break; }
+    }
+    if (f < 1) { cam.x = at.x + (cam.x - at.x) * f; cam.z = at.z + (cam.z - at.z) * f; }
+    cam.y = Math.max(hit.room.floor + 0.5, Math.min(cam.y, ceilAt(cam.x, cam.z) - 0.25));
+    look.y = Math.min(look.y, hit.room.ceil - 0.3);
+    return true;
+  }
+  // Each room as somewhere rain and snow don't fall (weather.js): its outline's convex hull, pushed out past the walls,
+  // as the lines it lies inside of, { planes: [[nx, nz, d]] (inside where nx x + nz z <= d), y0, y1 }
+  function shelters() {
+    const out = [];
+    for (const s of shops) for (const r of s.sp.rooms) {
+      const pts = [];
+      for (let i = 0; i < r.ring.length; i += 2) pts.push([r.ring[i], r.ring[i + 1]]);
+      pts.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+      const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+      const lo = [], hi = [];
+      for (const p of pts) { while (lo.length > 1 && cross(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop(); lo.push(p); }
+      for (const p of pts.slice().reverse()) { while (hi.length > 1 && cross(hi[hi.length - 2], hi[hi.length - 1], p) <= 0) hi.pop(); hi.push(p); }
+      const hull = lo.slice(0, -1).concat(hi.slice(0, -1));
+      const cx = hull.reduce((a, p) => a + p[0], 0) / hull.length, cz = hull.reduce((a, p) => a + p[1], 0) / hull.length;
+      const planes = hull.map((a, i) => {
+        const b = hull[(i + 1) % hull.length], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+        let nx = (b[1] - a[1]) / l, nz = -(b[0] - a[0]) / l;
+        if (nx * (cx - a[0]) + nz * (cz - a[1]) > 0) { nx = -nx; nz = -nz; }
+        return [nx, nz, nx * a[0] + nz * a[1] + 0.35];
+      });
+      out.push({ planes, y0: r.floor - 1, y1: r.ceil + 0.6 });
+    }
+    return out;
+  }
+  return { update, top, roomAt, keepIndoors, shelters, count: shops.length };
+}
+
+function buildMoreLandmarks(group, colliders, seats = [], walkIns = []) {
+  const B = shopBuilder(), T = tools(B), built = [];
+  B.seats = seats;
+  B.walkIns = walkIns;
   for (const [name, make] of MODELS) {
     const made = make(B, T);
     if (!made) continue;
@@ -3233,6 +3841,9 @@ function buildMoreLandmarks(group, colliders) {
     }
     built.push(name);
   }
+  // (their furniture: tables and benches solid to the car; the places to sit went straight into `seats`)
+  colliders.push(...B.solids);
+  const M = shopMats();
   const mesh = (m, mat, name) => {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(m.pos, 3));
@@ -3246,10 +3857,10 @@ function buildMoreLandmarks(group, colliders) {
     return out;
   };
   group.add(
-    mesh(B.stone, new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.85, side: THREE.DoubleSide, flatShading: true }), 'MoreLandmarksMasonry'),
-    mesh(B.glass, landmarkGlass(), 'MoreLandmarksGlass'),
-    mesh(B.brick, brickMaterial(), 'MoreLandmarksBrick'),
-    mesh(B.aoGlass, clearGlass(), 'MoreLandmarksClearGlass'));
+    mesh(B.stone, M.stone, 'MoreLandmarksMasonry'),
+    mesh(B.glass, M.glass, 'MoreLandmarksGlass'),
+    mesh(B.brick, M.brick, 'MoreLandmarksBrick'),
+    mesh(B.aoGlass, M.aoGlass, 'MoreLandmarksClearGlass'));
   // Yost's glass, its night lighting in an attribute of its own (no shadow: the frames round it cast that)
   if (B.yost.pos.length) {
     const yg = mesh(B.yost, yostGlass(), 'YostGlass');
@@ -3259,40 +3870,7 @@ function buildMoreLandmarks(group, colliders) {
   }
   // the corner shops: their block, rooms, lamps and awnings; the glass you see into (drawn after what's behind it, no
   // shadow), the lamps' light on the walls, and the signs
-  if (B.rock.pos.length) group.add(mesh(B.rock, blockMaterial(1), 'ShopsRockBlock'));
-  if (B.paint.pos.length) group.add(mesh(B.paint, blockMaterial(0), 'ShopsPaintedBlock'));
-  if (B.room.pos.length) { const r = mesh(B.room, roomMaterial(), 'ShopsRooms'); r.castShadow = false; group.add(r); }
-  if (B.lit.pos.length) { const l = mesh(B.lit, lampMaterial(), 'ShopsLamps'); l.castShadow = false; group.add(l); }
-  if (B.cloth.pos.length) group.add(mesh(B.cloth, clothMaterial(), 'ShopsAwnings'));
-  if (B.see.pos.length) {
-    const see = mesh(B.see, shopWindowGlass(), 'ShopsWindowGlass');
-    see.castShadow = false;
-    see.receiveShadow = false;
-    see.renderOrder = 2;
-    group.add(see);
-  }
-  if (B.wash.pos.length) {
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(B.wash.pos, 3));
-    geo.setAttribute('color', new THREE.Float32BufferAttribute(B.wash.col, 3));
-    geo.computeBoundingSphere();
-    const w = new THREE.Mesh(geo, washMaterial());
-    w.name = 'ShopsLampLight';
-    w.renderOrder = 3;
-    group.add(w);
-  }
-  if (B.signs.pos.length) {
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(B.signs.pos, 3));
-    geo.setAttribute('uv', new THREE.Float32BufferAttribute(B.signs.uv, 2));
-    geo.setAttribute('glow', new THREE.Float32BufferAttribute(B.signs.glow, 1));
-    geo.computeVertexNormals();
-    geo.computeBoundingSphere();
-    const sg = new THREE.Mesh(geo, shopSignMaterial());
-    sg.name = 'ShopsSigns';
-    sg.receiveShadow = true;
-    group.add(sg);
-  }
+  shopMeshes(B, group, 'Shops');
   // the arcade's wire-glass skylight lets the sun through (no shadow of its own, only its iron's) and glows at night
   if (B.skylight.pos.length) {
     const sky = mesh(B.skylight, skylightGlass(), 'MoreLandmarksSkylight');
@@ -3304,4 +3882,4 @@ function buildMoreLandmarks(group, colliders) {
   return built;
 }
 
-export { buildMoreLandmarks };
+export { buildMoreLandmarks, buildWalkIns };
