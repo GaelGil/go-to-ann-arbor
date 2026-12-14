@@ -64,7 +64,7 @@ const LAWN_Y = LIFT.lawn;
 // how far up a house's wall the uphill lawn may reach on a sloping lot
 const UPHILL = 0.7, DOWNHILL = 0.8, BANKED = 1.5;
 import { LIFT } from './ground-lifts.js';
-import { curbCuts } from './yards.js';
+import { curbCuts, squareYards, yardSquares } from './yards.js';
 const STUCCO = [0xe6dcc4, 0xd7cbb0, 0xc9bfa8, 0xe9e2d2];
 const SHAKES = [0x8a6a4a, 0x6e5a45, 0x7d7a68, 0x5f6b55];
 // a building look's wall color indexes its material's palette (clapboard: SIDING, then HERITAGE)
@@ -77,8 +77,12 @@ const SHRUBS = [0x2f5a2c, 0x3d6b35, 0x2a4d2e, 0x4c7a3a, 0x355e3f];
 const CHIMNEY = 0x7d3d2e, CONCRETE = 0xb0aca3, DECK = 0x8b8984, CEILING = 0xe9e4d6, FLAT_ROOF = 0x55575a;
 
 // Wall kinds (wallInfo.w): a side wall, the wall with the front door (in its middle), a gable end, a blank wall
-// (garages, sheds, lean-to ends), a dormer's face, a dormer's cheek, and the rest of the front
-const K_WALL = 0, K_FRONT = 1, K_GABLE = 2, K_BLANK = 3, K_DORMER = 4, K_CHEEK = 5, K_FACADE = 6;
+// (garages, sheds, lean-to ends), a dormer's face, a dormer's cheek, and the rest of the front. A front wall too low for
+// its door under the eaves, at a gable end with the door in its middle, is K_ENTRY, and the gable over it K_GABLE_DOOR:
+// the door rises past the wall's top into the gable
+const K_WALL = 0, K_FRONT = 1, K_GABLE = 2, K_BLANK = 3, K_DORMER = 4, K_CHEEK = 5, K_FACADE = 6, K_ENTRY = 7, K_GABLE_DOOR = 8;
+// the front door is 2.08 m high and its trim 2.24 m: it needs this much from the floor to the eaves over it
+const DOOR_NEED = 2.3;
 // Wall materials (houseStyle.x)
 const M_CLAP = 0, M_BRICK = 1, M_STONE = 2, M_STUCCO = 3, M_SHAKE = 4;
 const FASCIA = 0.2; // how deep the fascia boards are
@@ -158,6 +162,151 @@ function onCurbCut(x, z) {
     if (l) for (let i = 0; i < l.length; i += 3) if (Math.hypot(l[i] - x, l[i + 1] - z) < l[i + 2] / 2 + 1) return true;
   }
   return false;
+}
+
+// Whether (x, z) is on a driveway, within `pad` metres. The city's paving where it's a car's width or more (a front
+// walk is narrower), read square by square from the yards' files (loadDriveways, before the houses in a square are
+// built); and, where the paving doesn't reach the curb, each curb cut's drive taken as a strip its width from the curb
+// straight in away from the street for DRIVE_LEN (yards.js curb cuts), in 20 m cells
+const DRIVE_LEN = 36, DRIVE_SQ = 500;
+let driveCells = null;
+function onCutDrive(x, z, pad) {
+  if (!driveCells) {
+    driveCells = new Map();
+    const C = curbCuts();
+    for (let i = 0; i < C.length; i += 5) {
+      const s = [C[i], C[i + 1], -C[i + 2], -C[i + 3], C[i + 4] / 2];
+      const seen = new Set();
+      for (let a = 0; a <= DRIVE_LEN; a += 5) {
+        for (const o of [-s[4], 0, s[4]]) {
+          const px = s[0] + s[2] * a - s[3] * o, pz = s[1] + s[3] * a + s[2] * o;
+          const k = Math.floor(px / 20) * 100000 + Math.floor(pz / 20);
+          if (seen.has(k)) continue;
+          seen.add(k);
+          if (!driveCells.has(k)) driveCells.set(k, []);
+          driveCells.get(k).push(s);
+        }
+      }
+    }
+  }
+  for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
+    const l = driveCells.get((Math.floor(x / 20) + a) * 100000 + Math.floor(z / 20) + b);
+    if (!l) continue;
+    for (const [cx, cz, ux, uz, hw] of l) {
+      const dx = x - cx, dz = z - cz, along = dx * ux + dz * uz;
+      if (along > -pad && along < DRIVE_LEN + pad && Math.abs(dz * ux - dx * uz) < hw + pad) return true;
+    }
+  }
+  return false;
+}
+const inRing = (r, x, z) => {
+  let inside = false;
+  for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+    const az = r[i + 1], bz = r[j + 1];
+    if ((az > z) !== (bz > z) && x < r[i] + (r[j] - r[i]) * (z - az) / (bz - az)) inside = !inside;
+  }
+  return inside;
+};
+// the paving of each yards square read so far (or its read under way), its rings in 20 m cells
+const driveSquares = new Map();
+let yardKeys = null;
+const squareKey = (x, z) => Math.floor(x / DRIVE_SQ) * 100000 + Math.floor(z / DRIVE_SQ);
+function readDriveSquare(k) {
+  yardKeys ||= new Set(yardSquares());
+  if (driveSquares.has(k)) return driveSquares.get(k);
+  if (!yardKeys.has(k)) { driveSquares.set(k, { cells: new Map() }); return driveSquares.get(k); }
+  const read = squareYards(k).then(({ driveways, cuts }) => {
+    const cells = new Map();
+    // (the points 2 to 10 m in from each curb cut nearby, and a metre either side of each garage door: paving a cut
+    // leads into or a garage opens onto is a drive, the rest a walk, a patio or a front apron)
+    const fed = [];
+    for (let i = 0; i < cuts.length; i += 5) for (let a = 2; a <= 10; a++) fed.push(cuts[i] - cuts[i + 2] * a, cuts[i + 1] - cuts[i + 3] * a);
+    const D = GEO.garageDoors || [], kx = Math.round(k / 100000), kz = k - kx * 100000;
+    for (let i = 0; i < D.length; i += 4) {
+      const mx = (D[i] + D[i + 2]) / 2, mz = (D[i + 1] + D[i + 3]) / 2;
+      if (mx < kx * DRIVE_SQ - 40 || mx > (kx + 1) * DRIVE_SQ + 40 || mz < kz * DRIVE_SQ - 40 || mz > (kz + 1) * DRIVE_SQ + 40) continue;
+      const L = Math.hypot(D[i + 2] - D[i], D[i + 3] - D[i + 1]) || 1, nx = -(D[i + 3] - D[i + 1]) / L, nz = (D[i + 2] - D[i]) / L;
+      fed.push(mx + nx, mz + nz, mx - nx, mz - nz);
+    }
+    for (const rings of driveways) {
+      const o = rings[0];
+      let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+      for (let i = 0; i < o.length; i += 2) { x0 = Math.min(x0, o[i]); x1 = Math.max(x1, o[i]); z0 = Math.min(z0, o[i + 1]); z1 = Math.max(z1, o[i + 1]); }
+      let isDrive = false;
+      for (let i = 0; i < fed.length && !isDrive; i += 2) {
+        isDrive = fed[i] >= x0 && fed[i] <= x1 && fed[i + 1] >= z0 && fed[i + 1] <= z1 && inRing(o, fed[i], fed[i + 1]);
+      }
+      const item = { rings, x0, z0, x1, z1, drive: isDrive };
+      for (let a = Math.floor(x0 / 20); a <= Math.floor(x1 / 20); a++) for (let b = Math.floor(z0 / 20); b <= Math.floor(z1 / 20); b++) {
+        const c = a * 100000 + b;
+        if (!cells.has(c)) cells.set(c, []);
+        cells.get(c).push(item);
+      }
+    }
+    driveSquares.set(k, { cells });
+  }).catch(() => driveSquares.set(k, { cells: new Map() }));
+  driveSquares.set(k, read);
+  return read;
+}
+// The paving of the squares within `radius` of (x, z) read, for the houses built there (main.js, before the city's
+// houses near the start; streamHouses, before each of its squares)
+function loadDriveways(x, z, radius) {
+  const out = [];
+  for (let a = Math.floor((x - radius) / DRIVE_SQ); a <= Math.floor((x + radius) / DRIVE_SQ); a++) {
+    for (let b = Math.floor((z - radius) / DRIVE_SQ); b <= Math.floor((z + radius) / DRIVE_SQ); b++) {
+      const r = readDriveSquare(a * 100000 + b);
+      if (r instanceof Promise) out.push(r);
+    }
+  }
+  return Promise.all(out);
+}
+// the paving read for squares further than `reach` from (x, z) let go
+function forgetDriveways(x, z, reach) {
+  for (const [k, sq] of driveSquares) {
+    if (sq instanceof Promise) continue;
+    const a = Math.round(k / 100000), b = k - a * 100000;
+    const dx = Math.max(a * DRIVE_SQ - x, 0, x - (a + 1) * DRIVE_SQ), dz = Math.max(b * DRIVE_SQ - z, 0, z - (b + 1) * DRIVE_SQ);
+    if (Math.hypot(dx, dz) > reach) driveSquares.delete(k);
+  }
+}
+// whether the paving round x0..x1, z0..z1 has been read (and if not, its read started)
+function drivewaysRead(x0, z0, x1, z1) {
+  let ready = true;
+  for (let a = Math.floor((x0 - 40) / DRIVE_SQ); a <= Math.floor((x1 + 40) / DRIVE_SQ); a++) {
+    for (let b = Math.floor((z0 - 40) / DRIVE_SQ); b <= Math.floor((z1 + 40) / DRIVE_SQ); b++) {
+      if (readDriveSquare(a * 100000 + b) instanceof Promise) ready = false;
+    }
+  }
+  return ready;
+}
+function paved(x, z, any) {
+  const sq = driveSquares.get(squareKey(x, z));
+  const l = sq && sq.cells && sq.cells.get(Math.floor(x / 20) * 100000 + Math.floor(z / 20));
+  if (!l) return false;
+  for (const { rings, x0, z0, x1, z1, drive } of l) {
+    if (x < x0 || x > x1 || z < z0 || z > z1 || !(any || drive) || !inRing(rings[0], x, z)) continue;
+    let hole = false;
+    for (let h = 1; h < rings.length && !hole; h++) hole = inRing(rings[h], x, z);
+    if (!hole) return true;
+  }
+  return false;
+}
+// paving at (x, z) that most of a circle 1.3 m round it is paved too: a drive or a parking pad, not a walk
+const RING8 = [...Array(8)].map((_, k) => [Math.cos(k * Math.PI / 4) * 1.3, Math.sin(k * Math.PI / 4) * 1.3]);
+function widePaving(x, z, any) {
+  if (!paved(x, z, any)) return false;
+  let n = 0, miss = 0;
+  for (const [a, b] of RING8) {
+    if (paved(x + a, z + b, any)) { if (++n >= 5) return true; } else if (++miss > 3) return false;
+  }
+  return false;
+}
+// (`any`: any paving a car's width, a cut's or a garage's or not: beside a house, where it's a drive the map left
+// unjoined to the street, rather than out in front of it, where it's a front apron or a patio)
+function onDriveway(x, z, pad = 0, any = false) {
+  if (onCutDrive(x, z, pad)) return true;
+  if (widePaving(x, z, any)) return true;
+  return pad > 0 && [[pad, 0], [-pad, 0], [0, pad], [0, -pad]].some(([a, b]) => widePaving(x + a, z + b, any));
 }
 
 // Whether (x, z) is on a surface parking lot (city-config.js PARKING_LOTS), its holes left out: lots in 100 m cells
@@ -448,7 +597,8 @@ function createHouseWallMaterial() {
   const fwU = max(fwidth(u), 0.002), fwV = max(fwidth(v), 0.002);
   const kindIs = (k) => step(abs(kind.sub(k)), 0.1);
   const matIs = (k) => step(abs(matKind.sub(k)), 0.1);
-  const isDoorWall = kindIs(K_FRONT), isFacade = kindIs(K_FACADE), isGable = kindIs(K_GABLE);
+  const isEntry = kindIs(K_ENTRY), gableDoor = kindIs(K_GABLE_DOOR);
+  const isDoorWall = max(kindIs(K_FRONT), isEntry), isFacade = kindIs(K_FACADE), isGable = max(kindIs(K_GABLE), gableDoor);
   const isDormer = kindIs(K_DORMER), isCheek = kindIs(K_CHEEK), isBlank = kindIs(K_BLANK);
   const frontLike = max(isDoorWall, isFacade);
   const storeyWall = max(frontLike, kindIs(K_WALL));
@@ -516,6 +666,12 @@ function createHouseWallMaterial() {
   const hw = min(mix(hwBase, hwBase.mul(2.0).add(0.05), paired), span.mul(0.5).sub(0.32));
   const rowFits = step(row.mul(2.8).add(fh).add(winTop).add(0.12), eave).mul(step(0.0, vs));
   const isDoorBay = entryCol.mul(step(row, 0.1));
+  // the front door has its own fit, whatever the windows beside it need: its trim under the eaves, or rising into the
+  // gable over it (K_ENTRY); the builder (DOOR_NEED) makes sure of it before it puts steps and a walk to it
+  const doorFits = max(step(fh.add(DOOR_NEED - 0.03), eave), isEntry).mul(step(0.0, vs));
+  // where the door is: its bay's middle on the wall, the gable's middle over a K_ENTRY wall; meters up from the floor
+  const doorHere = max(isDoorBay.mul(doorFits), gableDoor);
+  const dX = mix(x, u.sub(len.mul(0.5)), gableDoor), dY = vs;
   const colKeep = max(max(frontLike, flank), step(0.35, fract(sin(col.mul(12.9898).add(seed.mul(7.31)).add(len.mul(3.7))).mul(43758.5453))));
   const wallShow = storeyWall.mul(step(2.0, len)).mul(rowFits).mul(colKeep).mul(float(1.0).sub(blocked));
 
@@ -525,7 +681,8 @@ function createHouseWallMaterial() {
   const gPaired = step(7.0, len).mul(step(3.2, rh));
   const ghwBase = mix(float(0.32), float(0.46), r2);
   const ghw = mix(ghwBase, ghwBase.mul(2.0).add(0.05), gPaired);
-  const gyb = mix(float(0.45), float(0.65), r4);
+  // (over a door that rises into the gable, the attic window stands clear above the door's trim, or there's none)
+  const gyb = max(mix(float(0.45), float(0.65), r4), fh.add(2.54).sub(eave).mul(gableDoor));
   const gyt = min(gyb.add(1.45), rh.mul(float(1.0).sub(ghw.add(0.3).div(len.mul(0.5)))));
   const gShow = isGable.mul(step(0.8, gyt.sub(gyb)));
 
@@ -561,9 +718,9 @@ function createHouseWallMaterial() {
     .mul(box(abs(WX), WHW.add(0.15), WHW.add(0.15).add(sw), fwU)).mul(box(WY, WYB, WYT, fwV)).mul(wallShow).mul(float(1.0).sub(isDoorBay));
   const louver = smoothstep(0.0, 0.3, fract(WY.div(0.07))).mul(0.25).add(0.75);
   // the front door, glazed at the top on some
-  const doorOpen = box(x, -0.48, 0.48, fwU).mul(box(y, 0.0, 2.08, fwV)).mul(isDoorBay).mul(rowFits);
-  const doorTrim = box(x, -0.62, 0.62, fwU).mul(box(y, 0.0, 2.24, fwV)).mul(isDoorBay).mul(rowFits);
-  const doorGlass = box(x, -0.3, 0.3, fwU).mul(box(y, 1.3, 1.85, fwV)).mul(step(r3, 0.55)).mul(doorOpen);
+  const doorOpen = box(dX, -0.48, 0.48, fwU).mul(box(dY, 0.0, 2.08, fwV)).mul(doorHere);
+  const doorTrim = box(dX, -0.62, 0.62, fwU).mul(box(dY, 0.0, 2.24, fwV)).mul(doorHere);
+  const doorGlass = box(dX, -0.3, 0.3, fwU).mul(box(dY, 1.3, 1.85, fwV)).mul(step(r3, 0.55)).mul(doorOpen);
 
   // Wall surfaces: clapboard, brick in running bond, coursed stone, stucco, cedar shakes; fine joints fade out far off
   const fadeFine = float(1.0).sub(smoothstep(0.012, 0.035, max(fwU, fwV)));
@@ -601,7 +758,7 @@ function createHouseWallMaterial() {
   const shingledGable = isGable.mul(matIs(M_CLAP)).mul(step(r4, 0.55));
 
   const corner = max(step(u, 0.14), step(len.sub(0.14), u)).mul(max(storeyWall, isBlank)).mul(max(matIs(M_CLAP), matIs(M_SHAKE)));
-  const frieze = step(eave.sub(0.26), v).mul(storeyWall);
+  const frieze = step(eave.sub(0.26), v).mul(storeyWall).mul(float(1.0).sub(doorTrim));
   const foundation = step(v, fh).mul(onGround);
   const stoneFoundation = step(fract(seed.mul(9.13)), 0.45);
   const lit = step(0.6, fract(sin(col.mul(12.99).add(row.mul(78.23)).add(seed.mul(3.7)).add(kind.mul(5.1))).mul(43758.5)));
@@ -651,11 +808,11 @@ function createHouseWallMaterial() {
   const menorah = menorahNodes(WX.add(WHW.mul(0.5).mul(step(0.5, pairedW))).mul(uSign), WY.sub(WYB), max(fwU, fwV));
   const menorahBody = menorahWin.mul(max(menorah.body, menorah.candles)), menorahFire = menorahWin.mul(menorah.flame);
   // the wreath
-  const wP = vec2(x, y.sub(1.56)), wR = length(wP);
+  const wP = vec2(dX, dY.sub(1.56)), wR = length(wP);
   const wLeaf = sin(wP.x.mul(97.0).add(sin(wP.y.mul(71.0)).mul(3.0))).mul(sin(wP.y.mul(89.0))).mul(0.5).add(0.5);
-  const wOn = festive.mul(step(rw, 0.55)).mul(float(1.0).sub(step(0.62, rx).mul(step(rx, 0.68)))).mul(isDoorBay).mul(rowFits);
+  const wOn = festive.mul(step(rw, 0.55)).mul(float(1.0).sub(step(0.62, rx).mul(step(rx, 0.68)))).mul(doorHere);
   const wreath = wOn.mul(step(abs(wR.sub(0.21)), wLeaf.mul(0.025).add(0.06)));
-  const bowP = vec2(x, y.sub(1.36));
+  const bowP = vec2(dX, dY.sub(1.36));
   const wBow = wOn.mul(max(step(abs(abs(bowP.x).sub(0.06)).div(0.06).add(abs(bowP.y).div(0.05)), 1.0), step(abs(bowP.x).sub(0.015).sub(bowP.y.negate().mul(0.25)).abs(), 0.02).mul(step(bowP.y, 0.0)).mul(step(-0.17, bowP.y))));
   const wBerry = wOn.mul(step(length(fract(wP.div(0.11)).sub(0.5)), 0.17)).mul(step(abs(wR.sub(0.21)), 0.05)).mul(tFine);
 
@@ -816,8 +973,9 @@ function pushWall(hc, a, b, y0, y1, kind, eaveRel) {
   // the garage door is measured along the wall from a; the shader counts u the same way
   // (Lamp: on the front wall too for a newer house, whose garage faces the street beside its door, unless the door
   // would cover the middle bay, the front door's)
-  let gd = (kind !== K_FRONT || hc.modern) && hc.doors.length ? doorOnWall(hc.doors, a, b) : null;
-  if (gd && kind === K_FRONT && gd[0] < L / 2 + 1.3 && gd[1] > L / 2 - 1.3) gd = null;
+  const front = kind === K_FRONT || kind === K_ENTRY;
+  let gd = (!front || hc.modern) && hc.doors.length ? doorOnWall(hc.doors, a, b) : null;
+  if (gd && front && gd[0] < L / 2 + 1.3 && gd[1] > L / 2 - 1.3) gd = null;
   const nx = dz / L, nz = -dx / L;
   const o = c.pos.length / 3;
   c.pos.push(a.x, y0, a.z, b.x, y0, b.z, a.x, y1, a.z, b.x, y1, b.z);
@@ -874,6 +1032,53 @@ function fQuad(c, A, B, C, D, rgb) {
 }
 
 // An upright box (centre p, its length along (ux, uz)) in vertex colour, into the cell's solid mesh
+// A porch's, a stoop's, a landing's or a flight's box (`walk`: the deck's height, or a flight's top, risers, treads and
+// which way it runs down) stops a car; someone riding a bike goes on through it, and someone on foot steps up onto it
+// where it's within a step of their feet (the deck, a landing, the next tread) and walks into its side where it isn't
+// (controllers.js: stepOn, and the ground under them, entryTop)
+const STEP_UP = 0.55;
+function entryTopAt(c, x, z, clamp) {
+  const o = c.obb, dx = x - o.cx, dz = z - o.cz;
+  let lx = dx * o.cs - dz * o.sn, lz = dx * o.sn + dz * o.cs;
+  if (!clamp && (Math.abs(lx) > o.hx || Math.abs(lz) > o.hz)) return -Infinity;
+  lx = Math.max(-o.hx, Math.min(o.hx, lx)); lz = Math.max(-o.hz, Math.min(o.hz, lz));
+  const w = c.walk;
+  if (w.flat !== undefined) return w.flat;
+  const px = o.cx + lx * o.cs + lz * o.sn, pz = o.cz - lx * o.sn + lz * o.cs;
+  const a = (px - w.ox) * w.ux + (pz - w.oz) * w.uz;
+  return w.y0 - Math.min(w.n, Math.max(1, Math.ceil(a / w.tread - 1e-6))) * w.riser;
+}
+const entryStep = (c) => (x, z, y, mode) => mode !== 'car' && (mode !== 'person' || entryTopAt(c, x, z, true) <= y + STEP_UP);
+// the boxes of the houses built now, in 8 m cells, for the ground under someone on foot
+const stepCells = new Map();
+function setEntrySolids(list, on) {
+  for (const c of list) {
+    for (let a = Math.floor(c.minX / 8); a <= Math.floor(c.maxX / 8); a++) for (let b = Math.floor(c.minZ / 8); b <= Math.floor(c.maxZ / 8); b++) {
+      const k = a * 100000 + b;
+      let l = stepCells.get(k);
+      if (on) { if (!l) stepCells.set(k, (l = [])); if (!l.includes(c)) l.push(c); }
+      else if (l) { const i = l.indexOf(c); if (i >= 0) l.splice(i, 1); if (!l.length) stepCells.delete(k); }
+    }
+  }
+}
+// the highest porch deck, landing or tread under (x, z) within a step of feet at `y`, or -Infinity
+function entryTop(x, z, y = Infinity) {
+  const l = stepCells.get(Math.floor(x / 8) * 100000 + Math.floor(z / 8));
+  let best = -Infinity;
+  if (l) for (const c of l) {
+    const t = entryTopAt(c, x, z, false);
+    if (t > best && t <= y + STEP_UP) best = t;
+  }
+  return best;
+}
+// whether (x, z) is on a flight of steps or a landing within a step of feet at `y`: where the survey's outline of the
+// house reaches out past its walls as they're drawn, over the steps beside it, someone on them walks on (controllers.js)
+function onEntryStair(x, z, y = Infinity) {
+  const l = stepCells.get(Math.floor(x / 8) * 100000 + Math.floor(z / 8));
+  if (l) for (const c of l) if (c.walk.stair && entryTopAt(c, x, z, false) <= y + STEP_UP) return true;
+  return false;
+}
+
 function addBox(c, p, ux, uz, len, dep, y0, y1, rgb) {
   const vx = -uz, vz = ux, hl = len / 2, hd = dep / 2;
   const C = (s, t, y) => [p.x + ux * hl * s + vx * hd * t, y, p.z + uz * hl * s + vz * hd * t];
@@ -883,6 +1088,34 @@ function addBox(c, p, ux, uz, len, dep, y0, y1, rgb) {
     sQuad(c, C(s0, t0, y0), C(s1, t1, y0), C(s1, t1, y1), C(s0, t0, y1), rgb);
   }
   sQuad(c, C(-1, -1, y1), C(1, -1, y1), C(1, 1, y1), C(-1, 1, y1), rgb);
+}
+
+// A bar from A to B ([x, y, z]) of `sides` faces round, `r` from its axis, into the house's fine parts
+function bar(c, A, B, r, sides, rgb) {
+  const dx = B[0] - A[0], dy = B[1] - A[1], dz = B[2] - A[2], L = Math.hypot(dx, dy, dz);
+  if (L < 1e-3) return;
+  const ax = dx / L, ay = dy / L, az = dz / L;
+  let px = 1, pz = 0;
+  if (Math.abs(ay) < 0.9) { const l = Math.hypot(az, ax); px = -az / l; pz = ax / l; }
+  const qx = ay * pz, qy = az * px - ax * pz, qz = -ay * px;
+  const ring = [];
+  for (let k = 0; k < sides; k++) {
+    const a = ((k + 0.5) / sides) * Math.PI * 2, cs = Math.cos(a) * r, sn = Math.sin(a) * r;
+    ring.push([px * cs + qx * sn, qy * sn, pz * cs + qz * sn]);
+  }
+  for (let k = 0; k < sides; k++) {
+    const o0 = ring[k], o1 = ring[(k + 1) % sides];
+    fQuad(c, [A[0] + o0[0], A[1] + o0[1], A[2] + o0[2]], [A[0] + o1[0], A[1] + o1[1], A[2] + o1[2]],
+      [B[0] + o1[0], B[1] + o1[1], B[2] + o1[2]], [B[0] + o0[0], B[1] + o0[1], B[2] + o0[2]], rgb);
+  }
+}
+// A stair's handrail: its rail (a line of points), a lower rail, posts and pickets (pairs of points); round black iron
+// on concrete steps, square painted wood on a porch's
+function handrail(c, rail, lower, posts, pickets, rgb, wood) {
+  for (let i = 0; i + 1 < rail.length; i++) bar(c, rail[i], rail[i + 1], wood ? 0.035 : 0.022, wood ? 4 : 8, rgb);
+  for (const [a, b] of lower) bar(c, a, b, wood ? 0.025 : 0.014, 4, rgb);
+  for (const [a, b] of posts) bar(c, a, b, wood ? 0.05 : 0.025, wood ? 4 : 8, rgb);
+  for (const [a, b] of pickets) bar(c, a, b, wood ? 0.016 : 0.007, 4, rgb);
 }
 
 // A roof over the rectangle R (in the house's frame), its ridge along `along` ('u' or 'v'). Returns its frame (for
@@ -1078,6 +1311,7 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
   const shrubs = []; // x, y, z, radius, r, g, b
   const lamps = [];  // x, y, z, yaw
   const mailboxes = []; // x, y, z, yaw: a mailbox on a post at the curb, out front of a newer house (knockdowns.js)
+  const entrySolids = []; // the porches', stoops' and steps' boxes, solid to a car (main.js adds them as they're built)
 
   wallMaterial ||= createHouseWallMaterial();
   solidMaterial ||= new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.88, side: THREE.DoubleSide });
@@ -1093,6 +1327,10 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
     return c;
   };
   let houses = 0, porches = 0, wings = 0, dormers = 0, tagged = 0;
+  // the front doors: fitting under their eaves, rising into a gable, on a lowered floor, moved to another wall, or none
+  const entrances = { wall: 0, gable: 0, lowered: 0, moved: 0, raised: 0, side: 0, none: 0 };
+  // their stairs: straight out, turned along the front, turned twice with a landing, squeezed in; with handrails
+  const stairs = { straight: 0, side: 0, turned: 0, squeezed: 0, steep: 0, railed: 0 };
 
   for (const r of records) {
     const ring0 = r.polygons[0] && r.polygons[0].outer;
@@ -1153,7 +1391,7 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
     const modern = modernHouse(r, year, historic, garage);
     const storeys = garage ? 0 : said || (apt ? apartmentStoreys(h) : modern ? postwarStoreys(h) : h < 4.6 ? 1 : h < 6.6 ? 1.5 : h < 10 ? 2 : 3);
     const ranch = storeys === 1 && (said === 1 || !historic);
-    const fh = garage ? 0.12 : historic ? 0.6 + 0.25 * id(21) : ranch ? 0.25 + 0.15 * id(21) : 0.45 + 0.25 * id(21);
+    let fh = garage ? 0.12 : historic ? 0.6 + 0.25 * id(21) : ranch ? 0.25 + 0.15 * id(21) : 0.45 + 0.25 * id(21);
 
     // Walls: clapboard in Ann Arbor's colors, about one in five brick, a few stone, stucco or cedar shakes
     const m = id(2);
@@ -1210,14 +1448,19 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
     }
     // the door: in the longest stretch of that side no wing covers, else on the wing in front
     let door = null; // { rect, side, t0, t1 }
-    if (frontSide >= 0) {
-      const S = sideOf(M, frontSide);
-      const cov = wingRects.map((w) => coveredBy(S, w)).filter(Boolean).sort((a, b) => a[0] - b[0]);
+    // (the longest stretch of a block's side that no other block covers, and those that do)
+    const freeStretch = (R, i) => {
+      const S = sideOf(R, i);
+      const cov = rects.filter((o) => o !== R).map((w) => coveredBy(S, w)).filter(Boolean).sort((a, b) => a[0] - b[0]);
       let t = 0, best = null;
       for (const [a, b] of [...cov, [S.L, S.L]]) {
         if (a - t > (best ? best[1] - best[0] : 0)) best = [t, a];
         t = Math.max(t, b);
       }
+      return { S, cov, best };
+    };
+    if (frontSide >= 0) {
+      const { S, cov, best } = freeStretch(M, frontSide);
       if (best && best[1] - best[0] >= 3.4) door = { rect: M, side: frontSide, t0: best[0], t1: best[1], cov };
       else {
         const w = wingRects.find((w) => coveredBy(S, w));
@@ -1302,12 +1545,348 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
       else roofSpecs.push({ type: 'gable', along: wAlong, top, rh: Math.min(rh, 5), shade: hc.shade });
     }
 
-    // Roofs first (they say where the soffits are), then the walls under them
-    const frames = rects.map((R, k) => roofOf(hc, R, roofSpecs[k]));
+    // Roofs first (they say where the soffits are), then the walls under them; measured first without being laid, as
+    // the front door may yet raise one (below)
+    const dryRoof = (k) => roofOf({ ...hc, c: { sPos: [], sCol: [], fine: { pos: [], col: [] } } }, rects[k], roofSpecs[k]);
+    const frames = rects.map((R, k) => dryRoof(k));
     const base = Math.min(r.minGround ?? g, minG, g) - 0.6;
+    const endSidesOf = (spec) => spec.type === 'hip' || spec.type === 'flat' ? [] : spec.along === 'u' ? [1, 3] : [0, 2];
+    // a wall's eaves over the house's ground: a gable end's top, else the soffit over it
+    const wallEave = (k, i) => (endSidesOf(roofSpecs[k]).includes(i) ? roofSpecs[k].top - 0.02 : frames[k].soffit) - g;
+    // how high the gable over a gable end stands x m either side of its middle (none over other walls)
+    const gableAt = (k, i, x) => {
+      const spec = roofSpecs[k], hb = frames[k].hb;
+      if (!endSidesOf(spec).includes(i) || !frames[k].ends) return 0;
+      if (spec.type === 'gable') return Math.max(0, spec.rh * (1 - x / hb));
+      if (spec.type === 'gambrel') return x <= hb / 2 ? spec.rh * (1 - 0.6 * x / hb) : Math.max(0, 1.4 * spec.rh * (hb - x) / hb);
+      return 0;
+    };
+
+    // (the entrance on the wall stretch `dr`: its porch or stoop and the stair down from it, measured, not yet laid)
+    const planEntry = (dr, allowPorch, pdMax = 9) => {
+        const R = dr.rect, S = sideOf(R, dr.side), kR = rects.indexOf(R);
+        const A0 = P(S.au, S.av), B0 = P(S.bu, S.bv);
+        const dir = { x: (B0.x - A0.x) / S.L, z: (B0.z - A0.z) / S.L }, N = { x: dir.z, z: -dir.x };
+        const Q = (t, d) => ({ x: A0.x + dir.x * t + N.x * d, z: A0.z + dir.z * t + N.z * d });
+        const doorT = (dr.t0 + dr.t1) / 2, segLen = dr.t1 - dr.t0;
+        const deckY = g + fh;
+        const blockTop = roofSpecs[kR].top, blockSoffit = frames[kR].soffit;
+        const onEnd = endSidesOf(roofSpecs[kR]).includes(dr.side);
+        const craftsman = storeys === 1.5 || (!historic && storeys === 1 && id(17) < 0.3);
+        const porchSeen = look >> 9 & 3;
+        // (Lamp: how much yard there is in front of the door before the sidewalk's back edge, 4.6 m in from the curb:
+        // a house set right up to the street (N Main at Summit) has no room for a porch, and a shallow yard a shallower
+        // one, so it never stands out over the sidewalk or the street; a metre is kept for the steps down)
+        const yard = (() => { const f = Q(doorT, 0.05), d = distanceToStreet(f.x, f.z, N.x, N.z); return d < 0 ? Infinity : d - 4.6; })();
+        const sw = craftsman ? 1.8 : 1.5;
+        // (Lamp: a porch's ceiling stands clear over the door's trim, 2.32 m up at least, its lean-to roof meeting the wall
+        // under the eaves, or up in the gable on a gable end, at a pitch from 0.28 down to a low 0.08; where even that
+        // can't clear the door, as under a low eave, the door has a stoop)
+        let porch = null;
+        if (allowPorch && yard >= 2.6 && (porchSeen ? porchSeen === 2 && segLen >= 2.6 : segLen >= 3.4 && id(8) < (historic ? 0.85 : ranch ? 0.3 : 0.65))) {
+          const full = (historic && id(18) < 0.6) || (craftsman && id(18) < 0.7);
+          const pw = full ? segLen - 0.2 : Math.min(segLen - 0.4, 3.6 + id(19) * 1.8);
+          const pd = Math.min(historic ? 2.5 + id(20) * 0.5 : 2.1 + id(20) * 0.6, yard - 1, pdMax);
+          const edge = Math.abs(doorT - S.L / 2) + pw / 2 + 0.3;
+          const attach = onEnd ? Math.max(blockTop - 0.02, blockTop - 0.12 + gableAt(kR, dr.side, edge)) : Math.min(blockSoffit, blockTop - 0.05) - 0.05;
+          const ph = Math.min(deckY + 2.65, attach - 0.05 - (pd + 0.3) * 0.08);
+          if (ph >= deckY + 2.32 && pd >= 1.5) porch = { pw, pd, ph, yb: Math.min(ph + 0.05 + (pd + 0.3) * 0.28, attach) };
+        }
+        const outD = porch ? porch.pd : yard < Infinity ? Math.max(0.9, Math.min(1.3, yard - 0.1)) : 1.3;
+
+        // Lamp: steps down from the porch or stoop to the lawn, as a builder lays them out: risers of 19 cm at most on
+        // treads of 27 cm and up (never under 25), running straight out to where they meet the ground. Where the ground
+        // falls away too fast for that before the sidewalk, as on a house up a bank right by the street, the stair turns
+        // and runs down along the front of the house, clear of a wing or the garage door; and where even that runs out of
+        // wall, it stops at a landing and turns again, out toward the street. Only where nothing fits do the steps get
+        // steeper, as few as the treads allow. A flight of four risers or more has handrails both sides (the open side
+        // along the house), from the top step down past the bottom one to the walk, which starts at its foot
+        const RISE = 0.19, TREAD_MIN = 0.25, PITCH = RISE / 0.27;
+        const at = (f, a) => [f.t + f.ut * a, f.d + f.ud * a];
+        // the lawn under the stair at (t, d), across its width w
+        const lawnAt = (t, d, w, ut, ud) => {
+          const gs = [0, -0.5, 0.5].map((k) => { const q = Q(t - ud * w * k, d + ut * w * k); return groundHeight(q.x, q.z); });
+          return { mid: (gs[0] * 2 + gs[1] + gs[2]) / 4 + LAWN_Y, low: Math.min(...gs) + LAWN_Y };
+        };
+        // how far a flight from (t, d) running (ut, ud) has to go to meet the lawn at a comfortable pitch, within `max`
+        const meet = (f, max) => {
+          let run = 0, drop = f.top - lawnAt(f.t, f.d, f.w, f.ut, f.ud).mid;
+          if (drop <= 0.1) return { run: 0, drop, ok: true };
+          for (let a = 0.27; a <= max + 0.001; a += 0.135) {
+            const [t, d] = at(f, a);
+            run = a; drop = f.top - lawnAt(t, d, f.w, f.ut, f.ud).mid;
+            if (drop <= a * PITCH) return { run, drop, ok: true };
+          }
+          return { run, drop, ok: false };
+        };
+        // its risers: 19 cm or less where the run allows, else as many as treads of TREAD_MIN make room for
+        const rise = (f, run, drop) => {
+          if (drop <= 0.1) return { ...f, n: 0 };
+          let n = Math.max(1, Math.ceil(drop / RISE));
+          if (n > 1 && run / (n - 1) < TREAD_MIN) n = Math.max(1, Math.floor(run / TREAD_MIN) + 1);
+          return { ...f, n, riser: drop / n, tread: n > 1 ? Math.min(0.34, run / (n - 1)) : 0, steep: drop / n > RISE + 0.005 };
+        };
+        const fdist = distanceToStreet(Q(doorT, outD).x, Q(doorT, outD).z, N.x, N.z);
+        // (to a step short of the sidewalk, or right up to its back edge where there's no other way down)
+        const reachOf = (d) => (fdist < 0 ? 8 : Math.max(0.3, fdist + outD - d - 5.1));
+        const reachMax = (d) => (fdist < 0 ? 8 : Math.max(0.3, fdist + outD - d - 4.65));
+        const straight = { t: doorT, d: outD, ut: 0, ud: 1, w: sw, top: deckY, outer: [-1, 1] };
+        let plan = null, kind = 'straight', exit = 0;
+        let m0 = meet(straight, reachOf(outD));
+        if (!m0.ok) { const m1 = meet(straight, reachMax(outD)); if (m1.ok) m0 = m1; }
+        // (Lamp: a straight flight that would come down on a driveway, from a door facing the drive's pad, turns along
+        // the front instead where one side is clear of it, and stays straight where neither is)
+        const onDrive = m0.ok && (() => {
+          for (let d = outD; d <= outD + m0.run + 1.2; d += 0.3) for (const k of [-0.5, 0, 0.5]) {
+            const q = Q(doorT + k * sw, d);
+            if (onDriveway(q.x, q.z)) return true;
+          }
+          return false;
+        })();
+        if (m0.ok && !onDrive) plan = [rise(straight, m0.run, m0.drop)];
+        else {
+          // along the front: from the stoop's side, hugging the wall; or off the porch's end, along the house beyond
+          // it (its railing open there), or from a landing in front of the porch's steps, along the porch. Each way as
+          // far as the wall goes and up to 2.5 m past its corner, clear of the garage door and of any other part of
+          // the house in its way
+          const starts = [];
+          if (!porch) { const wS = Math.max(0.8, Math.min(1.1, outD - 0.15)); starts.push({ wS, legD: 0.12 + wS / 2, from: 0.95, land: false, end: false }); }
+          else {
+            const wE = Math.min(1.1, porch.pd - 0.3);
+            if (wE >= 0.8) starts.push({ wS: wE, legD: 0.12 + wE / 2, from: porch.pw / 2, land: false, end: true });
+            if (yard >= outD + 1.3) starts.push({ wS: 1.2, legD: outD + 0.6, from: sw / 2, land: true, end: false });
+          }
+          const gd = hc.doors.length ? doorOnWall(hc.doors, A0, B0) : null;
+          // the stretches along the wall, [t0, t1], where a lane `w` wide at `d` out from it is on a driveway
+          // (sampled every 0.4 m, each span widened by the step and a quarter metre more)
+          const spanMemo = new Map();
+          // (how far the house runs along this wall's line, every block of it: paving past that is beside the house)
+          const houseT = [Infinity, -Infinity];
+          for (const o of rects) for (const [u, v] of [[o.u0, o.v0], [o.u1, o.v0], [o.u1, o.v1], [o.u0, o.v1]]) {
+            const q = P(u, v), t = (q.x - A0.x) * dir.x + (q.z - A0.z) * dir.z;
+            houseT[0] = Math.min(houseT[0], t); houseT[1] = Math.max(houseT[1], t);
+          }
+          const driveSpans = (d, w) => {
+            const key = d + ',' + w;
+            if (spanMemo.has(key)) return spanMemo.get(key);
+            const spans = [];
+            let from = null;
+            for (let t = -3; t <= S.L + 3.001; t += 0.4) {
+              const beside = t < houseT[0] || t > houseT[1];
+              const on = [-0.5, 0, 0.5].some((k) => { const q = Q(t, d + k * w); return onDriveway(q.x, q.z, 0, beside); });
+              if (on && from === null) from = t;
+              if (!on && from !== null) { spans.push([from - 1.95, t + 1.35]); from = null; }
+            }
+            if (from !== null) spans.push([from - 1.95, Infinity]);
+            spanMemo.set(key, spans);
+            return spans;
+          };
+          const cands = [];
+          for (const st of starts) for (const s of [-1, 1]) {
+            const { wS, legD } = st;
+            const blocks = gd ? [[gd[0] - 0.6, gd[1] + 0.6]] : [];
+            for (const o of rects) {
+              if (o === R) continue;
+              const ts = [], ds = [];
+              for (const [u, v] of [[o.u0, o.v0], [o.u1, o.v0], [o.u1, o.v1], [o.u0, o.v1]]) {
+                const q = P(u, v), x = q.x - A0.x, z = q.z - A0.z;
+                ts.push(x * dir.x + z * dir.z); ds.push(x * N.x + z * N.z);
+              }
+              // (a block whose face only lines up with this wall, or stands back from it, isn't in the way)
+              if (Math.max(...ds) > legD - wS / 2 + 0.02 && Math.min(...ds) < legD + wS / 2 + 0.1) blocks.push([Math.min(...ts) - 0.2, Math.max(...ts) + 0.2]);
+            }
+            // (and a driveway beside the house: the steps stop short of it, with the walk from their foot (1.2 m past it) clear
+            // of it too, so they turn the other way, or out toward the street, rather than come down where the car goes)
+            blocks.push(...driveSpans(legD, wS));
+            const t0 = doorT + s * st.from, exit = st.end ? s : 0;
+            let lim = s > 0 ? S.L + 2.5 - t0 : t0 + 2.5;
+            for (const [a, b] of blocks) {
+              if (s > 0 && b > t0) lim = Math.min(lim, a - t0);
+              if (s < 0 && a < t0) lim = Math.min(lim, t0 - b);
+            }
+            if (lim < 0.6) continue;
+            const side = { t: t0, d: legD, ut: s, ud: 0, w: wS, top: deckY, outer: [s] };
+            const top = st.land ? [{ land: [doorT, legD, sw, wS], top: deckY }] : [];
+            const m = meet(side, lim);
+            if (m.ok) { cands.push({ plan: [...top, rise(side, m.run, m.drop)], kind: 'side', score: 0, exit }); continue; }
+            // (or all the way along, steeper)
+            const along = rise(side, m.run, m.drop);
+            cands.push({ plan: [...top, along], kind: 'squeezed', score: along.n ? along.riser : 0, exit });
+            // to a landing at the wall's end, then out toward the street
+            let n = Math.floor((lim - 1.0) / 0.28) + 1;
+            if (n < 2) continue;
+            const tL = (k) => t0 + s * ((k - 1) * 0.28 + 0.5);
+            while (n > 2 && deckY - n * RISE < lawnAt(tL(n), legD, 1.0, 0, 1).mid + 0.1) n--;
+            const yL = deckY - n * RISE;
+            const out = { t: tL(n), d: legD + wS / 2, ut: 0, ud: 1, w: wS, top: yL, outer: [-1, 1] };
+            const mo = meet(out, reachOf(out.d));
+            const leg2 = mo.ok ? rise(out, mo.run, mo.drop) : (() => {
+              const r = reachMax(out.d), [t, d] = at(out, r);
+              return rise(out, r, yL - lawnAt(t, d, wS, 0, 1).mid);
+            })();
+            cands.push({ plan: [...top, { ...side, n, riser: RISE, tread: 0.28, steep: false }, { land: [tL(n), legD, 1.0, wS], top: yL }, leg2],
+              kind: mo.ok ? 'turned' : 'squeezed', score: leg2.n ? leg2.riser : 0, exit });
+          }
+          // Lamp: or straight out from the door to a landing, and from there along the front of the house, either way
+          // clear of a drive, of a wing standing out and of the wall's end: where the yard is too shallow for a run straight
+          // down and the wall too short for one along it, the way a tight lot's steps go
+          {
+            const LD = Math.min(1.2, sw), reach = reachOf(outD);
+            let n1 = Math.floor((reach - LD) / 0.28) + 1;
+            const dL = (k) => outD + (k - 1) * 0.28 + LD / 2;
+            while (n1 > 1 && deckY - n1 * RISE < lawnAt(doorT, dL(n1), sw, 0, 1).mid + 0.1) n1--;
+            const yL = deckY - n1 * RISE, d2 = dL(n1);
+            const clear = n1 >= 1 && ![[0, outD + 0.3], [0, d2], [-0.4, d2], [0.4, d2]].some(([k, d]) => { const q = Q(doorT + k * sw, d); return onDriveway(q.x, q.z); });
+            if (clear && deckY - yL > 0.1) for (const s of [-1, 1]) {
+              const blocks = [...(gd && d2 - LD / 2 < 0.5 ? [[gd[0] - 0.6, gd[1] + 0.6]] : []), ...driveSpans(d2, LD)];
+              for (const o of rects) {
+                if (o === R) continue;
+                const ts = [], ds = [];
+                for (const [u, v] of [[o.u0, o.v0], [o.u1, o.v0], [o.u1, o.v1], [o.u0, o.v1]]) {
+                  const q = P(u, v), x = q.x - A0.x, z = q.z - A0.z;
+                  ts.push(x * dir.x + z * dir.z); ds.push(x * N.x + z * N.z);
+                }
+                if (Math.max(...ds) > d2 - LD / 2 + 0.02 && Math.min(...ds) < d2 + LD / 2 + 0.1) blocks.push([Math.min(...ts) - 0.2, Math.max(...ts) + 0.2]);
+              }
+              const t0 = doorT + s * sw / 2;
+              let lim = s > 0 ? S.L + 2.5 - t0 : t0 + 2.5;
+              for (const [a, b] of blocks) {
+                if (s > 0 && b > t0) lim = Math.min(lim, a - t0);
+                if (s < 0 && a < t0) lim = Math.min(lim, t0 - b);
+              }
+              if (lim < 0.6) continue;
+              const leg = { t: t0, d: d2, ut: s, ud: 0, w: LD, top: yL, outer: [-1, 1] };
+              const m = meet(leg, lim);
+              if (!m.ok) continue;
+              cands.push({ plan: [{ ...straight, n: n1, riser: RISE, tread: 0.28, steep: false }, { land: [doorT, d2, sw, LD], top: yL }, rise(leg, m.run, m.drop)],
+                kind: 'turned', score: 0 });
+            }
+          }
+          // straight out but steeper, right up to the sidewalk
+          const rM = reachMax(outD), [tE, dE] = at(straight, rM);
+          const forced = rise(straight, rM, deckY - lawnAt(tE, dE, sw, 0, 1).mid);
+          cands.push({ plan: [forced], kind: 'squeezed', score: forced.n ? forced.riser : 0 });
+          if (m0.ok) cands.push({ plan: [rise(straight, m0.run, m0.drop)], kind: 'straight', score: 0 });
+          const rank = (k) => ({ side: 0, straight: 0.5, turned: 1 })[k] ?? 2;
+          cands.sort((a, b) => rank(a.kind) - rank(b.kind) || a.score - b.score);
+          plan = cands[0].plan; kind = cands[0].kind; exit = cands[0].exit || 0;
+        }
+        // (Lamp: and where even that leaves the risers steep, as at a door right over a drive or a sidewalk with no
+        // room to turn, a stoop is set a step down from the door's sill, the step out of the door taking one riser)
+        let stoopTop = deckY;
+        if (!porch && plan.some((f) => f.steep)) {
+          const low = { ...straight, top: deckY - RISE }, ml = meet(low, reachMax(outD));
+          const f = rise(low, ml.run, ml.drop);
+          if (!f.steep || !f.n) { plan = [f]; kind = 'straight'; exit = 0; stoopTop = low.top; }
+        }
+        return { R, S, kR, A0, B0, dir, N, Q, doorT, segLen, deckY, stoopTop, craftsman, yard, sw, porch, outD, plan, kind, exit, at, lawnAt,
+          score: plan.reduce((m, f) => Math.max(m, f.n ? f.riser : 0), 0) };
+      };
+
+    // Lamp: the front door needs DOOR_NEED from its floor to the eaves over it, whatever the windows beside it need.
+    // Where the measured eaves come down too low for that, the door rises into the gable over it (a gable end with
+    // the door in its middle), or the floor comes down nearer the ground (the foundation lower, not under 20 cm), or
+    // the door goes to another wall facing the street that has the room for it, a wing's or the side of the house;
+    // else that block's eaves are lifted the little they need (up to 0.7 m, its ridge kept where it can be: the LiDAR's
+    // eaves on a small low house can read under 2.4 m). A house with none of those has no front door to the street,
+    // and so no steps, light, number or walk leading to one
+    let entry = null, layout = null; // 'wall' or 'gable'; and its entrance, planEntry's
+    if (door && !garage) {
+      const FH_MIN = 0.2;
+      // the highest floor (not over fh, nor under FH_MIN) at which the door fits on its stretch, and how
+      const fitOf = (d) => {
+        const k = rects.indexOf(d.rect), e = wallEave(k, d.side), S = sideOf(d.rect, d.side);
+        const fits = [];
+        const fWall = Math.min(fh, e - DOOR_NEED);
+        if (fWall >= FH_MIN) fits.push({ f: fWall, how: 'wall', cost: fh - fWall });
+        if (Math.abs((d.t0 + d.t1) / 2 - S.L / 2) < 0.05) {
+          const fGable = Math.min(fh, e + gableAt(k, d.side, 0.75) - DOOR_NEED - 0.12);
+          if (fGable >= FH_MIN) fits.push({ f: fGable, how: 'gable', cost: fh - fGable + 0.15 });
+        }
+        return fits.sort((a, b) => a.cost - b.cost)[0] || null;
+      };
+      let fit = fitOf(door);
+      if (!fit && street) {
+        // another wall facing the street: the side's free stretch, at least 2.4 m of it, and seen (a wing's wall
+        // against the house isn't drawn)
+        const alts = [];
+        rects.forEach((R, k) => {
+          for (let i = 0; i < 4; i++) {
+            if (R === door.rect && i === door.side) continue;
+            const { S, cov, best } = freeStretch(R, i), n = wn(S), facing = n.x * street.x + n.z * street.z;
+            if (facing < 0.15 || !best || best[1] - best[0] < 2.4) continue;
+            const cv = k > 0 ? coveredBy(S, M) : null;
+            if (cv && cv[1] - cv[0] > S.L * 0.7) continue;
+            const d = { rect: R, side: i, t0: best[0], t1: best[1], cov }, f = fitOf(d);
+            if (f) alts.push({ d, f, facing });
+          }
+        });
+        alts.sort((a, b) => b.facing - a.facing);
+        if (alts.length) { door = alts[0].d; fit = alts[0].f; entrances.moved++; }
+      }
+      if (!fit) {
+        const k = rects.indexOf(door.rect), spec = roofSpecs[k];
+        const lift = Math.max(FH_MIN, Math.min(fh, 0.3)) + DOOR_NEED + 0.01 - wallEave(k, door.side);
+        if (lift > 0 && lift <= 0.7) {
+          spec.top += lift;
+          if (spec.rh) spec.rh = Math.max(Math.min(spec.rh, 0.5), spec.rh - lift);
+          frames[k] = dryRoof(k);
+          fit = fitOf(door);
+          if (fit) entrances.raised++;
+        }
+      }
+      if (fit) {
+        entry = fit.how;
+        if (fit.f < fh - 0.005) { fh = fit.f; hc.style[3] = fh; entrances.lowered++; }
+        layout = planEntry(door, true);
+        // (a porch too deep for its steps to get down in front of it is made shallower, down to 1.5 m, or the door has
+        // a stoop instead)
+        for (const pdMax of [1.9, 1.5]) {
+          if (layout.score <= 0.195 || !layout.porch) break;
+          const lp = planEntry(door, true, pdMax);
+          if (lp.score < layout.score - 0.005) layout = lp;
+        }
+        if (layout.score > 0.195 && layout.porch) {
+          const lp = planEntry(door, false);
+          if (lp.score < layout.score - 0.02) layout = lp;
+        }
+        // (Lamp: a house up a bank over the street whose front steps can't get down at a decent pitch, in front of it
+        // or along it, has its door on a side instead, where the ground comes up nearest its floor: a side door off a
+        // stoop, a few steps down to the side yard)
+        if (layout.score > 0.23) {
+          let best = null;
+          rects.forEach((R, k) => {
+            for (let i = 0; i < 4; i++) {
+              if (R === door.rect && i === door.side) continue;
+              const { S, cov, best: free } = freeStretch(R, i), n = wn(S);
+              if (!free || free[1] - free[0] < 2.6 || (street && n.x * street.x + n.z * street.z < -0.5)) continue;
+              const cv = k > 0 ? coveredBy(S, M) : null;
+              if (cv && cv[1] - cv[0] > S.L * 0.7) continue;
+              const dx = (S.bu - S.au) / S.L, dv = (S.bv - S.av) / S.L;
+              let tBest = -1, gBest = -Infinity;
+              for (let t = free[0] + 1.3; t <= free[1] - 1.3 + 1e-6; t += 0.5) {
+                const q = P(S.au + dx * t + S.nu * 1.2, S.av + dv * t + S.nv * 1.2), gq = groundHeight(q.x, q.z);
+                if (gq > gBest) { gBest = gq; tBest = t; }
+              }
+              if (tBest < 0) continue;
+              const d = { rect: R, side: i, t0: tBest - 1.3, t1: tBest + 1.3, cov }, f = fitOf(d);
+              if (!f || f.f < fh - 0.005) continue;
+              const lp = planEntry(d, false);
+              if (lp.score < (best ? best.lp.score : layout.score) - 0.02) best = { d, f, lp };
+            }
+          });
+          if (best) { door = best.d; entry = best.f.how; layout = best.lp; entrances.side++; }
+        }
+        entrances[entry]++;
+      } else {
+        entrances.none++;
+        door = null;
+      }
+    }
+    rects.forEach((R, k) => { frames[k] = roofOf(hc, R, roofSpecs[k]); });
     rects.forEach((R, k) => {
       const spec = roofSpecs[k], F = frames[k];
-      const endSides = spec.type === 'hip' || spec.type === 'flat' ? [] : spec.along === 'u' ? [1, 3] : [0, 2];
+      const endSides = endSidesOf(spec);
       // (a skillion's high wall, the main block's only: a wing's lean-to leans on the house)
       const highSide = k === 0 && spec.type === 'shed' ? (spec.along === 'u' ? (spec.high > 0 ? 2 : 0) : (spec.high > 0 ? 1 : 3)) : -1;
       for (let i = 0; i < 4; i++) {
@@ -1330,7 +1909,7 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
             const t0 = cuts[j], t1 = cuts[j + 1];
             if (t1 - t0 < 0.05) continue;
             const midT = (t0 + t1) / 2;
-            const kind = midT > door.t0 && midT < door.t1 ? K_FRONT : door.cov.some(([a, b]) => midT > a && midT < b) ? K_WALL : K_FACADE;
+            const kind = midT > door.t0 && midT < door.t1 ? (entry === 'gable' ? K_ENTRY : K_FRONT) : door.cov.some(([a, b]) => midT > a && midT < b) ? K_WALL : K_FACADE;
             pushWall(hc, at(t0), at(t1), base, wallTop, kind, eaveRel);
           }
         } else pushWall(hc, A, at(S.L), base, wallTop, kindOf, eaveRel);
@@ -1339,7 +1918,8 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
           const sa = i === 1 || i === 2 ? 1 : -1;
           const n = wn(S);
           const pts = F.ends.map(([b, y]) => F.W(sa * F.ha, b, y));
-          wallPoly(hc, pts, n.x, n.z, spec.type === 'shed' ? K_BLANK : garage ? K_BLANK : K_GABLE, spec.top - g, spec.rh, g);
+          const doorBelow = entry === 'gable' && door.rect === R && door.side === i;
+          wallPoly(hc, pts, n.x, n.z, spec.type === 'shed' || garage ? K_BLANK : doorBelow ? K_GABLE_DOOR : K_GABLE, spec.top - g, spec.rh, g);
         }
       }
     });
@@ -1408,33 +1988,31 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
 
     // The front door's wall: its porch or stoop and steps, its light and number, a walk to the street, shrubs
     if (door && !garage) {
-      const R = door.rect, S = sideOf(R, door.side);
-      const A0 = P(S.au, S.av), B0 = P(S.bu, S.bv);
-      const dir = { x: (B0.x - A0.x) / S.L, z: (B0.z - A0.z) / S.L }, N = { x: dir.z, z: -dir.x };
-      const Q = (t, d) => ({ x: A0.x + dir.x * t + N.x * d, z: A0.z + dir.z * t + N.z * d });
-      const doorT = (door.t0 + door.t1) / 2, segLen = door.t1 - door.t0;
-      const deckY = g + fh;
-      const blockTop = roofSpecs[rects.indexOf(R)].top, blockSoffit = frames[rects.indexOf(R)].soffit;
+      const { S, dir, N, Q, doorT, deckY, stoopTop, craftsman, yard, sw, porch, outD, plan, kind, exit, at, lawnAt } = layout;
       const yaw = Math.atan2(-dir.z, dir.x);
-      const craftsman = storeys === 1.5 || (!historic && storeys === 1 && id(17) < 0.3);
-      const porchSeen = look >> 9 & 3;
-      // (Lamp: how much yard there is in front of the door before the sidewalk's back edge, 4.6 m in from the curb:
-      // a house set right up to the street (N Main at Summit) has no room for a porch, and a shallow yard a shallower
-      // one, so it never stands out over the sidewalk or the street; a metre is kept for the steps down)
-      const yard = (() => { const f = Q(doorT, 0.05), d = distanceToStreet(f.x, f.z, N.x, N.z); return d < 0 ? Infinity : d - 4.6; })();
-      const hasPorch = yard >= 2.6 && (porchSeen ? porchSeen === 2 && segLen >= 2.6 : segLen >= 3.4 && id(8) < (historic ? 0.85 : ranch ? 0.3 : 0.65));
-      const sw = craftsman ? 1.8 : 1.5;
-      let outD;
-      if (hasPorch) {
+      // what the porch or stoop, the steps and the walk take up, as [t0, t1, d0, d1] along the wall and out from it,
+      // and where shrubs would go (t, d, radius, colour), kept off them once they're laid out
+      const used = [], hard = [], shrubSpots = [];
+      // (each part's box, square to the wall: [t0, t1, d0, d1] along it and out from it, from y0 up to y1; a car runs
+      // into it, as into the house, and someone on foot or on a bike goes on as before)
+      const solid = ([t0, t1, d0, d1], y0, y1, walk) => {
+        if (t1 - t0 < 0.05 || d1 - d0 < 0.05) return; // (a single riser's flight has no run)
+        const p = Q((t0 + t1) / 2, (d0 + d1) / 2), hx = (t1 - t0) / 2, hz = (d1 - d0) / 2, cs = dir.x, sn = -dir.z;
+        const ex = Math.abs(cs) * hx + Math.abs(sn) * hz, ez = Math.abs(sn) * hx + Math.abs(cs) * hz;
+        const c = { minX: p.x - ex, maxX: p.x + ex, minZ: p.z - ez, maxZ: p.z + ez, minY: y0, maxY: y1,
+          obb: { cx: p.x, cz: p.z, hx, hz, cs, sn }, walk };
+        c.stepOn = entryStep(c);
+        entrySolids.push(c);
+      };
+      const skirtBaseOf = (t0, t1, pd) => Math.min(base, groundHeight(Q(t0, pd).x, Q(t0, pd).z) - 0.4, groundHeight(Q(t1, pd).x, Q(t1, pd).z) - 0.4);
+      if (porch) {
         porches++;
-        const full = (historic && id(18) < 0.6) || (craftsman && id(18) < 0.7);
-        const pw = full ? segLen - 0.2 : Math.min(segLen - 0.4, 3.6 + id(19) * 1.8);
+        const { pw, pd, ph } = porch;
         const t0 = doorT - pw / 2, t1 = doorT + pw / 2;
-        const pd = Math.min(historic ? 2.5 + id(20) * 0.5 : 2.1 + id(20) * 0.6, yard - 1);
-        const ph = Math.min(deckY + 2.65, blockSoffit - 0.45);
-        outD = pd;
+        used.push([t0, t1, 0, pd]);
+        solid([t0 - 0.04, t1 + 0.04, 0, pd + 0.03], skirtBaseOf(t0, t1, pd), ph + 0.1, { flat: deckY });
         // the deck on its skirt, the ceiling, posts (on brick piers on a craftsman porch), beams
-        const skirtBase = Math.min(base, groundHeight(Q(t0, pd).x, Q(t0, pd).z) - 0.4, groundHeight(Q(t1, pd).x, Q(t1, pd).z) - 0.4);
+        const skirtBase = skirtBaseOf(t0, t1, pd);
         addBox(c, Q(doorT, pd / 2), dir.x, dir.z, pw, pd, skirtBase, deckY - 0.1, matKind === M_BRICK ? hc.sc : lin(0x6d6a64));
         addBox(c, Q(doorT, pd / 2 + 0.03), dir.x, dir.z, pw + 0.08, pd + 0.06, deckY - 0.1, deckY, lin(DECK));
         const nPosts = pw > 6.2 ? 4 : 2;
@@ -1449,8 +2027,7 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
         for (const t of [t0 + 0.2, t1 - 0.2]) addBox(c, Q(t, pd / 2), N.x, N.z, pd, 0.2, ph - 0.3, ph, trimRGB);
         fQuad(c, [Q(t0, 0).x, ph, Q(t0, 0).z], [Q(t1, 0).x, ph, Q(t1, 0).z], [Q(t1, pd).x, ph, Q(t1, pd).z], [Q(t0, pd).x, ph, Q(t0, pd).z], lin(CEILING));
         // its roof: a lean-to off the house, with fascia
-        const yb = Math.min(ph + 0.05 + (pd + 0.3) * 0.28, blockSoffit - 0.05, blockTop - 0.1);
-        const yf = ph + 0.05;
+        const yb = porch.yb, yf = ph + 0.05;
         const e0 = Q(t0 - 0.3, 0), e1 = Q(t1 + 0.3, 0), f0 = Q(t0 - 0.3, pd + 0.3), f1 = Q(t1 + 0.3, pd + 0.3);
         sQuad(c, [e0.x, yb, e0.z], [e1.x, yb, e1.z], [f1.x, yf, f1.z], [f0.x, yf, f0.z], hc.shade);
         fQuad(c, [f0.x, yf, f0.z], [f1.x, yf, f1.z], [f1.x, yf - 0.2, f1.z], [f0.x, yf - 0.2, f0.z], trimRGB);
@@ -1462,73 +2039,87 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
             if (L < 0.4) return;
             rails.push((p.x + q.x) / 2, deckY, (p.z + q.z) / 2, Math.atan2(-(q.z - p.z), q.x - p.x), L, ...trimRGB);
           };
-          rail(Q(t0 + 0.2, pd - 0.2), Q(doorT - sw / 2, pd - 0.2));
-          rail(Q(doorT + sw / 2, pd - 0.2), Q(t1 - 0.2, pd - 0.2));
-          rail(Q(t0 + 0.2, 0.15), Q(t0 + 0.2, pd - 0.2));
-          rail(Q(t1 - 0.2, 0.15), Q(t1 - 0.2, pd - 0.2));
+          // (or, where the steps go down off one end, all along the front and open at that end over them)
+          if (exit) rail(Q(t0 + 0.2, pd - 0.2), Q(t1 - 0.2, pd - 0.2));
+          else {
+            rail(Q(t0 + 0.2, pd - 0.2), Q(doorT - sw / 2, pd - 0.2));
+            rail(Q(doorT + sw / 2, pd - 0.2), Q(t1 - 0.2, pd - 0.2));
+          }
+          const open = exit ? plan.find((f) => f.n !== undefined)?.w + 0.12 : 0;
+          rail(Q(t0 + 0.2, exit < 0 ? open : 0.15), Q(t0 + 0.2, pd - 0.2));
+          rail(Q(t1 - 0.2, exit > 0 ? open : 0.15), Q(t1 - 0.2, pd - 0.2));
         }
         // shrubs either side of the steps, and at the porch's ends
         for (const s of [-1, 1]) {
-          const p = Q(doorT + s * (sw / 2 + 0.75), pd + 0.6);
-          shrubs.push(p.x, groundHeight(p.x, p.z) + LAWN_Y, p.z, 0.5 + id(24 + s) * 0.3, ...lin(pick(SHRUBS, id(26 + s))));
+          shrubSpots.push([doorT + s * (sw / 2 + 0.75), pd + 0.6, 0.5 + id(24 + s) * 0.3, pick(SHRUBS, id(26 + s))]);
           const t = s < 0 ? t0 - 0.9 : t1 + 0.9;
-          if (t > 0.6 && t < S.L - 0.6) {
-            const q = Q(t, 0.8);
-            shrubs.push(q.x, groundHeight(q.x, q.z) + LAWN_Y, q.z, 0.6 + id(28 + s) * 0.35, ...lin(pick(SHRUBS, id(29 + s))));
-          }
+          if (t > 0.6 && t < S.L - 0.6) shrubSpots.push([t, 0.8, 0.6 + id(28 + s) * 0.35, pick(SHRUBS, id(29 + s))]);
         }
       } else {
-        // a stoop: a landing at the door
-        outD = 1.3;
-        const stoopP = Q(doorT, 0.65);
+        // a stoop: a landing at the door, shallower where the sidewalk is close
+        const stoopP = Q(doorT, outD / 2);
         const stoopBase = Math.min(base, groundHeight(stoopP.x, stoopP.z) - 0.4);
-        addBox(c, stoopP, dir.x, dir.z, 1.9, 1.3, stoopBase, deckY, lin(CONCRETE));
+        addBox(c, stoopP, dir.x, dir.z, 1.9, outD, stoopBase, stoopTop, lin(CONCRETE));
+        used.push([doorT - 0.95, doorT + 0.95, 0, outD]);
+        solid(used[used.length - 1], stoopBase, stoopTop, { flat: stoopTop });
         for (const s of [-1, 1]) for (const t of [doorT + s * 1.9, doorT + s * 3.4]) {
           if (t < 0.6 || t > S.L - 0.6) continue;
-          const p = Q(t, 0.75);
-          shrubs.push(p.x, groundHeight(p.x, p.z) + LAWN_Y, p.z, 0.45 + id(31 + t) * 0.3, ...lin(pick(SHRUBS, id(33 + t))));
+          shrubSpots.push([t, 0.75, 0.45 + id(31 + t) * 0.3, pick(SHRUBS, id(33 + t))]);
         }
       }
-      // steps down from the porch or stoop to the sloped lawn
-      const stepRGB = hasPorch ? lin(DECK) : lin(CONCRETE);
-      // the flight runs out from the porch or stoop until it meets the lawn: it reaches the ground at the first spot
-      // the stair can get down to at a comfortable pitch (risers about 19 cm on 28 cm treads). Where the yard falls away
-      // too fast for that before the sidewalk, the stair stays as short as it can and its steps get taller instead,
-      // up to a steep 30 cm, never a long wall of steps marching out to the street
-      const lawnAt = (d) => {
-        const pC = Q(doorT, d), pL = Q(doorT - sw * 0.5, d), pR = Q(doorT + sw * 0.5, d);
-        const gC = groundHeight(pC.x, pC.z), gL = groundHeight(pL.x, pL.z), gR = groundHeight(pR.x, pR.z);
-        return { mid: (gC * 2 + gL + gR) / 4 + LAWN_Y, low: Math.min(gC, gL, gR) + LAWN_Y };
-      };
-      const outP = Q(doorT, outD);
-      const reach = Math.max(0.3, distanceToStreet(outP.x, outP.z, N.x, N.z) - 4.5 - 0.6);
-      let run = 0, drop = 0;
-      for (let d = 0.28; d <= reach + 0.001; d += 0.14) {
-        const h = deckY - lawnAt(outD + d).mid;
-        run = d; drop = h;
-        if (h <= d * 0.68) break;
-      }
-      // steeper than comfortable: shorten it to what the tallest steps can make, as far out as the ground lets
-      if (drop > run * 0.68) {
-        for (let d = 0.28; d <= run; d += 0.14) {
-          const h = deckY - lawnAt(outD + d).mid;
-          if (h <= d * 1.2) { run = d; drop = h; break; }
+
+      const stepRGB = porch ? lin(DECK) : lin(CONCRETE);
+      stairs[kind]++;
+      // lay it: each tread a block down into the ground, landings the same; handrails on four risers or more
+      const railRGB = porch ? trimRGB : lin(0x24262a);
+      let foot = { t: doorT, d: outD, ut: 0, ud: 1 };
+      for (const f of plan) {
+        if (f.land) {
+          const [t, d, lw, ld] = f.land, p = Q(t, d), gl = lawnAt(t, d, lw, 1, 0).low;
+          const lb = Math.min(gl - 0.35, f.top - 0.5);
+          steps.push(p.x, lb, p.z, yaw, lw, f.top - lb, ld, ...stepRGB);
+          used.push([t - lw / 2, t + lw / 2, d - ld / 2, d + ld / 2]); hard.push(used[used.length - 1]);
+          solid(used[used.length - 1], lb, f.top, { flat: f.top, stair: true });
+          continue;
         }
-      }
-      let flight = 0;
-      if (drop > 0.1) {
-        // about 19 cm risers, fewer (and taller) where the treads would be shallower than 24 cm, never over 30 cm
-        const n = Math.max(1, Math.ceil(drop / 0.3), Math.min(Math.round(drop / 0.19), Math.floor(run / 0.24) + 1));
-        const riser = drop / n, tread = n > 1 ? run / (n - 1) : run;
-        // n - 1 steps; the last rise is onto the lawn itself
-        for (let k = 1; k < n; k++) {
-          const top = deckY - k * riser;
-          const d = (k - 0.5) * tread;
-          const p = Q(doorT, outD + d);
-          const stepBase = Math.min(lawnAt(outD + d).low - 0.35, top - riser - 0.35);
-          steps.push(p.x, stepBase, p.z, yaw, sw, top - stepBase, tread + 0.02, ...stepRGB);
+        if (!f.n) continue;
+        const across = [-f.ud, f.ut]; // (t, d) to the flight's right
+        const yw = f.ut ? yaw + Math.PI / 2 : yaw;
+        for (let k = 1; k < f.n; k++) {
+          const top = f.top - k * f.riser, [t, d] = at(f, (k - 0.5) * f.tread), p = Q(t, d);
+          const stepBase = Math.min(lawnAt(t, d, f.w, f.ut, f.ud).low - 0.35, top - f.riser - 0.35);
+          steps.push(p.x, stepBase, p.z, yw, f.w, top - stepBase, f.tread + 0.02, ...stepRGB);
         }
-        flight = n > 1 ? (n - 1) * tread : 0;
+        const len = (f.n - 1) * f.tread;
+        const [te, de] = at(f, len);
+        const fp = [Math.min(f.t, te) - Math.abs(across[0]) * f.w / 2, Math.max(f.t, te) + Math.abs(across[0]) * f.w / 2,
+          Math.min(f.d, de) - Math.abs(across[1]) * f.w / 2, Math.max(f.d, de) + Math.abs(across[1]) * f.w / 2];
+        used.push(fp); hard.push(fp);
+        // (its box up to the top step, and on up to the handrails over a railed flight)
+        solid(fp, Math.min(lawnAt(f.t, f.d, f.w, f.ut, f.ud).low, lawnAt(te, de, f.w, f.ut, f.ud).low) - 0.4, f.top + (f.n >= 4 ? 0.9 : 0),
+          (() => { const o = Q(f.t, f.d), e = Q(f.t + f.ut, f.d + f.ud); return { stair: true, y0: f.top, riser: f.riser, tread: f.tread, n: f.n, ox: o.x, oz: o.z, ux: e.x - o.x, uz: e.z - o.z }; })());
+        if (f.steep) stairs.steep++;
+        if (f.n >= 4) {
+          stairs.railed++;
+          for (const side of f.outer) {
+            const off = side * (f.w / 2 - 0.06);
+            const P3 = (a, y) => { const [t, d] = at(f, a), q = Q(t + across[0] * off, d + across[1] * off); return [q.x, y, q.z]; };
+            const groundAt = (a) => { const [t, d] = at(f, a), q = Q(t + across[0] * off, d + across[1] * off); return groundHeight(q.x, q.z) + LAWN_Y; };
+            // the nosings' line, the rail 0.88 m over it, run on past the bottom step and level for 0.3 m
+            const nose = (a) => f.top - f.riser - (a * f.riser) / f.tread;
+            const aEnd = len + 0.3, yEnd = Math.max(f.top - f.n * f.riser, groundAt(aEnd)) + 0.88;
+            // posts on the top tread, on a middle one in a long flight, and in the ground past the foot
+            const posts = [[0.08, f.top - f.riser]];
+            if (len > 2.2) { const k = Math.round(f.n / 2); posts.push([(k - 0.5) * f.tread, f.top - k * f.riser]); }
+            posts.push([aEnd, groundAt(aEnd)]);
+            const pickets = [];
+            for (let a = 0.21; a < len - 0.06; a += 0.13) pickets.push([P3(a, nose(a) + 0.1), P3(a, nose(a) + 0.88)]);
+            handrail(c, [P3(0.08, nose(0.08) + 0.88), P3(len, f.top - f.n * f.riser + 0.88), P3(aEnd, yEnd)],
+              [[P3(0.08, nose(0.08) + 0.1), P3(len, f.top - f.n * f.riser + 0.1)]],
+              posts.map(([a, y]) => [P3(a, y - 0.02), P3(a, a === aEnd ? yEnd : nose(a) + 0.88)]), pickets, railRGB, !!porch);
+          }
+        }
+        foot = { t: te, d: de, ut: f.ut, ud: f.ud, w: f.w };
       }
       // the porch light by the door and the house number on the other side
       const lp = Q(doorT - 0.9, 0.08);
@@ -1540,13 +2131,16 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
           plates.push(pp.x, deckY + 1.6, pp.z, Math.atan2(N.x, N.z), num, String(num).length);
         }
       }
-      // a front walk from the steps to the sidewalk, following the ground; it stops at the sidewalk's back edge
-      // (4.6 m from the curb: the tree lawn, then the sidewalk from 2.9 m, as build-annarbor.py lays them)
-      const startD = outD + flight;
-      const s0 = Q(doorT, startD);
+      // a front walk from the foot of the steps to the sidewalk, following the ground; it stops at the sidewalk's back
+      // edge (4.6 m from the curb: the tree lawn, then the sidewalk from 2.9 m, as build-annarbor.py lays them). From a
+      // stair that comes down along the house it starts beside the bottom step, against the wall
+      const walkT = foot.ut ? foot.t + foot.ut * 0.6 : foot.t;
+      const startD = foot.ut ? foot.d - foot.w / 2 : foot.d;
+      const s0 = Q(walkT, startD);
       const toStreet = distanceToStreet(s0.x, s0.z, N.x, N.z);
       const walkLen = toStreet - 4.5;
       if (walkLen > 0.8 && walkLen < 30) {
+        used.push([walkT - 0.6, walkT + 0.6, startD, startD + walkLen]); hard.push(used[used.length - 1]);
         const n = Math.ceil(walkLen / 2.5), walkRGB = lin(CONCRETE);
         // each piece cut smaller (in four, down to 30 cm) where the ground bends under it more than a centimetre
         // from its two triangles' planes: on a hill a 2.5 m piece laid flat between its corners had the lawn, which
@@ -1568,7 +2162,15 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
           }
           fQuad(c, A, B, C, D, walkRGB);
         };
-        for (let k = 0; k < n; k++) lay(doorT - 0.6, doorT + 0.6, startD + (walkLen * k) / n, startD + (walkLen * (k + 1)) / n);
+        for (let k = 0; k < n; k++) lay(walkT - 0.6, walkT + 0.6, startD + (walkLen * k) / n, startD + (walkLen * (k + 1)) / n);
+      }
+      // the shrubs, off the steps, the landings and the walk (a porch's or stoop's edge they may tuck under a little),
+      // and inside the yard, never out over the sidewalk
+      for (const [t, d, rad, hex] of shrubSpots) {
+        const near = (b, m) => Math.hypot(Math.max(b[0] - t, 0, t - b[1]), Math.max(b[2] - d, 0, d - b[3])) < m;
+        if (hard.some((b) => near(b, rad * 0.85 + 0.05)) || used.some((b) => near(b, rad * 0.5)) || d + rad > yard + 0.05) continue;
+        const p = Q(t, d);
+        shrubs.push(p.x, groundHeight(p.x, p.z) + LAWN_Y, p.z, rad, ...lin(hex));
       }
       // (Lamp: a newer house's mail comes to a box on a post at the curb, out on the tree lawn by the walk, where the
       // carrier reaches it from the truck, its door to the street; an older one's, as in Ann Arbor's old neighbourhoods,
@@ -1579,7 +2181,7 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
         // right by the driveway, a step or two further along it, clear of the drive)
         const side = id(25) < 0.5 ? -1 : 1, off = 0.8 + id(26) * 0.6;
         for (const [s, o] of [[side, off], [-side, off], [side, off + 1.4], [-side, off + 1.4], [side, off + 2.8], [-side, off + 2.8]]) {
-          const m = Q(doorT + s * o, startD + toStreet - 0.45);
+          const m = Q(walkT + s * o, startD + toStreet - 0.45);
           const street = nearestRoads(m.x, m.z, 30)[0]?.road;
           const corner = nearestRoads(m.x, m.z, 14).some(({ road }) => road !== street && road.name !== street?.name);
           if (corner || [[0, 0], [3, 0], [-3, 0], [0, 3], [0, -3]].some(([a, b]) => onParkingLot(m.x + a, m.z + b))) break;
@@ -1742,6 +2344,7 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
     // (each thrown by a car that hits it: main.js makes them knockdowns)
     group.userData.mailboxes = { meshes: meshes.filter(Boolean), sites };
   }
+  group.userData.entrySolids = entrySolids;
 
   if (plates.length) {
     plateMaterial ||= createPlateMaterial();
@@ -1765,7 +2368,12 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
     group.add(mesh);
   }
   if (!quiet) console.info(`[houses] ${houses} houses, ${wings} wings, ${dormers} dormers, ${porches} porches, ${tagged} mapped roofs, ` +
-    `${rails.length / 8} railings, ${shrubs.length / 7} shrubs, ${plates.length / 6} house numbers`);
+    `${rails.length / 8} railings, ${shrubs.length / 7} shrubs, ${plates.length / 6} house numbers; front doors: ` +
+    `${entrances.wall} under their eaves, ${entrances.gable} into the gable, ${entrances.lowered} on a lowered floor, ` +
+    `${entrances.moved} moved to another wall, ${entrances.raised} under lifted eaves, ` +
+    `${entrances.side} to a side door off a bank, ${entrances.none} without one; stairs: ${stairs.straight} straight, ` +
+    `${stairs.side} along the front, ${stairs.turned} turned at a landing, ${stairs.squeezed} squeezed ` +
+    `(${stairs.steep} flights over 19 cm risers), ${stairs.railed} flights with handrails`);
   return group;
 }
 
@@ -1805,7 +2413,12 @@ function streamHouses(records, addresses, { radius, x, z, farCut = 1 }) {
     // (its curbside mailboxes, knocked over by a car, made solid while it's here: main.js)
     stream.onPosts?.(made, true);
   };
-  const near = (px, pz) => [...cells.keys()].filter((k) => !built.has(k) && distance(k, px, pz) < radius)
+  // (a square is built once the city's paving round it is read, for its steps to keep off the driveways: loadDriveways)
+  const pavingRead = (key) => {
+    const cx = Math.round(key / 100000), cz = key - cx * 100000;
+    return drivewaysRead(cx * STREAM_CELL, cz * STREAM_CELL, (cx + 1) * STREAM_CELL, (cz + 1) * STREAM_CELL);
+  };
+  const near = (px, pz) => [...cells.keys()].filter((k) => !built.has(k) && distance(k, px, pz) < radius && pavingRead(k))
     .sort((a, b) => distance(a, px, pz) - distance(b, px, pz));
   for (const k of near(x, z)) build(k);
   let lastBuilt = -Infinity;
@@ -1826,6 +2439,7 @@ function streamHouses(records, addresses, { radius, x, z, farCut = 1 }) {
           if (o.isMesh) o.dispatchEvent({ type: 'dispose' });
         });
         built.delete(k);
+        forgetDriveways(px, pz, radius + (TIER.keepBeyond ?? 300) + DRIVE_SQ);
         continue;
       }
       for (const m of made.children) if (m.userData.cullDistance) m.visible = d < m.userData.cullDistance * farCut;
@@ -1846,7 +2460,7 @@ function streamHouses(records, addresses, { radius, x, z, farCut = 1 }) {
   return group;
 }
 
-export { buildHouses, streamHouses };
+export { buildHouses, streamHouses, loadDriveways, setEntrySolids, entryTop, onEntryStair };
 
 // Lamp: the far city's stand-in for a house (far-city.js): its oriented box, its walls' and roof's colours as
 // buildHouses picks them (the same seeds and photo looks), where its eaves are over its floor and how high its roof

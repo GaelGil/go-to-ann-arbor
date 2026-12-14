@@ -22,7 +22,7 @@ import { pumpSpots, canopyFootprints, insideCanopy } from './gas-stations.js';
 import { buildParkedCars } from './parked-cars.js';
 import { buildCityBlocks } from './buildings.js';
 import { setDistricts, setNeighborhoods } from './districts.js';
-import { setRoofShapes, setBuildingLooks, setLidarRoofs, readLidarRoofs } from './houses.js';
+import { setRoofShapes, setBuildingLooks, setLidarRoofs, readLidarRoofs, loadDriveways, setEntrySolids, entryTop, onEntryStair } from './houses.js';
 import { buildStreetDetails } from './street-details.js';
 import { createTrafficSystem, createHighwayTraffic, freewayLanes, VEHICLE_RADIUS } from './traffic.js';
 import { loadCityClosures } from './city-closures.js';
@@ -482,6 +482,8 @@ async function initApp() {
   // what kind of business each named storefront is (build-shop-types.py), before the shop walls are built
   const shopTypeBytes = await asset('data/shop-types.json');
   setShopTypes(shopTypeBytes ? JSON.parse(new TextDecoder().decode(shopTypeBytes)) : null);
+  // the paving of the yards round the start, read for the houses there, whose steps keep off the driveways (houses.js)
+  { const { x, z } = groundStreamCenter(); await loadDriveways(x, z, (TIER.stream || 1500) + 400); }
   const blocks = live.keep('blocks', () => cityPart((g) => buildCityBlocks(g, landmarkColliders, addresses, gasStations), { cull: setupSceneCulling, still: true }),
     { inputs: [heights, landmarks, parkingPart, bandShellPart, restroomsPart, draftedPart], from: [CITY_MAP, ...BUILDING_DATA, 'data/addresses.json', 'data/districts.json', 'data/gas-stations.json', 'data/roof-shapes.json', 'data/building-looks.json', 'data/shop-types.json', 'js/shop-types.js', 'js/building-footprints.js', 'js/houses.js', 'js/trees.js'] });
   const cityBlocks = blocks.made;
@@ -953,6 +955,9 @@ async function initApp() {
     return out;
   };
   const housePosts = async (made, on) => {
+    // (its porches, stoops and steps while they're here: solid to a car, and walked up and stood on: houses.js)
+    const solids = made.userData.entrySolids;
+    if (solids?.length) { (on ? addColliders : removeColliders)(solids); setEntrySolids(solids, on); }
     const mb = made.userData.mailboxes;
     if (!mb) return;
     if (!on) { removeColliders(postsOf.get(made) || []); postsOf.delete(made); return; }
@@ -1079,6 +1084,8 @@ async function initApp() {
   controllerManager.seats = seatSpots;
   controllerManager.skatePark = skatePart.made;
   controllerManager.bleachers = bleachersPart.made;
+  controllerManager.houseSteps = entryTop; // (the porches and steps someone on foot stands on: houses.js)
+  controllerManager.onHouseStair = onEntryStair;
   controllerManager.mtbTrails = mtbPart.made;
   controllerManager.bikeRoutes = bikeRoutesPart.made;
   controllerManager.parking = parkingPart.made;

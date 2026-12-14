@@ -7,7 +7,8 @@
 #   Web/data/woods.bin.gz            the woods', parks' and yards' trees: x, z as Float32 and their kind (WDS1)
 #   Web/data/curb-cuts.bin.gz        where each driveway meets the curb: x, z, the way to the street and its width (CUT1)
 # YRD1: 'YRD1', then uint32 n, rings, points; uint32 ids[n] (a driveway's place in the city's list, a lawn's 1000000 +
-# its place), kinds[n] (0 driveway, 1 lawn), rings of each[n], points of each ring[rings]; float32 x, z of every point.
+# its place), kinds[n] (0 driveway, 1 lawn; 2 to 5 a driveway cut from a bigger paving, keeping its look: blacktop,
+# concrete, pavers, the Diag's stone), rings of each[n], points of each ring[rings]; float32 x, z of every point.
 # Usage: python3 Assets/Tools/split-geodata.py
 import gzip, hashlib, json, math, os, struct, sys
 
@@ -28,8 +29,10 @@ def write(path, data):
 
 # the yards, by square
 tiles = {}
-for kind, key, base in ((0, 'driveways', 0), (1, 'lawns', 1000000)):
+looks = {int(k): v for k, v in GEO.pop('drivewayLooks', {}).items()}
+for kind0, key, base in ((0, 'driveways', 0), (1, 'lawns', 1000000)):
     for i, rings in enumerate(GEO.pop(key)):
+        kind = looks.get(i, kind0) if kind0 == 0 else kind0
         xs = [v for r in rings for v in r[0::2]]; zs = [v for r in rings for v in r[1::2]]
         for tx in range(math.floor(min(xs) / TILE), math.floor(max(xs) / TILE) + 1):
             for tz in range(math.floor(min(zs) / TILE), math.floor(max(zs) / TILE) + 1):

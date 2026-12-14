@@ -447,14 +447,26 @@ function buildTrafficControls(group, network) {
     sign('leftOnly', 'limitBack');
     dummy.scale.set(1, 1, 1);
   };
-  const arrowHead = (e, s, o, lift) => {
-    const [hx, hz] = at(e, s, o);
-    leftOnly(e, hx, groundHeight(hx, hz) + HEAD_Y - (HEAD_H4 - HEAD_H) / 2 + lift, hz);
+  // Lamp: a head's stem carried on up from its own top (its lane's ground + ARM_Y + lift) to the arm or wire it hangs
+  // from at height `top`, where its lane lies lower than the support's level (none where they meet)
+  const drop = (x, z, from, top) => {
+    if (top - from < 0.015) return;
+    dummy.rotation.set(0, 0, 0);
+    dummy.position.set(x, (from + top) / 2 + 0.03, z);
+    dummy.scale.set(1, top - from + 0.06, 1);
+    put('drop');
+    dummy.scale.set(1, 1, 1);
+  };
+  // (`top`: the height of the arm or wire it hangs from, its stem carried up to it)
+  const arrowHead = (e, s, o, lift, top = -Infinity) => {
+    const [hx, hz] = at(e, s, o), hy = groundHeight(hx, hz) + HEAD_Y - (HEAD_H4 - HEAD_H) / 2 + lift;
+    leftOnly(e, hx, hy, hz);
     dummy.rotation.set(0, faceYaw(e), 0);
-    dummy.position.set(hx, groundHeight(hx, hz) + HEAD_Y - (HEAD_H4 - HEAD_H) / 2 + lift, hz);
+    dummy.position.set(hx, hy, hz);
     dummy.scale.set(1, 1, 1);
     put('lhead');
     put('larrows', [0, e.to.offset || 0]);
+    drop(hx, hz, groundHeight(hx, hz) + ARM_Y + lift, top);
     arrows++;
     lights++;
   };
@@ -534,58 +546,56 @@ function buildTrafficControls(group, network) {
         }
         if (!left) { const o = -(e.half + 1.5), [x, z] = at(e, s, o); left = [x, z, o]; }
         const WIRE_Y = ARM_Y + 0.9, SAG = 0.55;
-        for (const [x, z] of [[px, pz], [left[0], left[1]]]) {
-          const gg = groundHeight(x, z);
+        // Lamp: the wire's two straight runs as drawn, from each pole's top to the sag in the middle, raised all
+        // together (the poles taller) where a head's lane lies higher than the wire would clear; each head hangs from
+        // the run over it, on a longer stem where its lane lies lower
+        const mid = (po + left[2]) / 2, [mx, mz] = at(e, s, mid), gm = groundHeight(mx, mz);
+        const gp = groundHeight(px, pz), gl = groundHeight(left[0], left[1]);
+        const arrowLanes = lefts(e), headLanes = e.lanes.filter((o) => !isArrow(e, o)).sort((a, b) => a - b).slice(-4);
+        let lift = 0;
+        const runY = (o) => {
+          const [o0, y0] = (o - mid) * (po - mid) >= 0 ? [po, gp + WIRE_Y] : [left[2], gl + WIRE_Y];
+          const t = Math.min(1, Math.max(0, (o - mid) / ((o0 - mid) || 1)));
+          return lift + gm + WIRE_Y - SAG + (y0 - (gm + WIRE_Y - SAG)) * t;
+        };
+        for (const o of [...arrowLanes, ...headLanes]) lift = Math.max(lift, groundHeight(...at(e, s, o)) + ARM_Y + 0.35 - runY(o));
+        for (const [x, z, gg] of [[px, pz, gp], [left[0], left[1], gl]]) {
           dummy.rotation.set(0, 0, 0);
-          dummy.position.set(x, gg + WIRE_Y / 2 + 0.1, z);
-          dummy.scale.set(0.2, WIRE_Y + 0.3, 0.2);
-          obstacles.push(standing = { x, z, r: 0.2, kind: 'signal', height: WIRE_Y, parts: [] });
+          dummy.position.set(x, gg + (WIRE_Y + lift) / 2 + 0.1, z);
+          dummy.scale.set(0.2, WIRE_Y + lift + 0.3, 0.2);
+          obstacles.push(standing = { x, z, r: 0.2, kind: 'signal', height: WIRE_Y + lift, parts: [] });
           put('pole');
         }
-        // the wire, sagging to its middle in two straight runs
-        const mid = (po + left[2]) / 2, [mx, mz] = at(e, s, mid), gm = groundHeight(mx, mz);
-        for (const [o0, y0] of [[po, groundHeight(px, pz)], [left[2], groundHeight(left[0], left[1])]]) {
-          const [x0, z0] = at(e, s, o0), ya = y0 + WIRE_Y, yb = gm + WIRE_Y - SAG, len = Math.hypot(Math.abs(o0 - mid), ya - yb);
+        for (const [o0, y0] of [[po, gp], [left[2], gl]]) {
+          const [x0, z0] = at(e, s, o0), ya = y0 + WIRE_Y + lift, yb = runY(mid), len = Math.hypot(Math.abs(o0 - mid), ya - yb);
           dummy.position.set((x0 + mx) / 2, (ya + yb) / 2, (z0 + mz) / 2);
           dummy.scale.set(0.035, 0.035, len);
           dummy.rotation.set(0, Math.atan2(e.rx, e.rz), 0);
           dummy.rotateX(Math.atan2(ya - yb, Math.abs(o0 - mid)) * (o0 > mid ? -1 : 1));
           put('arm');
         }
-        standing.arm = { x: mx, z: mz, y: WIRE_Y - SAG + 0.04 };
-        for (const o of lefts(e)) arrowHead(e, s, o, 0.35);
-        for (const o of e.lanes.filter((o) => !isArrow(e, o)).sort((a, b) => a - b).slice(-4)) {
-          const [hx, hz] = at(e, s, o);
+        standing.arm = { x: mx, z: mz, y: runY(mid) - gl + 0.04 };
+        // (each stem's top just under the wire's centre, the wire 3.5 cm round)
+        for (const o of arrowLanes) arrowHead(e, s, o, 0.35, runY(o) - 0.02);
+        for (const o of headLanes) {
+          const [hx, hz] = at(e, s, o), hy = groundHeight(hx, hz) + HEAD_Y + 0.35;
           dummy.rotation.set(0, faceYaw(e), 0); // (Lamp: its lamps toward the drivers coming along e, not away from them)
-          dummy.position.set(hx, groundHeight(hx, hz) + HEAD_Y + 0.35, hz);
+          dummy.position.set(hx, hy, hz);
           dummy.scale.set(1, 1, 1);
           put('head1');
           put('lamps1', [e.axisIndex !== 0 ? 1 : n.leftPhase ? 2 : 0, n.offset || 0]);
+          drop(hx, hz, hy + (ARM_Y - HEAD_Y), runY(o) - 0.02);
           lights++;
         }
         spans++;
         continue;
       }
-      dummy.rotation.set(0, Math.atan2(e.dx, e.dz), 0);
-      dummy.position.set(px, g + ARM_Y / 2 + 0.1, pz);
-      dummy.scale.set(0.15, ARM_Y + 0.3, 0.15);
-      obstacles.push(standing = { x: px, z: pz, r: 0.16, kind: 'signal', height: ARM_Y, parts: [] });
-      put('pole');
       // the arm out over the lanes coming up to it (to the left from a pole on their right, to the right from one on
       // their left)
       const dir = po >= 0 ? -1 : 1;
       // (out over the centre turn lane too, where its arrow hangs)
       const lft = lefts(e), over = [...e.lanes, ...lft];
       const reach = Math.min(16, Math.max(3, dir < 0 ? po - Math.min(...over) + 1.2 : Math.max(...over) - po + 1.2));
-      const [ax, az] = at(e, s, po + dir * reach / 2);
-      dummy.position.set(ax, g + ARM_Y, az);
-      dummy.scale.set(0.12, 0.12, reach);
-      dummy.rotation.set(0, Math.atan2(e.rx, e.rz), 0);
-      put('arm');
-      // its arm's far end and its top over the ground, what birds perch along (city-birds.js)
-      const [ex, ez] = at(e, s, po + dir * reach);
-      standing.arm = { x: ex, z: ez, y: ARM_Y + 0.06 };
-      for (const o of lft) if (Math.abs(po - o) <= reach) arrowHead(e, s, o, 0);
       const sorted = e.lanes.filter((o) => !isArrow(e, o)).sort((a, b) => a - b), lanes = dir < 0 ? sorted.slice(-4) : sorted.slice(0, 4);
       // (Lamp: one-faced, toward its own drivers, as the town's mast arms are (Main at Jefferson): two-faced, the far
       // arm's heads showed the oncoming approach's lights over the wrong lanes; and at least two over the through
@@ -599,14 +609,39 @@ function buildTrafficControls(group, network) {
         const extra = [through[0] + dir * 3.2, through[0] - dir * 3.2].find(free);
         if (extra != null) offs.push(extra);
       }
+      // Lamp: the arm level at its height over the highest of the lanes it reaches over (each lane's centre, where its
+      // head or arrow hangs), not over the pole's own ground: on a grade or by a bank (Broadway at Plymouth,
+      // Hill at State, Medical Center Dr) the pole's footing and the lanes lie a metre or two apart, and the heads,
+      // each set over its own lane, hung in the air under the arm or stood up through it. The pole reaches the arm;
+      // every head and arrow hangs from it on its stem, a longer drop where its lane lies lower
+      const arrowOffs = lft.filter((o) => Math.abs(po - o) <= reach);
+      let armY = -Infinity;
+      for (const o of [...offs, ...over]) if (Math.abs(po - o) <= reach) armY = Math.max(armY, groundHeight(...at(e, s, o)) + ARM_Y);
+      if (!isFinite(armY)) armY = g + ARM_Y;
+      armY = Math.max(armY, g + 3.2); // (a pole up a bank at least head high above its own footing)
+      dummy.rotation.set(0, Math.atan2(e.dx, e.dz), 0);
+      dummy.position.set(px, (g + armY) / 2 + 0.1, pz);
+      dummy.scale.set(0.15, armY - g + 0.3, 0.15);
+      obstacles.push(standing = { x: px, z: pz, r: 0.16, kind: 'signal', height: armY - g, parts: [] });
+      put('pole');
+      const [ax, az] = at(e, s, po + dir * reach / 2);
+      dummy.position.set(ax, armY, az);
+      dummy.scale.set(0.12, 0.12, reach);
+      dummy.rotation.set(0, Math.atan2(e.rx, e.rz), 0);
+      put('arm');
+      // its arm's far end and its top over the pole's ground, what birds perch along (city-birds.js)
+      const [ex, ez] = at(e, s, po + dir * reach);
+      standing.arm = { x: ex, z: ez, y: armY - g + 0.06 };
+      for (const o of arrowOffs) arrowHead(e, s, o, 0, armY);
       for (const o of offs) {
-        const [hx, hz] = at(e, s, o);
-        if (isLeft(e, o)) leftOnly(e, hx, groundHeight(hx, hz) + HEAD_Y, hz);
+        const [hx, hz] = at(e, s, o), hy = groundHeight(hx, hz) + HEAD_Y;
+        if (isLeft(e, o)) leftOnly(e, hx, hy, hz);
         dummy.rotation.set(0, faceYaw(e), 0); // (Lamp: its lamps toward the drivers coming along e, not away from them)
-        dummy.position.set(hx, groundHeight(hx, hz) + HEAD_Y, hz);
+        dummy.position.set(hx, hy, hz);
         dummy.scale.set(1, 1, 1);
         put('head1');
         put('lamps1', [e.axisIndex !== 0 ? 1 : n.leftPhase ? 2 : 0, n.offset || 0]);
+        drop(hx, hz, hy + (ARM_Y - HEAD_Y), armY);
         lights++;
       }
     } else if (e.control) {
@@ -644,8 +679,19 @@ function buildTrafficControls(group, network) {
       if (d > far) { far = d; a = c[i]; b = c[j]; }
     }
     if (!a || far < 8) { a = c[0]; b = { x: 2 * n.x - a.x, z: 2 * n.z - a.z }; }
-    const WIRE_Y = ARM_Y + 0.9, SAG = 0.45;
+    const SAG = 0.45;
+    let WIRE_Y = ARM_Y + 0.9;
     const ga = groundHeight(a.x, a.z), gb = groundHeight(b.x, b.z);
+    // the wire's height t of the way from a to b: (Lamp) its two straight runs as they're drawn, pole top to the sag
+    // in the middle, so a head hung at t meets the wire (a curve through the same three points hung them under it)
+    const wireY = (t) => {
+      const ym = (ga + gb) / 2 + WIRE_Y - SAG;
+      return t < 0.5 ? ga + WIRE_Y + (ym - ga - WIRE_Y) * t * 2 : ym + (gb + WIRE_Y - ym) * (t - 0.5) * 2;
+    };
+    // (and raised, the poles with it, where the junction's middle stands higher than the wire would clear)
+    let need = 0;
+    for (let t = 0.1; t < 0.95; t += 0.1) need = Math.max(need, groundHeight(a.x + (b.x - a.x) * t, a.z + (b.z - a.z) * t) + ARM_Y - wireY(t));
+    WIRE_Y += need;
     for (const [x, z, gg] of [[a.x, a.z, ga], [b.x, b.z, gb]]) {
       dummy.rotation.set(0, 0, 0);
       dummy.position.set(x, gg + WIRE_Y / 2 + 0.1, z);
@@ -653,8 +699,6 @@ function buildTrafficControls(group, network) {
       obstacles.push(standing = { x, z, r: 0.2, kind: 'signal', height: WIRE_Y, parts: [] });
       put('pole');
     }
-    // the wire's height t of the way from a to b
-    const wireY = (t) => ga + WIRE_Y + (gb - ga) * t - 4 * SAG * t * (1 - t);
     const mid = [(a.x + b.x) / 2, wireY(0.5), (a.z + b.z) / 2];
     for (const [x, y, z] of [[a.x, ga + WIRE_Y, a.z], [b.x, gb + WIRE_Y, b.z]]) {
       dummy.position.set((x + mid[0]) / 2, (y + mid[1]) / 2, (z + mid[2]) / 2);
@@ -663,7 +707,7 @@ function buildTrafficControls(group, network) {
       dummy.scale.set(0.035, 0.035, Math.hypot(mid[0] - x, mid[1] - y, mid[2] - z));
       put('arm');
     }
-    standing.arm = { x: mid[0], z: mid[2], y: mid[1] + 0.04 };
+    standing.arm = { x: mid[0], z: mid[2], y: mid[1] - gb + 0.04 };
     // where lane o of approach e, carried on across the junction, passes under the wire (t along it), if it does
     const wx = b.x - a.x, wz = b.z - a.z;
     const under = (e, o) => {
@@ -841,6 +885,8 @@ function buildTrafficControls(group, network) {
     head4: [headGeoOf(4), housing, false],
     lamps2: [lampGeoOf(2), lampMat, false, 'sig', 2],
     lamps4: [lampGeoOf(4), lampMat, false, 'sig', 2],
+    // a head's stem carried on up to its arm or wire (a unit's length, stretched in its matrix)
+    drop: [tinted(new THREE.BoxGeometry(0.07, 1, 0.07), YELLOW), housing, false],
     lhead: [lheadGeo, housing, false],
     larrows: [larrowGeo, arrowMat, false, 'asig', 2],
     // (no shadows from the plates: the shadow pass doesn't read the atlas's cut-outs)

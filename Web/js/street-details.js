@@ -432,9 +432,62 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
   // each with a warm pool of light under it after dusk. The made-up ones along every block stand in without the map.
   const realLights = GEO.streetlights || [];
   const lightPools = [];
+  // Lamp: a cobra head the map has standing in a street's lanes (where the city's point lies on a strip the game paves
+  // over, as between Packard St and its service drive, and the build pushed it out across the street) stands instead
+  // on the nearest curb island square off the street's centreline, on its own side if there's one within a few metres
+  // of the curb, else the far side, its arm turned back over the street; none if neither side has ground for it.
+  // A light already beyond the street's edge, or on a median, is left where the city put it.
+  const roadFoot = (px, pz) => {
+    let best = null;
+    for (const r of GEO.roads || []) {
+      const p = r[5];
+      for (let k = 0; k + 3 < p.length; k += 2) {
+        const ax = p[k], az = p[k + 1], dx = p[k + 2] - ax, dz = p[k + 3] - az;
+        if (Math.abs(px - ax) > 60 + Math.abs(dx) || Math.abs(pz - az) > 60 + Math.abs(dz)) continue;
+        const L2 = dx * dx + dz * dz;
+        if (!L2) continue;
+        const t = Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / L2));
+        const fx = ax + t * dx, fz = az + t * dz, d = Math.hypot(px - fx, pz - fz);
+        if (!best || d < best.d) { const L = Math.sqrt(L2); best = { d, fx, fz, ux: dx / L, uz: dz / L, half: r[1] / 2 }; }
+      }
+    }
+    return best;
+  };
+  const verge = (x, z, pad = 0.45) => {
+    const b = blockAt(x, z);
+    if (!b || b.median) return false;
+    for (const [ox, oz] of [[pad, 0], [-pad, 0], [0, pad], [0, -pad]]) {
+      const q = blockAt(x + ox, z + oz);
+      if (!q || q.median) return false;
+    }
+    return true;
+  };
+  const kerbLight = (lx, lz) => {
+    if (blockAt(lx, lz)) return { lx, lz };
+    const f = roadFoot(lx, lz);
+    if (!f || f.d > f.half + 0.2) return { lx, lz };
+    const nx = -f.uz, nz = f.ux, side = (lx - f.fx) * nx + (lz - f.fz) * nz >= 0 ? 1 : -1;
+    for (const sg of [side, -side]) {
+      for (let d = f.half + 0.4; d <= f.half + 4.5; d += 0.25) {
+        const x = f.fx + nx * sg * d, z = f.fz + nz * sg * d;
+        if (verge(x, z)) return { lx: x, lz: z, outX: -nx * sg, outZ: -nz * sg };
+      }
+      // a pole on the curb line itself with no ground behind it there: left at the curb rather than sent across
+      if (sg === side && f.half - f.d < 0.6) return { lx, lz };
+    }
+    return null;
+  };
   for (let i = 0; i < realLights.length; i += 4) {
-    const lx = realLights[i], lz = realLights[i + 1], post = realLights[i + 2] === 1, ornate = realLights[i + 2] === 2;
-    const a = realLights[i + 3] * Math.PI / 180, outX = Math.cos(a), outZ = Math.sin(a);
+    const post = realLights[i + 2] === 1, ornate = realLights[i + 2] === 2;
+    let lx = realLights[i], lz = realLights[i + 1];
+    const a = realLights[i + 3] * Math.PI / 180;
+    let outX = Math.cos(a), outZ = Math.sin(a);
+    if (!post && !ornate) {
+      const k = kerbLight(lx, lz);
+      if (!k) continue;
+      ({ lx, lz } = k);
+      if (k.outX != null) { outX = k.outX; outZ = k.outZ; }
+    }
     if (!isClearOfPoles(lx, lz, 1.2)) continue;
     // (Lamp) none over a bridge's open span, where the ground it's set on is the road or the tracks under the deck
     // (E Stadium Blvd's lights stood between the rails under it): the bridge's own lamps light its deck (river.js)

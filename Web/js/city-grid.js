@@ -1685,7 +1685,7 @@ function gallupBanks(plant) {
 
 // `yards`: the whole city's lawns, driveways and curb cuts (yards.js allYards), or none to stream them square by square
 // (a change to how the yards are sorted into their looks raises YARDS_LOOK, so the tiles a play saved are made again)
-const YARDS_LOOK = 5; // 5: local paving coordinates and recessed driveway aprons
+const YARDS_LOOK = 6; // 5: local paving coordinates and recessed driveway aprons; 6: fragments cut off the street keep their look
 function buildCityGrid(scene, yards = null) {
   streetGroundSurfaces = [];
   const group = new THREE.Group();
@@ -2235,6 +2235,15 @@ function buildCityGrid(scene, yards = null) {
       let mx = 0, mz = 0;
       for (const p of r[0]) { mx += p.x; mz += p.z; }
       const stadium = web && nearFootballField(mx / r[0].length, mz / r[0].length);
+      // (a piece cut from a bigger paving where the street ran through it keeps the whole piece's look: yards.js)
+      if (rings.look === 4 || rings.look === 5) {
+        out.plaza.push(setPavingStyle(dg, rings.look === 5 ? 2 : 1));
+        continue;
+      }
+      if (rings.look === 2 || rings.look === 3) {
+        (rings.look === 2 ? out.blacktop : out.concrete).push(setDriveFrame(dg, r[0], net / 2, rings.look === 2));
+        continue;
+      }
       if (web && !stadium && Math.abs(area) / 2 > 5000) {
         out.plaza.push(setPavingStyle(dg, diag ? 2 : 1)); // square stone on the Diag
         continue;

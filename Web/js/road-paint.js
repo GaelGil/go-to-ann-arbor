@@ -5,6 +5,7 @@ import { createRoadPaintMaterial } from './tsl-materials.js';
 import { curbStalls } from './curb-parking.js';
 import { bridgeDecks, groundHeight, drawOver } from './terrain.js';
 import { TIER, phoneCanvas, uploadOnce } from './device-tier.js';
+import { frameAt } from './brick-streets.js';
 
 // Road markings generated from the drivable road network (js/road-network.js), so the paint matches where traffic
 // actually drives and stops: dashed lane lines, double yellow centre lines on two-way roads (Lamp: not on residential
@@ -24,6 +25,8 @@ const STEP = TIER.name === 'phone' ? 10 : 6;
 const HEIGHT = LIFT.paint; // above the asphalt (ground-lifts.js)
 import { LIFT, ROAD_LAYER_PULL } from './ground-lifts.js';
 import { TURN_LANES } from './turn-lanes-data.js';
+import { ROUNDABOUTS } from './roundabout-data.js';
+import { islandOf } from './roundabouts.js';
 const PAINT_CELL_SIZE = 900;
 const PAINT_CULL_DISTANCE = 1150;
 const WIDEN_SPHERE_PAD = 16; // createRoadPaintMaterial widens thin distant strips up to 16x in screen space
@@ -88,6 +91,10 @@ function createRoadPaintChunkBuilder(name, { cellSize = PAINT_CELL_SIZE, cullDis
       geometry.setAttribute('color', new THREE.Float32BufferAttribute(cell.colors, 3));
       geometry.setAttribute('side', new THREE.Float32BufferAttribute(cell.side, 2));
       geometry.setAttribute('paint', new THREE.Float32BufferAttribute(cell.paint, 3));
+      // where it lies on a brick or concrete street, its place across it (createRoadPaintMaterial, snow-cover.js)
+      const frame = new Float32Array(vertCount * 4);
+      for (let v = 0; v < vertCount; v++) frame.set(frameAt(cell.position[v * 3], cell.position[v * 3 + 2]), v * 4);
+      geometry.setAttribute('roadFrame', new THREE.BufferAttribute(frame, 4));
       geometry.setIndex(
         vertCount <= 65535
           ? new THREE.Uint16BufferAttribute(cell.index, 1)
@@ -264,6 +271,151 @@ function laneWords(spots) {
   return mesh;
 }
 
+// Lamp: the crosswalks of buildRoadPaint ({ e, s, o0, o1, mapped, end }), settled before they're painted: none on a
+// roundabout's apron, and no two painted over each other.
+// - One that reaches onto a roundabout's island (its truck apron and a little more) slides back along its street,
+//   away from the ring, until all of it, both its ends and its bars' width, is clear; one that can't goes.
+// - Two nearly in line (within 25°: a divided road's two roadways drawn as two streets, two of the map's points a
+//   step apart on one crossing) are one crosswalk: the first keeps its place and reaches across both.
+// - Two that cross at an angle (the legs of a junction too tight for both, a fan of them at a corner) are both kept,
+//   the second cut back at the end where it runs into the first, so each keeps its landing on its own curb; one
+//   that would lose most of itself to that goes.
+// The first is the one a painted crossing on the map put there, then the one across the wider street.
+const WALK_W = CROSSWALK - 0.3;
+const APRON_CLEAR = 0.5;
+function walkCorners(w) {
+  const { e, s, o0, o1 } = w;
+  const P = (ds, o) => [e.sx + e.dx * (s + ds) + e.rx * o, e.sz + e.dz * (s + ds) + e.rz * o];
+  return [P(-WALK_W / 2, o0), P(-WALK_W / 2, o1), P(WALK_W / 2, o1), P(WALK_W / 2, o0)];
+}
+function polyArea(p) {
+  let a = 0;
+  for (let i = 0; i < p.length; i++) { const q = p[(i + p.length - 1) % p.length]; a += q[0] * p[i][1] - p[i][0] * q[1]; }
+  return a / 2;
+}
+// the area two convex quadrilaterals share (Sutherland-Hodgman)
+function overlapArea(a, b) {
+  if (polyArea(b) < 0) b = [...b].reverse();
+  let out = polyArea(a) < 0 ? [...a].reverse() : a;
+  for (let i = 0; i < b.length && out.length; i++) {
+    const A = b[(i + b.length - 1) % b.length], B = b[i];
+    const side = (p) => (B[0] - A[0]) * (p[1] - A[1]) - (B[1] - A[1]) * (p[0] - A[0]);
+    const inp = out;
+    out = [];
+    for (let j = 0; j < inp.length; j++) {
+      const p = inp[(j + inp.length - 1) % inp.length], q = inp[j], sp = side(p), sq = side(q);
+      if (sq >= 0) {
+        if (sp < 0) { const t = sp / (sp - sq); out.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]); }
+        out.push(q);
+      } else if (sp >= 0) { const t = sp / (sp - sq); out.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]); }
+    }
+  }
+  return out.length > 2 ? Math.abs(polyArea(out)) : 0;
+}
+// how far a quadrilateral is from a point (0 inside it)
+function distanceTo(p, x, z) {
+  let d = Infinity, inside = true;
+  const turn = Math.sign(polyArea(p));
+  for (let i = 0; i < p.length; i++) {
+    const [ax, az] = p[(i + p.length - 1) % p.length], [bx, bz] = p[i];
+    const L2 = (bx - ax) ** 2 + (bz - az) ** 2;
+    const t = Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (z - az) * (bz - az)) / L2));
+    d = Math.min(d, Math.hypot(ax + (bx - ax) * t - x, az + (bz - az) * t - z));
+    if (((bx - ax) * (z - az) - (bz - az) * (x - ax)) * turn < 0) inside = false;
+  }
+  return inside ? 0 : d;
+}
+function settleCrosswalks(walks, islandsNear) {
+  // how far into the nearest island's apron (and its margin) w reaches, 0 if it's clear
+  const intrusion = (w) => {
+    const p = walkCorners(w);
+    const cx = (p[0][0] + p[2][0]) / 2, cz = (p[0][1] + p[2][1]) / 2;
+    let worst = 0;
+    for (const o of islandsNear(cx, cz, Math.abs(w.o1 - w.o0) / 2 + 4)) worst = Math.max(worst, o.apron + APRON_CLEAR - distanceTo(p, o.x, o.z));
+    return worst;
+  };
+  const clear = [];
+  for (const w of walks) {
+    if (intrusion(w) > 0) {
+      // back along the street away from the ring: an intersection's from its end, one mid-block from the island
+      const p = walkCorners(w), cx = (p[0][0] + p[2][0]) / 2, cz = (p[0][1] + p[2][1]) / 2;
+      const o = islandsNear(cx, cz, Math.abs(w.o1 - w.o0) / 2 + 4)[0];
+      const away = w.end === 0 ? 1 : w.end === 1 ? -1 : -Math.sign((o.x - cx) * w.e.dx + (o.z - cz) * w.e.dz) || 1;
+      const s0 = w.s, lo = CROSSWALK / 2, hi = w.e.len - CROSSWALK / 2;
+      let moved = false;
+      for (let d = 0.25; d <= 12; d += 0.25) {
+        w.s = s0 + away * d;
+        if (w.s < Math.min(lo, s0) || w.s > Math.max(hi, s0)) break;
+        if (intrusion(w) <= 0) { moved = true; break; }
+      }
+      if (!moved) continue;
+    }
+    clear.push(w);
+  }
+  // one approach to a roundabout has one crosswalk: two nearly in line and a few metres apart there (a divided
+  // approach's two halves, whose stop lines are at different places, the map's crossing a car's length up it) are
+  // one, the one further from the ring, reaching across the other's curbs too
+  const centre = (w) => { const p = walkCorners(w); return [(p[0][0] + p[2][0]) / 2, (p[0][1] + p[2][1]) / 2]; };
+  for (const w of clear) {
+    const [wx, wz] = centre(w);
+    const o = islandsNear(wx, wz, 20)[0];
+    if (!o) continue;
+    for (const k of clear) {
+      if (k === w || k.gone || w.gone || Math.abs(w.e.rx * k.e.rx + w.e.rz * k.e.rz) < Math.cos(25 * Math.PI / 180)) continue;
+      const [kx, kz] = centre(k);
+      if (Math.abs((wx - kx) * k.e.dx + (wz - kz) * k.e.dz) > 8) continue;
+      const lateral = (q, s0, oo) => (q.e.sx + q.e.dx * s0 + q.e.rx * oo - k.e.sx) * k.e.rx + (q.e.sz + q.e.dz * s0 + q.e.rz * oo - k.e.sz) * k.e.rz;
+      const a = [lateral(w, w.s, w.o0), lateral(w, w.s, w.o1)].sort((p, q) => p - q);
+      if (Math.min(a[1], k.o1) - Math.max(a[0], k.o0) < 2) continue;
+      const [near, far] = Math.hypot(wx - o.x, wz - o.z) < Math.hypot(kx - o.x, kz - o.z) ? [w, k] : [k, w];
+      near.gone = true;
+      const [fx, fz] = centre(far);
+      const side = (q, oo) => (q.e.sx + q.e.dx * q.s + q.e.rx * oo - fx) * far.e.rx + (q.e.sz + q.e.dz * q.s + q.e.rz * oo - fz) * far.e.rz;
+      const fo = (far.e.sx + far.e.dx * far.s - fx) * far.e.rx + (far.e.sz + far.e.dz * far.s - fz) * far.e.rz; // (0: far's own line)
+      const b = [side(near, near.o0) - fo, side(near, near.o1) - fo];
+      const o0 = far.o0, o1 = far.o1;
+      far.o0 = Math.max(o0 - 3, Math.min(o0, ...b));
+      far.o1 = Math.min(o1 + 3, Math.max(o1, ...b));
+      if (intrusion(far) > 0) { far.o0 = o0; far.o1 = o1; }
+    }
+  }
+  for (let i = clear.length - 1; i >= 0; i--) if (clear[i].gone) clear.splice(i, 1);
+  clear.sort((a, b) => (b.mapped - a.mapped) || (b.o1 - b.o0) - (a.o1 - a.o0));
+  const kept = [];
+  for (const w of clear) {
+    let keep = true;
+    for (const k of kept) {
+      if (overlapArea(walkCorners(w), walkCorners(k)) < 0.05) continue;
+      const cos = Math.abs(w.e.rx * k.e.rx + w.e.rz * k.e.rz);
+      if (cos > Math.cos(25 * Math.PI / 180)) {
+        // in line: k reaches across w's curbs too (by no more than 3 m a side, and not onto an island)
+        const lateral = (o) => (w.e.sx + w.e.dx * w.s + w.e.rx * o - k.e.sx) * k.e.rx + (w.e.sz + w.e.dz * w.s + w.e.rz * o - k.e.sz) * k.e.rz;
+        const a = lateral(w.o0), b = lateral(w.o1), o0 = k.o0, o1 = k.o1;
+        k.o0 = Math.max(o0 - 3, Math.min(o0, a, b));
+        k.o1 = Math.min(o1 + 3, Math.max(o1, a, b));
+        if (intrusion(k) > 0) { k.o0 = o0; k.o1 = o1; }
+        keep = false;
+        break;
+      }
+      // across: w cut back from whichever end runs into k, the least that clears it
+      const len = w.o1 - w.o0;
+      let best = null;
+      for (const side of [0, 1]) {
+        const t = { ...w };
+        for (let cut = 0.25; cut < len; cut += 0.25) {
+          if (side) t.o1 = w.o1 - cut; else t.o0 = w.o0 + cut;
+          if (overlapArea(walkCorners(t), walkCorners(k)) < 0.05) { if (!best || cut < best.cut) best = { cut, o0: t.o0, o1: t.o1 }; break; }
+        }
+      }
+      if (!best || best.cut > len * 0.6 || len - best.cut < 2.5) { keep = false; break; }
+      w.o0 = best.o0;
+      w.o1 = best.o1;
+    }
+    if (keep) kept.push(w);
+  }
+  return kept;
+}
+
 function buildRoadPaint(scene, network, sharedBuilder = null) {
   const builder = sharedBuilder || createRoadPaintChunkBuilder('RoadMarkings');
   const lines = [];
@@ -360,19 +512,32 @@ function buildRoadPaint(scene, network, sharedBuilder = null) {
     return (n.in || []).some((e) => e.control === 'stop' && e.dx * f.dx + e.dz * f.dz > 0.9);
   };
 
-  // A crosswalk at the end of e by node: where a painted crossing is mapped there, not where an unpainted one is,
-  // and where nothing is said, only at traffic lights. Lamp: and not on a leg with no crossing mapped at a light whose
-  // other legs have theirs: there the map's crossings are the junction's, and the bare leg is one people don't cross
-  // (Fuller Rd, Stadium Blvd: the arterial's own legs left bare where the side street's are painted)
-  const paintedEnd = (e, s, node) => {
-    const [x, z] = at(e, s, 0);
-    const near = crossingsNear(x, z, e.half + 5);
-    for (const c of near) c.used = true;
-    if (near.some((c) => c.marked === 1)) return true;
-    if (near.some((c) => c.marked === 0)) return false;
-    if (!near.length && crossingsNear(node.x, node.z, 40).length >= 2) return false;
-    return signalled(node);
+  // Lamp: the crosswalks are gathered first ({ e, s, o0, o1, mapped }: across e at s, from o0 to o1 to the right of
+  // its centre line, and whether a painted crossing on the map is what put it there) and painted once they're settled
+  // with each other and with the roundabouts' islands (settleCrosswalks, below)
+  const walks = [];
+  const ends = []; // the intersections' ends that might have one: { e, s, node, near: the map's crossings by it, mine }
+  // Lamp: at a roundabout a crossing is set back from the ring, a car's length or so up its approach, where the
+  // map has it (Nixon at Meade, at Traver): one mapped more than 4 m back from where the approach's crosswalk would be,
+  // and where one between junctions could be painted, is left to be painted there (mid-block, below), not pulled
+  // forward onto the ring
+  const setBack = (e, s, node, c) => {
+    if (!islandsNear(node.x, node.z, 6).length || e.len < CROSSWALK * 2 + 4) return false;
+    const sc = (c.x - e.sx) * e.dx + (c.z - e.sz) * e.dz, oc = (c.x - e.sx) * e.rx + (c.z - e.sz) * e.rz;
+    return Math.abs(sc - s) > 4 && sc >= CROSSWALK + 2 && sc <= e.len - CROSSWALK - 2 && Math.abs(oc) <= e.half + 1;
   };
+  const endCandidate = (e, s, node) => {
+    const [x, z] = at(e, s, 0);
+    const near = crossingsNear(x, z, e.half + 5).filter((c) => !setBack(e, s, node, c));
+    for (const c of near) c.used = true;
+    ends.push({ e, s, node, near, mine: [] });
+  };
+  // Lamp: a roundabout's ring is no place for a crosswalk: an edge both of whose junctions are on the ring (Traver
+  // Blvd's chords round Nixon's island) gets none, its crossings are its approaches'
+  const islands = [];
+  for (let i = 0; i < ROUNDABOUTS.length; i += 3) islands.push({ x: ROUNDABOUTS[i], z: ROUNDABOUTS[i + 1], r: ROUNDABOUTS[i + 2], apron: islandOf(ROUNDABOUTS[i + 2]).apron });
+  const islandsNear = (x, z, d) => islands.filter((o) => Math.hypot(o.x - x, o.z - z) < o.r + d);
+  const onRing = (e) => islandsNear(e.from.x, e.from.z, 4).some((o) => Math.hypot(o.x - e.to.x, o.z - e.to.z) < o.r + 4);
 
   // The one or two directed edges of each road between a pair of intersections
   const roads = new Map();
@@ -509,12 +674,11 @@ function buildRoadPaint(scene, network, sharedBuilder = null) {
       across(f, f.len - 0.35, left + 0.1, f.half - 0.1, 0.45, WHITE);
     }
 
-    // Continental crosswalks curb to curb, between the stop lines and the intersections at both ends
-    if (!e.from.shape && e.cls !== 0 && paintedEnd(e, -CROSSWALK / 2, e.from)) {
-      across(e, -CROSSWALK / 2, -e.half, e.half, CROSSWALK - 0.3, WHITE, 1.2, 0.5);
-    }
-    if (!e.to.shape && e.cls !== 0 && paintedEnd(e, e.len + CROSSWALK / 2, e.to)) {
-      across(e, e.len + CROSSWALK / 2, -e.half, e.half, CROSSWALK - 0.3, WHITE, 1.2, 0.5);
+    // Continental crosswalks curb to curb, between the stop lines and the intersections at both ends (which of them
+    // are painted is settled below, once every end's been seen)
+    if (e.cls !== 0 && !onRing(e)) {
+      if (!e.from.shape) endCandidate(e, -CROSSWALK / 2, e.from);
+      if (!e.to.shape) endCandidate(e, e.len + CROSSWALK / 2, e.to);
     }
 
     for (const [end, node] of [[0, e.from], [1, e.to]]) {
@@ -575,9 +739,35 @@ function buildRoadPaint(scene, network, sharedBuilder = null) {
     if (arrowSpots.length) scene.add(laneWords(arrowSpots));
   }
 
+  // A crosswalk at an intersection's end: where a painted crossing is mapped there, not where an unpainted one is,
+  // and where nothing is said, only at traffic lights. Lamp: and not on a leg with no crossing mapped at a light whose
+  // other legs have theirs: there the map's crossings are the junction's, and the bare leg is one people don't cross
+  // (Fuller Rd, Stadium Blvd: the arterial's own legs left bare where the side street's are painted). Lamp: each of
+  // the map's crossings is one end's, the end whose crosswalk it's nearest (along the street from the crosswalk's
+  // line, and out past its curbs), not every end it's near: one at a corner painted both legs, one by a divided
+  // road's two roadways both of them (E Medical Center Dr at Simpson, Eisenhower at Stone School)
+  {
+    const strayFrom = (w, c) => {
+      const ds = (c.x - w.e.sx) * w.e.dx + (c.z - w.e.sz) * w.e.dz - w.s;
+      const o = (c.x - w.e.sx) * w.e.rx + (c.z - w.e.sz) * w.e.rz;
+      return Math.hypot(ds, Math.max(0, Math.abs(o) - w.e.half));
+    };
+    const owner = new Map();
+    for (const w of ends) for (const c of w.near) if (!owner.has(c) || strayFrom(w, c) < strayFrom(owner.get(c), c)) owner.set(c, w);
+    for (const [c, w] of owner) w.mine.push(c);
+    for (const w of ends) {
+      let paint;
+      if (w.mine.some((c) => c.marked === 1)) paint = true;
+      else if (w.mine.some((c) => c.marked === 0)) paint = false;
+      else if (!w.mine.length && crossingsNear(w.node.x, w.node.z, 40).length >= 2) paint = false;
+      else paint = signalled(w.node);
+      if (paint) walks.push({ e: w.e, s: w.s, o0: -w.e.half, o1: w.e.half, mapped: w.mine.length > 0, end: w.s < 0 ? 0 : 1 });
+    }
+  }
+
   // Lamp: painted crossings mid-block (by a school, a park path, a campus walk), wherever one wasn't an intersection's
   for (const [e] of roads.values()) {
-    if (e.len < CROSSWALK * 2 + 4) continue;
+    if (e.len < CROSSWALK * 2 + 4 || onRing(e)) continue;
     const [mx, mz] = at(e, e.len / 2, 0);
     for (const c of crossingsNear(mx, mz, e.len / 2 + e.half)) {
       if (c.used || c.marked !== 1) continue;
@@ -585,9 +775,12 @@ function buildRoadPaint(scene, network, sharedBuilder = null) {
       const o = (c.x - e.sx) * e.rx + (c.z - e.sz) * e.rz;
       if (s < CROSSWALK + 2 || s > e.len - CROSSWALK - 2 || Math.abs(o) > e.half + 1) continue;
       c.used = true;
-      across(e, s, -e.half, e.half, CROSSWALK - 0.3, WHITE, 1.2, 0.5);
+      walks.push({ e, s, o0: -e.half, o1: e.half, mapped: true, end: -1 });
     }
   }
+  const settled = settleCrosswalks(walks, islandsNear);
+  for (const w of settled) across(w.e, w.s, w.o0, w.o1, CROSSWALK - 0.3, WHITE, 1.2, 0.5);
+  if (!sharedBuilder) console.info(`[road paint] ${settled.length} crosswalks (${walks.length} before settling them with each other and the roundabouts)`);
 
   // At a simple bend, corresponding offset lines meet at a bounded miter, without an intersection-sized gap.
   for (const roadsAtBend of bends.values()) {

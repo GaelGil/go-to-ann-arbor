@@ -2861,6 +2861,7 @@ function createRoadSurfaceMaterial() {
   })();
 
   mat.userData.snow = 0.18; // plowed: only a little slush (snow-cover.js)
+  mat.userData.plowed = true; // the plowed streets' one slush field, as the brick and concrete and the paint have it
   return mat;
 }
 
@@ -2920,7 +2921,8 @@ function createRoadPaintMaterial() {
   // Lamp: and worn as Ann Arbor's paint is a year or two after it's laid: thinner in patches a few metres across
   // wherever it's seen from (not only close up), the asphalt showing through, the freshest only a little short of solid
   const patchy = smoothstep(0.25, 0.75, noise2D(xz.mul(0.13).add(5.3)));
-  mat.opacityNode = dashes.mul(varying(float(1.0).div(widen))).mul(smoothstep(0.1, 0.6, wear).mul(0.28).add(0.3).add(patchy.mul(0.26))).mul(distFade);
+  mat.opacityNode = min(dashes.mul(varying(float(1.0).div(widen))).mul(smoothstep(0.1, 0.6, wear).mul(0.28).add(0.3).add(patchy.mul(0.26)))
+    .mul(mix(float(1.0), float(1.45), attribute('roadFrame', 'vec4').w)), 1.0).mul(distFade);
 
   // Standing-water puddle mask is zero when uRoadWetness <= 0.1 (e.g. midday); evaluate once and share across channels
   const puddle = Fn(() => {
@@ -2931,13 +2933,21 @@ function createRoadPaintMaterial() {
     return p;
   })();
   const film = smoothstep(0.2, 0.8, cityUniforms.uRoadWetness);
+  // Lamp: where the strip lies on a concrete street (brick-streets.js frameAt: x across the street, y its half width,
+  // z how far its slush follows the street's lanes, w 1 on concrete), whiter and fuller, as fresh thermoplastic stands
+  // out on pale cement; on the dark asphalt and the brick as before
+  const frame = attribute('roadFrame', 'vec4');
+  const pale = frame.w;
   // (a little short of white: weathered, dusty paint)
-  mat.colorNode = vec3(mix(float(0.84), float(0.6), puddle).mul(mix(float(1.0), float(0.86), film)));
+  mat.colorNode = vec3(mix(float(0.84), float(0.6), puddle).mul(mix(float(1.0), float(0.86), film)).mul(mix(float(1.0), float(1.13), pale)));
   mat.roughnessNode = mix(mix(float(0.62), float(0.42), film), float(0.2), puddle);
   mat.aoNode = groundSkyAONode();
 
   _roadPaintMaterial = mat;
   mat.userData.snow = 0.18;
+  // the street's slush lies over its paint as over the street, its tire tracks clear across a crosswalk too
+  mat.userData.plowed = true;
+  mat.userData.roadFrame = frame;
   return mat;
 }
 
@@ -4599,6 +4609,8 @@ export {
   createTreeGrateMaterial,
   createRoadSurfaceMaterial,
   createRoadPaintMaterial,
+  roadPuddleField,
+  roadWetMasks,
   createSidewalkMaterial,
   createDrivewayMaterials,
   createCurbMaterial,

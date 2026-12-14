@@ -682,6 +682,49 @@ function streetDeck(g, r, b, gh) {
       return Math.max(cap, least);
     });
   }
+  // (Lamp) an approach never runs on into a junction: where its street meets another at the deck's level near an end
+  // (a road joining or crossing it there, terrain.js joinGaps), the deck comes down to meet the ground short of that
+  // road's far curb, as steeply as it must (6% to 10%) without lowering anything it clears. E Medical Center Dr's bridge
+  // over the railway, carried north along its street at 6% as the ground rose toward Fuller Rd, never met it: its deck
+  // ran on through the junction 0.1 to 0.6 m over the road and 7 m into Maiden Ln, its parapet a pale wall by the
+  // crosswalk. Points past that are on the ground, and cut off below
+  const joins = joinGaps(m.S, m.L, m.H, m.G, name, b.overpass?.over || [], b.w / 2 + 1.5);
+  const critical = m.S.map((_, i) => m.wet[i] || m.overRoad[i] || m.overRail[i]);
+  for (const atStart of [true, false]) {
+    const total = m.L.at(-1), along = (l) => (atStart ? l : total - l); // metres in from this end
+    const firstCritical = Math.min(...m.L.map((l, i) => (critical[i] ? along(l) : Infinity)));
+    // the far edge (from this end) of the junctions on its low approach, short of all it clears
+    let edge = -Infinity;
+    for (const [, from, to] of joins) {
+      const near = Math.min(along(from), along(to)), far = Math.max(along(from), along(to)) + 1;
+      if (near > 40 || far >= firstCritical - 4) continue;
+      if (m.L.some((l, i) => along(l) <= far && m.H[i] - m.G[i] > 1.5)) continue; // (passing over it, not a junction)
+      edge = Math.max(edge, far);
+    }
+    if (edge === -Infinity) continue;
+    // (its first point past that edge, from this end)
+    let k = -1;
+    for (let q = 0; q < m.L.length && k < 0; q++) {
+      const i = atStart ? q : m.L.length - 1 - q;
+      if (along(m.L[i]) >= edge) k = i;
+    }
+    if (k < 0 || m.H[k] - m.G[k] <= 0.15) continue;
+    const capped = (grade) => m.H.map((h, i) => {
+      const d = along(m.L[i]) - along(m.L[k]);
+      if (d <= 0) return m.G[i];
+      const [x, zz] = m.S[i], least = digAt(r, x, zz) > 0.02 ? levelAt(r, x, zz) + 2.6 : m.G[i];
+      return Math.max(Math.min(h, m.G[k] + grade * d), least);
+    });
+    for (let grade = GRADE; grade <= STEEP_END + 1e-6; grade += 0.005) {
+      const H = capped(grade);
+      if (H.some((h, i) => critical[i] && h < m.H[i] - 1e-6)) continue;
+      console.log(`[terrain] ${name}'s deck comes down at ${Math.round(grade * 1000) / 10}% to meet the ground short of the junction at (${m.S[k].map(Math.round)}), ${Math.round(along(m.L[k]))} m in from its end`);
+      m.H = H;
+      edge = Infinity;
+      break;
+    }
+    if (edge !== Infinity) console.log(`[terrain] ${name}'s deck still runs into the junction at (${m.S[k].map(Math.round)}): it can't come down by it at 10%`);
+  }
   // the ends cut back to the last point still standing over the ground
   let a = 0, z = m.S.length - 1;
   while (a + 2 < z && m.H[a + 1] - m.G[a + 1] < 0.15) a++;

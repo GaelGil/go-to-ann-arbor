@@ -460,6 +460,14 @@ back of the sidewalk, never over it, a driveway (2.6 to 7 m) to just inside the 
 the curb to the gutter. Only pieces that reach the street or a small building (a garage) are kept (back patios and
 stray bits read as dirt from above), and none in parks, whose paths are the trails; a piece that is nearly a rectangle is drawn as one, the rest simplified.
 Most are pale concrete; a quarter, and pieces over 120 m², are mid-gray blacktop.
+The city's map paves on over a street that runs through private land (Briarwood Mall's ring road, Hubbard St and
+Murfin Ave on North Campus, the condo streets), and the yards stand over the curb and sidewalk, so each piece is cut
+back to the ground behind the sidewalks of its blocks (build-annarbor.py, after the tidying): over the curb strip it
+keeps only its ways in, where its paving crosses the tree lawn no wider than 20 m along the curb, where one of
+OpenStreetMap's service drives crosses the walk (a lot's entrance gets a curb cut there), or where a driveway's curb cut
+meets it; aprons stop at their curb. A piece cut in two keeps the look the whole had (YRD1 kinds 2 to 5, `look` on its
+rings in yards.js). The red garage's drive at Oakland and Arbor (widened at the door, its walk and apron, its cut) is
+set in the build too, where yards.js once patched it by the data's fingerprint.
 Trails (`GEO.trails` `[kind, width, x, z…]`, OSM paths, footways, bike paths and tracks inside parks, woods, the
 cemetery and lawn blocks, not sidewalks or golf courses, each taking the city's Non-Motorized Routes material where 60%
 of it runs within 4 m of a line of one; plus the city's trails OSM is missing, kept 7 m off OSM's paths, 5 m off the

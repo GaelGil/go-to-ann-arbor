@@ -12,6 +12,7 @@ import { marqueeSigns } from './theater-marquees.js';
 // atlas, all the boards in two meshes (faces and their backing boxes).
 
 const CELL_W = 384, CELL_H = 60, COLS = 10, ROWS = 80; // an atlas up to 3840 x 4800: 800 signs
+const OWN_SIGNS = [[-165, 632.4], [-314.6, 74.2], [1078.8, 1536.7]];
 const BOARD_H = 0.62;
 const DEPTH = 0.1;
 // food, coffee & sweets, bars, shops, services, culture: for a sign of no known kind
@@ -99,6 +100,9 @@ function buildShopSigns(group) {
   for (let i = 0; i < count; i++) {
     let [x, z, deg, w, y, ni, cat] = list.slice(i * 7, i * 7 + 7);
     if (marqueeSigns.has(i)) continue; // (a theater's name is on its marquee: theater-marquees.js)
+    // (and the corner shops modelled by hand carry their own lettering: more-landmarks.js, Washtenaw Dairy and Argus
+    // Farm Stop on W Liberty and at 1200 Packard)
+    if (OWN_SIGNS.some(([sx, sz]) => Math.hypot(x - sx, z - sz) < 3)) continue;
     // Nickels Arcade's State St entrance is an open arch (more-landmarks.js): a sign set across it goes on the shop
     // bay south of it instead
     if (Math.hypot(x - 616.25, z - 139.75) < 3) { z = 146.15; w = Math.min(w, 4.6); }

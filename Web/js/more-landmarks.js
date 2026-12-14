@@ -1,12 +1,12 @@
 import * as THREE from 'three/webgpu';
-import { positionWorld, normalWorld, cameraPosition, vertexColor, mx_noise_float, smoothstep, step, mix, max, abs, floor, fract, float, vec3, color, attribute, clamp } from 'three/tsl';
+import { positionWorld, normalWorld, cameraPosition, vertexColor, mx_noise_float, smoothstep, step, mix, max, abs, floor, fract, float, vec3, color, attribute, clamp, texture } from 'three/tsl';
 import { builder, groundOf, strips, landmarkGlass } from './campus-landmarks.js';
 import { REAL_BUILDINGS } from './building-geodata.js';
 import { polygonContains } from './building-collision.js';
 import { groundHeight } from './terrain.js';
 import { LIFT } from './ground-lifts.js';
 import { cityUniforms } from './tsl-materials.js';
-import { XBOX, TIER } from './device-tier.js';
+import { XBOX, TIER, phoneCanvas, uploadOnce } from './device-tier.js';
 
 // Lamp: the rest of Ann Arbor's landmark buildings, modelled by hand on the city survey's own outline of each (found by
 // a point inside it, so the model stands exactly where the survey's plain block stood, which it replaces):
@@ -2238,6 +2238,902 @@ function nickelsArcade(B, T) {
   return { s, maxY: H(13.25), colliders };
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Corner shops: Washtenaw Dairy (602 S Ashley) and Argus Farm Stop (325 W Liberty; the cafe at 1200 Packard). Small
+// buildings seen close, so their walls are built round real openings (holedWall): the glass is a window into a lit room
+// behind it, never a window painted on a solid wall with a room drawn somewhere behind it. Their signs are original
+// lettering painted on a canvas (paintShopSigns), not the businesses' logos; the farm stop's say only Farm Stop (the
+// person asked that they not carry the Argus name).
+
+// a wall t thick (inward from its face) from y0 to y1, along u0..u1, built in solid pieces round its openings
+// ([u0, u1, y0, y1], heights in world metres), so each opening is a hole through it; `lining` ({ col, m }) a skin on
+// its inner face, cut round the same holes
+function holedWall(T, e, u0, u1, y0, y1, holes, t, col, m, lining) {
+  const us = [...new Set([u0, u1, ...holes.flatMap((h) => [Math.min(u1, Math.max(u0, h[0])), Math.min(u1, Math.max(u0, h[1]))])])].sort((a, b) => a - b);
+  for (let i = 0; i + 1 < us.length; i++) {
+    const a = us[i], b = us[i + 1];
+    if (b - a < 1e-3) continue;
+    const mid = (a + b) / 2;
+    const gaps = holes.filter((h) => h[0] < mid && h[1] > mid).map((h) => [h[2], h[3]]).sort((p, q) => p[0] - q[0]);
+    let y = y0;
+    const solid = [];
+    for (const [g0, g1] of gaps) { if (g0 > y) solid.push([y, g0]); y = Math.max(y, g1); }
+    if (y < y1) solid.push([y, y1]);
+    for (const [s0, s1] of solid) {
+      T.ebox(e, a, b, s0, s1, -t, 0, col, m);
+      if (lining) T.ebox(e, a, b, s0, s1, -t - 0.015, -t, lining.col, lining.m);
+    }
+  }
+}
+
+// a solid of revolution standing at (x, y, z): `prof` its [radius, height] from the bottom up, `sx`/`sz` stretching it
+function lathe(B, m, x, y, z, prof, col, n = 20, sx = 1, sz = 1) {
+  for (let i = 0; i + 1 < prof.length; i++) {
+    const [r0, y0] = prof[i], [r1, y1] = prof[i + 1];
+    for (let k = 0; k < n; k++) {
+      const a0 = (k / n) * Math.PI * 2, a1 = ((k + 1) / n) * Math.PI * 2;
+      const P = (r, h, a) => [x + Math.cos(a) * r * sx, y + h, z + Math.sin(a) * r * sz];
+      B.quad(m, P(r0, y0, a0), P(r1, y1, a0), P(r1, y1, a1), P(r0, y0, a1), col);
+    }
+  }
+}
+
+// a round rod from a to b
+function rod(B, m, a, b, r, col, n = 8) {
+  const d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], L = Math.hypot(...d);
+  if (L < 1e-4) return;
+  const w = d.map((v) => v / L), up = Math.abs(w[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+  const cr = (p, q) => [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]];
+  let u = cr(w, up);
+  const ul = Math.hypot(...u);
+  u = u.map((v) => v / ul);
+  const v = cr(w, u);
+  const at = (p, k) => { const a = (k / n) * Math.PI * 2, c = Math.cos(a) * r, s = Math.sin(a) * r; return [p[0] + u[0] * c + v[0] * s, p[1] + u[1] * c + v[1] * s, p[2] + u[2] * c + v[2] * s]; };
+  for (let k = 0; k < n; k++) B.quad(m, at(a, k), at(a, k + 1), at(b, k + 1), at(b, k), col);
+}
+
+// a polygon's flat face at height y (a floor, a ceiling)
+function flatFace(B, m, ring, y, col) {
+  const pts = [];
+  for (let i = 0; i < ring.length; i += 2) pts.push(new THREE.Vector2(ring[i], ring[i + 1]));
+  for (const [i, j, k] of THREE.ShapeUtils.triangulateShape(pts, [])) B.tri(m, [pts[i].x, y, pts[i].y], [pts[j].x, y, pts[j].y], [pts[k].x, y, pts[k].y], col);
+}
+const inRing = (ring, x, z) => {
+  let inside = false;
+  for (let i = 0, n = ring.length / 2, j = n - 1; i < n; j = i++) {
+    const xi = ring[i * 2], zi = ring[i * 2 + 1], xj = ring[j * 2], zj = ring[j * 2 + 1];
+    if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside;
+  }
+  return inside;
+};
+
+// Light thrown on a wall or the ground by a lamp after dark (additive: the wall's own colour shows through it): a soft
+// ellipse round c, its axes a and b, brightest at the middle
+function lampWash(B, c, a, b, col, n = 20) {
+  const W = B.wash, mid = col.map((v) => v * 0.4);
+  const at = (t, r) => [0, 1, 2].map((i) => c[i] + (a[i] * Math.cos(t) + b[i] * Math.sin(t)) * r);
+  for (let k = 0; k < n; k++) {
+    const t0 = (k / n) * Math.PI * 2, t1 = ((k + 1) / n) * Math.PI * 2;
+    W.pos.push(...c, ...at(t0, 0.45), ...at(t1, 0.45));
+    W.col.push(...col, ...mid, ...mid);
+    W.pos.push(...at(t0, 0.45), ...at(t0, 1), ...at(t1, 1), ...at(t0, 0.45), ...at(t1, 1), ...at(t1, 0.45));
+    W.col.push(...mid, 0, 0, 0, 0, 0, 0, ...mid, 0, 0, 0, ...mid);
+  }
+}
+
+// a sign's face: a rectangle of the sign atlas (`cell`) on the corners [bottom-left, bottom-right, top-right, top-left],
+// lit by itself after dark as much as `glow` says (a neon tube 1, a painted board under a lamp a little)
+function signFace(B, corners, cell, glow) {
+  const S = B.signs, [x, y, w, h] = SIGN_CELLS[cell];
+  const u0 = x / SIGN_W, u1 = (x + w) / SIGN_W, v0 = 1 - (y + h) / SIGN_H, v1 = 1 - y / SIGN_H;
+  const uv = [[u0, v0], [u1, v0], [u1, v1], [u0, v1]];
+  for (const k of [0, 1, 2, 0, 2, 3]) { S.pos.push(...corners[k]); S.uv.push(...uv[k]); S.glow.push(glow); }
+}
+// a sign flat on a wall, reading left to right to someone facing the wall
+function wallSign(B, e, u0, u1, y0, y1, d, cell, glow) {
+  if (e.tx * e.nz - e.tz * e.nx < 0) [u0, u1] = [u1, u0];
+  const P = (u, y) => [e.ax + e.tx * u + e.nx * d, y, e.az + e.tz * u + e.nz * d];
+  signFace(B, [P(u0, y0), P(u1, y0), P(u1, y1), P(u0, y1)], cell, glow);
+}
+
+// The signs' lettering, all on one canvas: [x, y, w, h] of each in it (each the shape of the face it goes on)
+const SIGN_W = 2048, SIGN_H = 1024;
+const SIGN_CELLS = {
+  dairyBig: [0, 0, 1024, 320], dairySmall: [1024, 0, 1024, 160], num602: [1024, 160, 256, 128],
+  neonShakes: [1280, 160, 384, 128], neonOpen: [1664, 160, 384, 128], neonIce: [0, 320, 640, 128],
+  menu: [640, 320, 768, 384], chalk: [1408, 320, 640, 320], farmStop: [0, 704, 1024, 256], cafeMenu: [1024, 704, 640, 320],
+  neonCoffee: [0, 448, 640, 128]
+};
+const PAINTED = '"Marker Felt", "Chalkboard SE", "Bradley Hand", cursive';
+function paintShopSigns() {
+  const canvas = document.createElement('canvas');
+  canvas.width = SIGN_W;
+  canvas.height = SIGN_H;
+  const c = canvas.getContext('2d');
+  const cell = (name, draw) => { const [x, y, w, h] = SIGN_CELLS[name]; c.save(); c.translate(x, y); c.beginPath(); c.rect(0, 0, w, h); c.clip(); draw(w, h); c.restore(); };
+  // the lettering fitted to a width: its size shrunk until it fits
+  const fit = (text, font, size, w) => { let s = size; c.font = font.replace('$', s); while (c.measureText(text).width > w && s > 8) c.font = font.replace('$', (s -= 2)); return s; };
+  c.textAlign = 'center';
+  c.textBaseline = 'middle';
+  // The Dairy's awnings: only the word DAIRY, in plain white serif capitals of our own (not the shop's name or its
+  // script lettering), with a thin rule under it on the big one
+  cell('dairyBig', (w, h) => {
+    c.fillStyle = '#fbf8f0';
+    fit('D A I R Y', '700 $px Georgia, serif', 170, w * 0.8);
+    c.fillText('D A I R Y', w / 2, h * 0.48);
+    c.fillRect(w * 0.3, h * 0.8, w * 0.4, 6);
+  });
+  cell('dairySmall', (w, h) => {
+    c.fillStyle = '#fbf8f0';
+    fit('D A I R Y', '700 $px Georgia, serif', 110, w * 0.7);
+    c.fillText('D A I R Y', w / 2, h * 0.55);
+  });
+  cell('num602', (w, h) => { c.fillStyle = '#fbf8f0'; c.font = '700 96px Georgia, serif'; c.fillText('602', w / 2, h * 0.55); });
+  // neon in the windows: a coloured glow round a pale tube
+  const neon = (name, text, tube, glow) => cell(name, (w, h) => {
+    const s = fit(text, '600 $px "Avenir Next", "Helvetica Neue", Arial, sans-serif', 92, w * 0.86);
+    c.lineJoin = 'round';
+    c.shadowColor = glow; c.shadowBlur = 22;
+    c.strokeStyle = glow; c.lineWidth = s * 0.11;
+    c.strokeText(text, w / 2, h / 2);
+    c.shadowBlur = 0;
+    c.strokeStyle = tube; c.lineWidth = s * 0.05;
+    c.strokeText(text, w / 2, h / 2);
+  });
+  neon('neonShakes', 'SHAKES', '#eaffd8', '#4cff5a');
+  neon('neonOpen', 'OPEN', '#ffe2dc', '#ff2a2a');
+  neon('neonIce', 'ICE CREAM', '#e2ecff', '#3a7bff');
+  neon('neonCoffee', 'COFFEE', '#fff2dc', '#ff9a2a');
+  // a menu board: a dark board, its lines in cream and its heads in pink
+  const board = (name, heads, lines, bg) => cell(name, (w, h) => {
+    c.fillStyle = bg; c.fillRect(0, 0, w, h);
+    c.strokeStyle = '#d9cfb8'; c.lineWidth = 6; c.strokeRect(10, 10, w - 20, h - 20);
+    const cols = heads.length, cw = (w - 40) / cols;
+    heads.forEach((head, k) => {
+      const x = 20 + cw * (k + 0.5);
+      c.fillStyle = '#f4a6c0'; c.font = 'italic 700 46px Georgia, serif'; c.fillText(head, x, 62);
+      c.fillStyle = '#f3ead6'; c.font = '500 32px "Avenir Next", "Helvetica Neue", Arial, sans-serif';
+      lines[k].forEach((line, i) => c.fillText(line, x, 122 + i * 44));
+    });
+  });
+  board('menu', ['Ice Cream', 'Shakes'], [['Vanilla', 'Chocolate', 'Butter Pecan', 'Mint Chip', 'Black Cherry', 'Moose Tracks'],
+    ['Malts', 'Sundaes', 'Floats', 'Cones', 'Donuts', 'Coffee']], '#2a2624');
+  board('cafeMenu', ['Coffee', 'Bakery'], [['Drip', 'Latte', 'Cappuccino', 'Tea', 'Cider'], ['Scones', 'Muffins', 'Croissants', 'Pie']], '#23302a');
+  // the farm stop's wall sign: Farm Stop painted on the yellow in brown hand lettering (a plain hand of its own: no
+  // store name, no mark)
+  cell('farmStop', (w, h) => {
+    c.fillStyle = '#4a2a16';
+    fit('Farm Stop', '700 $px ' + PAINTED, 200, w * 0.92);
+    c.fillText('Farm Stop', w / 2, h * 0.56);
+  });
+  cell('chalk', (w, h) => {
+    c.fillStyle = '#1f2421'; c.fillRect(0, 0, w, h);
+    c.strokeStyle = '#6b4a2a'; c.lineWidth = 18; c.strokeRect(9, 9, w - 18, h - 18);
+    c.fillStyle = '#f0efe6';
+    c.font = '400 58px "Chalkboard SE", ' + PAINTED;
+    c.fillText('Local farms', w / 2, h * 0.36);
+    c.font = '400 46px "Chalkboard SE", ' + PAINTED;
+    c.fillText('open every day', w / 2, h * 0.64);
+  });
+  const tex = uploadOnce(new THREE.CanvasTexture(phoneCanvas(canvas, 0.5)));
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+function shopSignMaterial() {
+  const tex = paintShopSigns();
+  const m = new THREE.MeshStandardNodeMaterial({ map: tex, alphaTest: 0.35, roughness: 0.7, side: THREE.DoubleSide });
+  m.emissiveNode = texture(tex).rgb.mul(attribute('glow', 'float')).mul(mix(float(0.25), float(2.4), smoothstep(0.35, 1.3, cityUniforms.uInteriorGlow)));
+  return m;
+}
+// Lamps' bulbs, neon tubes, a cooler's lit front: their colour, faint by day and bright after dark
+function lampMaterial() {
+  const m = new THREE.MeshStandardNodeMaterial({ roughness: 0.5, side: THREE.DoubleSide });
+  m.colorNode = vertexColor();
+  m.emissiveNode = vertexColor().mul(mix(float(0.15), float(3), smoothstep(0.35, 1.3, cityUniforms.uInteriorGlow)));
+  return m;
+}
+// A shop's lit room: its own light, the daylight in from the windows by day and the ceiling lights after dark
+function roomMaterial() {
+  const m = new THREE.MeshStandardNodeMaterial({ roughness: 0.8, side: THREE.DoubleSide });
+  m.colorNode = vertexColor();
+  m.emissiveNode = vertexColor().mul(mix(float(0.05), float(0.3), smoothstep(0.35, 1.3, cityUniforms.uInteriorGlow)));
+  return m;
+}
+// awnings, a flag: cloth, shaded smoothly round its curves
+function clothMaterial() {
+  const m = new THREE.MeshStandardNodeMaterial({ roughness: 0.85, side: THREE.DoubleSide });
+  m.colorNode = vertexColor();
+  return m;
+}
+// shop windows' glass, that you see into (on the Xbox a dark tint that glows at night)
+function shopWindowGlass() {
+  const m = new THREE.MeshStandardNodeMaterial({ color: 0xa8bcc4, roughness: 0.04, metalness: 0.55, side: THREE.DoubleSide,
+    transparent: !XBOX, opacity: XBOX ? 1 : 0.2, depthWrite: XBOX });
+  if (XBOX) m.emissiveNode = color(0xffd7a0).mul(mix(float(0.02), float(0.5), smoothstep(0.35, 1.3, cityUniforms.uInteriorGlow)));
+  return m;
+}
+function washMaterial() {
+  const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide });
+  m.colorNode = vertexColor().mul(smoothstep(0.45, 1.3, cityUniforms.uInteriorGlow));
+  m.fog = false;
+  return m;
+}
+// Masonry units in running bond, a course every `course` m and a unit every `unit`: rock-faced block (`rock` 1, its
+// face lumpy and mottled, a shade off unit to unit) or painted block (`rock` 0: only its joints show). Like the brick,
+// it settles to its plain colour with distance.
+function blockMaterial(rock) {
+  const m = new THREE.MeshStandardNodeMaterial({ roughness: 0.95, side: THREE.DoubleSide });
+  const n = normalWorld;
+  const along = mix(positionWorld.x, positionWorld.z, step(abs(n.z), abs(n.x)));
+  const y = positionWorld.y.div(0.2032), row = floor(y);
+  const u = along.div(0.4064).add(row.mul(0.5));
+  const near = float(1).sub(smoothstep(12, 40, positionWorld.distance(cameraPosition))).mul(step(abs(n.y), 0.5));
+  const joint = max(step(fract(y), rock ? 0.06 : 0.04), step(fract(u), rock ? 0.03 : 0.02)).mul(near);
+  const tone = mx_noise_float(vec3(floor(u), row, 1.5)).mul(rock ? 0.08 : 0.025).mul(near).add(1);
+  const lump = mx_noise_float(vec3(along.mul(8), positionWorld.y.mul(8), 2.5)).mul(0.13)
+    .add(mx_noise_float(vec3(along.mul(26), positionWorld.y.mul(26), 7.5)).mul(0.07)).mul(rock).mul(near).add(1);
+  m.colorNode = vertexColor().mul(tone).mul(lump).mul(float(1).sub(joint.mul(rock ? 0.38 : 0.1)));
+  return m;
+}
+
+// shop furniture and fittings, shared by the shops
+function shopKit(B, T) {
+  // a box on a wall from y0 to y1 (world heights)
+  const box = (e, u0, u1, y0, y1, d0, d1, col, m = B.stone) => T.ebox(e, u0, u1, y0, y1, d0, d1, col, m);
+  const P = (e, u, y, d) => [e.ax + e.tx * u + e.nx * d, y, e.az + e.tz * u + e.nz * d];
+  // a window in a hole u0..u1, y0..y1: see-through glass set back in the wall, a frame and `cols` lights, a sill
+  const win = (e, u0, u1, y0, y1, frame, { cols = 1, bars = [], d = -0.12, sill = [0.62, 0.61, 0.58], trim = frame } = {}) => {
+    box(e, u0, u1, y0, y1, d - 0.01, d + 0.01, [0.6, 0.68, 0.72], B.see);
+    const f = 0.07, fd = d - 0.04, fo = d + 0.04;
+    box(e, u0, u1, y0, y0 + f, fd, fo, frame);
+    box(e, u0, u1, y1 - f, y1, fd, fo, frame);
+    box(e, u0, u0 + f, y0, y1, fd, fo, frame);
+    box(e, u1 - f, u1, y0, y1, fd, fo, frame);
+    for (let k = 1; k < cols; k++) { const u = u0 + ((u1 - u0) * k) / cols; box(e, u - 0.03, u + 0.03, y0, y1, fd, fo, frame); }
+    for (const b of bars) box(e, u0, u1, y0 + b - 0.03, y0 + b + 0.03, fd, fo, frame);
+    // the jambs and head lined in the frame's colour, a thin trim round the face
+    box(e, u0 - 0.05, u0, y0, y1 + 0.05, -0.04, 0.025, trim);
+    box(e, u1, u1 + 0.05, y0, y1 + 0.05, -0.04, 0.025, trim);
+    box(e, u0 - 0.05, u1 + 0.05, y1, y1 + 0.05, -0.04, 0.025, trim);
+    if (sill) box(e, u0 - 0.1, u1 + 0.1, y0 - 0.09, y0 + 0.01, -0.06, 0.07, sill);
+  };
+  // a door in a hole: a solid panel below, `lights` [cols, rows] of glass above in stiles and rails, a knob
+  const door = (e, u0, u1, y0, y1, col, { lights = [2, 3], d = -0.2, knob = [0.78, 0.66, 0.36], panel = 0.95 } = {}) => {
+    const f = 0.11, d0 = d - 0.03, d1 = d + 0.03;
+    box(e, u0, u1, y0, y0 + panel, d0, d1, col);
+    box(e, u0, u0 + f, y0 + panel, y1, d0, d1, col);
+    box(e, u1 - f, u1, y0 + panel, y1, d0, d1, col);
+    box(e, u0, u1, y1 - f, y1, d0, d1, col);
+    box(e, u0, u1, y0 + panel, y0 + panel + 0.1, d0, d1, col);
+    const g0 = y0 + panel + 0.1, g1 = y1 - f, a = u0 + f, b = u1 - f;
+    box(e, a, b, g0, g1, d - 0.005, d + 0.005, [0.6, 0.68, 0.72], B.see);
+    for (let k = 1; k < lights[0]; k++) { const u = a + ((b - a) * k) / lights[0]; box(e, u - 0.018, u + 0.018, g0, g1, d - 0.015, d + 0.015, col); }
+    for (let k = 1; k < lights[1]; k++) { const y = g0 + ((g1 - g0) * k) / lights[1]; box(e, a, b, y - 0.018, y + 0.018, d - 0.015, d + 0.015, col); }
+    // a raised panel's moulding on the lower part
+    box(e, u0 + 0.16, u1 - 0.16, y0 + 0.14, y0 + panel - 0.12, d1, d1 + 0.015, col);
+    lathe(B, B.stone, ...P(e, u1 - 0.17, y0 + 1.0, d1), [[0.012, 0], [0.03, 0.01], [0.032, 0.03], [0.02, 0.05], [0, 0.05]].map(([r, h]) => [r, h - 0.025]), knob, 10);
+    box(e, u0 - 0.05, u0, y0, y1 + 0.05, -0.04, 0.025, col);
+    box(e, u1, u1 + 0.05, y0, y1 + 0.05, -0.04, 0.025, col);
+    box(e, u0 - 0.05, u1 + 0.05, y1, y1 + 0.05, -0.04, 0.025, col);
+    box(e, u0 - 0.02, u1 + 0.02, y0 - 0.02, y0 + 0.02, -0.3, 0.04, [0.5, 0.5, 0.48]);
+  };
+  // concrete steps up to a door from the sidewalk (at y0) to its sill (y1), and black pipe railings either side
+  const steps = (e, u0, u1, y0, y1, rails = true) => {
+    const n = Math.max(1, Math.round((y1 - y0) / 0.18)), h = (y1 - y0) / n, run = 0.3;
+    for (let k = 1; k <= n; k++) {
+      box(e, u0 - 0.25, u1 + 0.25, y0 - 0.3, y0 + h * k, 0, (n - k + 1) * run, [0.66, 0.65, 0.62]);
+      box(e, u0 - 0.25, u1 + 0.25, y0 + h * k - 0.03, y0 + h * k, (n - k + 1) * run - 0.02, (n - k + 1) * run + 0.02, [0.58, 0.57, 0.55]);
+    }
+    if (!rails || n < 2) return;
+    for (const u of [u0 - 0.18, u1 + 0.18]) {
+      const top = (d) => y1 + 0.9 - ((d - 0.1) / (n * run)) * (y1 - y0);
+      const a = P(e, u, top(0.1), 0.1), b = P(e, u, top(n * run + 0.1), n * run + 0.1);
+      rod(B, B.stone, a, b, 0.022, [0.05, 0.05, 0.05]);
+      for (const d of [0.1, n * run + 0.1]) rod(B, B.stone, P(e, u, top(d), d), P(e, u, d > 0.2 ? y0 : y1, d), 0.02, [0.05, 0.05, 0.05]);
+      rod(B, B.stone, b, P(e, u, top(n * run + 0.1) , n * run + 0.35), 0.022, [0.05, 0.05, 0.05]);
+    }
+  };
+  // a dome awning over u0..u1: its fabric a quarter ellipse from the wall at yTop out to `out` at yTop - h, closed at
+  // both ends; `label` a sign cell lettered round its front
+  const dome = (e, u0, u1, yTop, h, out, col, label, lh = 0.42) => {
+    const n = 12, prof = [];
+    for (let k = 0; k <= n; k++) { const a = (k / n) * (Math.PI / 2); prof.push([out * Math.sin(a), yTop - h + h * Math.cos(a)]); }
+    for (let k = 0; k < n; k++) {
+      const [d0, y0] = prof[k], [d1, y1] = prof[k + 1];
+      B.quad(B.cloth, P(e, u0, y0, d0), P(e, u1, y0, d0), P(e, u1, y1, d1), P(e, u0, y1, d1), col);
+      for (const u of [u0, u1]) B.tri(B.cloth, P(e, u, yTop - h, 0), P(e, u, y0, d0), P(e, u, y1, d1), col);
+    }
+    // its frame's bottom bar, and a hem
+    rod(B, B.stone, P(e, u0, yTop - h, out), P(e, u1, yTop - h, out), 0.02, col.map((v) => v * 0.7));
+    if (!label) return;
+    // the letters follow the curve up from its bottom edge (lh high), just proud of the fabric
+    const [, , w, hh] = SIGN_CELLS[label], lw = Math.min((u1 - u0) * 0.86, (lh * w) / hh), mid = (u0 + u1) / 2;
+    let a0 = mid - lw / 2, a1 = mid + lw / 2;
+    if (e.tx * e.nz - e.tz * e.nx < 0) [a0, a1] = [a1, a0];
+    const yb = yTop - h + 0.06, yt = yb + (lw * hh) / w;
+    const dAt = (y) => out * Math.sin(Math.acos(Math.min(1, Math.max(-1, (y - (yTop - h)) / h)))) + 0.012;
+    const steps_ = 4;
+    for (let k = 0; k < steps_; k++) {
+      const ya = yb + ((yt - yb) * k) / steps_, yc = yb + ((yt - yb) * (k + 1)) / steps_;
+      const [x, y, cw, ch] = SIGN_CELLS[label];
+      const S = B.signs, u_0 = x / SIGN_W, u_1 = (x + cw) / SIGN_W;
+      const va = 1 - (y + ch) / SIGN_H + (ch / SIGN_H) * (k / steps_), vc = 1 - (y + ch) / SIGN_H + (ch / SIGN_H) * ((k + 1) / steps_);
+      const c = [P(e, a0, ya, dAt(ya)), P(e, a1, ya, dAt(ya)), P(e, a1, yc, dAt(yc)), P(e, a0, yc, dAt(yc))];
+      const uv = [[u_0, va], [u_1, va], [u_1, vc], [u_0, vc]];
+      for (const q of [0, 1, 2, 0, 2, 3]) { S.pos.push(...c[q]); S.uv.push(...uv[q]); S.glow.push(0.12); }
+    }
+  };
+  // a shed awning over u0..u1: sloping from yTop at the wall down to yTop - drop at `out`, a valance at its front and
+  // closed sides, on a slim frame
+  const shed = (e, u0, u1, yTop, drop, out, col, val = 0.22) => {
+    const n = 6;
+    for (let k = 0; k < n; k++) {
+      const t0 = k / n, t1 = (k + 1) / n, s = (t) => yTop - drop * t + Math.sin(t * Math.PI) * 0.02;
+      B.quad(B.cloth, P(e, u0, s(t0), out * t0), P(e, u1, s(t0), out * t0), P(e, u1, s(t1), out * t1), P(e, u0, s(t1), out * t1), col);
+      for (const u of [u0, u1]) B.tri(B.cloth, P(e, u, yTop, 0), P(e, u, s(t0), out * t0), P(e, u, s(t1), out * t1), col);
+    }
+    B.quad(B.cloth, P(e, u0, yTop - drop, out), P(e, u1, yTop - drop, out), P(e, u1, yTop - drop - val, out), P(e, u0, yTop - drop - val, out), col);
+    const dark = [0.08, 0.09, 0.09];
+    rod(B, B.stone, P(e, u0, yTop - drop - 0.01, out - 0.02), P(e, u1, yTop - drop - 0.01, out - 0.02), 0.018, dark);
+    for (const u of [u0 + 0.05, u1 - 0.05]) rod(B, B.stone, P(e, u, yTop - 0.02, 0), P(e, u, yTop - drop - 0.02, out - 0.02), 0.015, dark);
+  };
+  // a gooseneck lamp from the wall at (u, y): its arm out and over, a shade (enamel `col`) and a bulb, and the light it
+  // throws back on the wall after dark
+  const gooseneck = (e, u, y, col, reach = 0.55, wash = true) => {
+    const pts = [[0, 0], [0.12, 0.14], [0.3, 0.2], [reach - 0.08, 0.14], [reach, 0.02]];
+    for (let k = 0; k + 1 < pts.length; k++) rod(B, B.stone, P(e, u, y + pts[k][1], pts[k][0]), P(e, u, y + pts[k + 1][1], pts[k + 1][0]), 0.018, col);
+    box(e, u - 0.06, u + 0.06, y - 0.08, y + 0.08, 0, 0.03, col);
+    const [x, yy, z] = P(e, u, y - 0.02, reach);
+    lathe(B, B.stone, x, yy, z, [[0.24, -0.13], [0.2, -0.1], [0.13, -0.04], [0.06, 0.02], [0.03, 0.05], [0, 0.06]], col, 18);
+    lathe(B, B.lit, x, yy, z, [[0, -0.12], [0.05, -0.1], [0.05, -0.04], [0, -0.03]], [1, 0.86, 0.6], 10);
+    if (wash) lampWash(B, P(e, u, y - 0.55, 0.03), [e.tx * 1.5, 0, e.tz * 1.5], [0, 1.0, 0], [0.13, 0.095, 0.055]);
+  };
+  // lights strung between hooks (world points), sagging `sag` between each pair, a warm bulb every ~0.45 m
+  const string = (hooks, sag = 0.22) => {
+    for (let i = 0; i + 1 < hooks.length; i++) {
+      const a = hooks[i], b = hooks[i + 1], L = Math.hypot(b[0] - a[0], b[2] - a[2]), n = Math.max(2, Math.round(L / 0.45));
+      const at = (t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t - sag * 4 * t * (1 - t), a[2] + (b[2] - a[2]) * t];
+      for (let k = 0; k < n; k++) {
+        rod(B, B.stone, at(k / n), at((k + 1) / n), 0.006, [0.05, 0.05, 0.05], 4);
+        const [x, y, z] = at((k + 0.5) / n);
+        lathe(B, B.lit, x, y - 0.09, z, [[0, 0], [0.028, 0.02], [0.03, 0.05], [0.015, 0.08], [0.015, 0.09], [0, 0.09]], [1, 0.78, 0.42], 8);
+      }
+    }
+  };
+  // a picnic table (its long axis along (ax, az)) on the ground at y
+  const picnic = (x, z, ax, az, y, col, L = 1.8) => {
+    const bx = -az, bz = ax, Q = (a, b, h) => [x + ax * a + bx * b, y + h, z + az * a + bz * b];
+    const plank = (a0, a1, b0, b1, h0, h1) => {
+      const c = [Q(a0, b0, h1), Q(a1, b0, h1), Q(a1, b1, h1), Q(a0, b1, h1), Q(a0, b0, h0), Q(a1, b0, h0), Q(a1, b1, h0), Q(a0, b1, h0)];
+      for (const [p, q, r, s] of [[0, 1, 2, 3], [4, 7, 6, 5], [0, 4, 5, 1], [1, 5, 6, 2], [2, 6, 7, 3], [3, 7, 4, 0]]) B.quad(B.stone, c[p], c[q], c[r], c[s], col);
+    };
+    for (const b of [-0.3, -0.1, 0.1, 0.3]) plank(-L / 2, L / 2, b - 0.095, b + 0.095, 0.72, 0.76);
+    for (const sb of [-0.62, 0.62]) for (const b of [-0.07, 0.07]) plank(-L / 2, L / 2, sb + b - 0.065, sb + b + 0.065, 0.42, 0.455);
+    for (const a of [-L / 2 + 0.25, L / 2 - 0.25]) {
+      for (const sb of [-1, 1]) rod(B, B.stone, Q(a, sb * 0.78, 0), Q(a, sb * 0.18, 0.72), 0.04, col, 4);
+      plank(a - 0.04, a + 0.04, -0.85, 0.85, 0.38, 0.42);
+      plank(a - 0.04, a + 0.04, -0.4, 0.4, 0.68, 0.72);
+    }
+  };
+  // a clay pot of plants at (x, y, z)
+  const pot = (x, y, z, r, green = [0.2, 0.36, 0.14], flower = null) => {
+    lathe(B, B.stone, x, y, z, [[0, 0], [r * 0.7, 0], [r, r * 1.1], [r * 1.08, r * 1.15], [r * 1.08, r * 1.3], [r * 0.95, r * 1.3], [0, r * 1.2]], [0.62, 0.3, 0.18], 14);
+    lathe(B, B.stone, x, y + r * 1.2, z, [[r * 1.05, 0], [r * 1.2, r * 0.45], [r * 0.95, r * 0.95], [r * 0.4, r * 1.2], [0, r * 1.25]], green, 10);
+    if (flower) for (let k = 0; k < 5; k++) { const a = k * 1.26 + r * 7; lathe(B, B.stone, x + Math.cos(a) * r * 0.6, y + r * 2.15, z + Math.sin(a) * r * 0.6, [[0, 0], [r * 0.22, r * 0.08], [r * 0.18, r * 0.2], [0, r * 0.24]], flower, 6); }
+  };
+  return { box, P, win, door, steps, dome, shed, gooseneck, string, picnic, pot };
+}
+
+// Washtenaw Dairy (602 S Ashley at W Madison; an ice cream and donut shop here since 1934 in a building of about
+// 1910): one tall storey of rock-faced concrete block painted pale buff, a flat roof behind a low parapet with a metal
+// coping, its corner cut on the diagonal for the front door up three steps between black pipe rails, "602" over it.
+// Cobalt blue doors and window frames, every opening under a navy dome awning (lettered only DAIRY, in plain capitals of
+// our own), neon in the windows (SHAKES, OPEN, ICE CREAM), old milk cans on brackets either side of the corner,
+// a flag out from it, blue barn lamps over the awnings and a string of lights round the parapet; a block ledge of
+// potted plants under the Ashley window, white picnic tables on the Madison sidewalk. Inside, seen through its glass:
+// the black and white tiled shop, the dipping cabinet of tubs, the donut case, the back counter and the menu boards,
+// lit after dark. (As the reference photos show it; the survey's outline runs on west past the shop, a back room.)
+const WD_BLOCK = [0.79, 0.76, 0.68];
+const WD_BLUE = [0.06, 0.2, 0.58];
+const WD_NAVY = [0.06, 0.09, 0.22];
+const WD_COPING = [0.6, 0.61, 0.62];
+const WD_PLASTER = [0.82, 0.76, 0.64];
+function washtenawDairy(B, T) {
+  const s = surveyAt(-166, 641);
+  if (!s) return null;
+  const K = shopKit(B, T), { box, P } = K;
+  const g = groundOf(s.ring) - 0.3, Y = (y) => g + y;
+  const NW = [-181, 633], NE = [-151.5, 632], SE = [-151, 648.5], SW = [-180.5, 649.5];
+  const N = wallFrame(NE[0], NE[1], NW[0], NW[1], 0, -1), E = wallFrame(SE[0], SE[1], NE[0], NE[1], 1, 0);
+  const S = wallFrame(SE[0], SE[1], SW[0], SW[1], 0, 1), W = wallFrame(SW[0], SW[1], NW[0], NW[1], -1, 0);
+  const CUT = 1.9;
+  const nc = [NE[0] + N.tx * CUT, NE[1] + N.tz * CUT], ec = [NE[0] - E.tx * CUT, NE[1] - E.tz * CUT];
+  const C = wallFrame(ec[0], ec[1], nc[0], nc[1], 1, -1);
+  const shell = [NW[0], NW[1], nc[0], nc[1], ec[0], ec[1], SE[0], SE[1], SW[0], SW[1]];
+  // the sidewalk in front of a door, and the floor half a metre over the highest of them (three steps up)
+  const walk = (e, u) => groundHeight(e.ax + e.tx * u + e.nx * 1.3, e.az + e.tz * u + e.nz * 1.3);
+  const doors = [[E, 3.2, 4.25], [C, C.L / 2 - 0.6, C.L / 2 + 0.6], [N, 11.6, 12.6]];
+  const FL = Math.max(...doors.map(([e, a, b]) => walk(e, (a + b) / 2))) + 0.52;
+  const TOP = FL + 3.85, PAR = TOP + 0.4, DOOR = FL + 2.2;
+  const WIN0 = FL + 0.75, WIN1 = FL + 2.45;
+
+  // the walls, holed for the doors and windows, lined inside in plaster
+  const lining = { col: WD_PLASTER, m: B.room };
+  const wall = (e, u0, u1, holes) => holedWall(T, e, u0, u1, g - 0.4, PAR, holes, 0.3, WD_BLOCK, B.rock, lining);
+  const EH = [[3.2, 4.25, FL, DOOR], [7.0, 11.2, WIN0, WIN1]];
+  const NH = [[3.0, 6.4, WIN0, WIN1], [7.6, 10.0, WIN0, WIN1], [11.6, 12.6, FL, DOOR]];
+  const CH = [[C.L / 2 - 0.6, C.L / 2 + 0.6, FL, DOOR + 0.05]];
+  wall(E, 0, E.L - CUT, EH);
+  wall(N, CUT, N.L, NH);
+  wall(C, 0, C.L, CH);
+  wall(S, 0, S.L, []);
+  wall(W, 0, W.L, []);
+  // the parapet's metal coping, and the roof behind it
+  for (const [e, u0, u1] of [[E, 0, E.L - CUT], [N, CUT, N.L], [C, 0, C.L], [S, 0, S.L], [W, 0, W.L]]) {
+    box(e, u0 - 0.04, u1 + 0.04, PAR, PAR + 0.06, -0.36, 0.05, WD_COPING);
+    box(e, u0 - 0.04, u1 + 0.04, PAR - 0.12, PAR + 0.06, 0.03, 0.06, WD_COPING);
+  }
+  const inner = insetRing(shell, 0.3);
+  B.prism(inner, TOP - 0.25, TOP, [0.3, 0.3, 0.31]);
+  // rooftop: a condensing unit and vent stacks, back from the streets
+  B.box(-174.5, -172.6, TOP, TOP + 0.95, 639, 640.4, [0.64, 0.65, 0.64]);
+  lathe(B, B.stone, -173.55, TOP + 0.95, 639.7, [[0.5, 0], [0.5, 0.02], [0, 0.02]], [0.2, 0.2, 0.21], 16, 1, 1.2);
+  for (const [x, z] of [[-168, 645], [-176, 636]]) lathe(B, B.stone, x, TOP, z, [[0.08, 0], [0.08, 0.6], [0.11, 0.62], [0.11, 0.7], [0, 0.7]], [0.45, 0.46, 0.47], 10);
+
+  // the shop inside: plaster, a ceiling with its lights, a tiled floor, its back wall closing off the back room
+  flatFace(B, B.room, inner, FL - 0.02, [0.86, 0.85, 0.82]);
+  flatFace(B, B.room, inner, TOP - 0.3, [0.84, 0.81, 0.74]);
+  const PX = -162;
+  for (let x = PX; x < -151.2; x += 0.5) for (let z = 632; z < 649; z += 0.5) {
+    if ((Math.round((x - PX) / 0.5) + Math.round(z / 0.5)) % 2) continue;
+    if (![[x, z], [x + 0.5, z], [x, z + 0.5], [x + 0.5, z + 0.5]].every(([a, b]) => inRing(inner, a, b))) continue;
+    B.box(x, x + 0.5, FL - 0.02, FL - 0.012, z, z + 0.5, [0.08, 0.08, 0.08], B.room);
+  }
+  B.box(PX - 0.15, PX, FL, TOP - 0.3, 632.5, 648.7, WD_PLASTER, B.room);
+  for (const [x, z] of [[-155, 636], [-155, 641.5], [-155, 646], [-159, 638.5], [-159, 644]]) B.box(x - 0.6, x + 0.6, TOP - 0.32, TOP - 0.3, z - 0.3, z + 0.3, [1, 0.96, 0.86], B.lit);
+  // the dipping cabinet: white, its sloped glass over two rows of tubs
+  B.box(-158.6, -157.7, FL, FL + 0.95, 636.2, 646, [0.93, 0.93, 0.91], B.room);
+  B.box(-158.6, -157.68, FL + 0.08, FL + 0.18, 636.2, 646, [0.5, 0.5, 0.52], B.room);
+  const TUBS = [[0.96, 0.92, 0.8], [0.36, 0.2, 0.12], [0.72, 0.92, 0.76], [0.96, 0.66, 0.74], [0.86, 0.62, 0.32], [0.6, 0.2, 0.34], [0.9, 0.84, 0.5]];
+  for (let k = 0; k < 28; k++) {
+    const z = 636.45 + (k % 14) * 0.68, x = k < 14 ? -158.35 : -157.98;
+    B.box(x - 0.16, x + 0.16, FL + 0.95, FL + 1.04, z - 0.27, z + 0.27, TUBS[(k * 3) % TUBS.length], B.room);
+  }
+  for (const z of [636.2, 646]) B.tri(B.room, [-158.6, FL + 1.4, z], [-157.7, FL + 0.95, z], [-158.6, FL + 0.95, z], [0.9, 0.9, 0.9]);
+  B.quad(B.see, [-157.7, FL + 0.95, 636.2], [-157.7, FL + 0.95, 646], [-158.35, FL + 1.4, 646], [-158.35, FL + 1.4, 636.2], [0.6, 0.68, 0.72]);
+  // the donut case on its wooden counter, glazed, frosted and chocolate rings on two shelves
+  B.box(-158.6, -157.7, FL, FL + 0.95, 633.5, 635.6, [0.44, 0.28, 0.16], B.room);
+  B.box(-158.55, -157.75, FL + 0.95, FL + 1.5, 633.55, 635.55, [0.6, 0.68, 0.72], B.see);
+  B.box(-158.5, -157.8, FL + 1.2, FL + 1.21, 633.6, 635.5, [0.85, 0.85, 0.85], B.room);
+  const DONUT = [[0.62, 0.38, 0.18], [0.92, 0.56, 0.66], [0.3, 0.17, 0.1]];
+  for (let k = 0; k < 16; k++) {
+    const sh = k < 8 ? FL + 0.96 : FL + 1.215, z = 633.8 + (k % 4) * 0.48, x = -158.3 + ((k >> 2) % 2) * 0.32;
+    lathe(B, B.room, x, sh, z, [[0.03, 0.015], [0.045, 0], [0.065, 0.006], [0.075, 0.025], [0.065, 0.042], [0.045, 0.048], [0.03, 0.035], [0.03, 0.015]], DONUT[k % 3], 12);
+  }
+  // the back counter, its shake mixers, and the menu boards over it
+  B.box(PX, PX + 0.65, FL, FL + 0.92, 633, 648, [0.62, 0.64, 0.66], B.room);
+  for (const z of [637.5, 638.1, 638.7]) {
+    B.box(PX + 0.1, PX + 0.3, FL + 0.92, FL + 1.38, z - 0.08, z + 0.08, [0.82, 0.82, 0.8], B.room);
+    lathe(B, B.room, PX + 0.35, FL + 0.95, z, [[0.06, 0], [0.07, 0.2], [0, 0.2]], [0.78, 0.8, 0.82], 10);
+  }
+  for (const z of [635.6, 638.2, 640.8]) signFace(B, [[PX + 0.01, FL + 1.75, z + 1.15], [PX + 0.01, FL + 1.75, z - 1.15], [PX + 0.01, FL + 2.9, z - 1.15], [PX + 0.01, FL + 2.9, z + 1.15]], 'menu', 0.35);
+
+  // Ashley St: the side door up its steps, the big window over a block ledge of pots, neon in it
+  const swE = walk(E, 3.7) - g, swEw = walk(E, 9) - g;
+  K.door(E, 3.2, 4.25, FL, DOOR, WD_BLUE);
+  K.steps(E, 3.2, 4.25, g + swE, FL);
+  K.win(E, 7.0, 11.2, WIN0, WIN1, WD_BLUE, { cols: 2 });
+  box(E, 6.6, 11.6, g + swEw - 0.2, g + swEw + 0.48, 0, 0.42, WD_BLOCK, B.rock);
+  box(E, 6.56, 11.64, g + swEw + 0.48, g + swEw + 0.54, -0.02, 0.46, [0.68, 0.67, 0.64]);
+  for (const [u, fl] of [[7.0, [0.9, 0.3, 0.4]], [8.6, null], [10.1, [0.95, 0.85, 0.3]], [11.2, [0.9, 0.5, 0.6]]]) K.pot(...P(E, u, g + swEw + 0.54, 0.22), 0.17, [0.22, 0.38, 0.15], fl);
+  wallSign(B, E, 7.25, 8.95, WIN0 + 0.75, WIN0 + 1.32, -0.24, 'neonShakes', 1);
+  wallSign(B, E, 9.35, 11.0, WIN0 + 0.75, WIN0 + 1.3, -0.24, 'neonOpen', 1);
+  // Madison St: two windows (ICE CREAM in the first) and a door to the back room
+  const swN = walk(N, 12.1) - g;
+  K.win(N, 3.0, 6.4, WIN0, WIN1, WD_BLUE, { cols: 2 });
+  K.win(N, 7.6, 10.0, WIN0, WIN1, WD_BLUE);
+  K.door(N, 11.6, 12.6, FL, DOOR, WD_BLUE);
+  K.steps(N, 11.6, 12.6, g + swN, FL);
+  wallSign(B, N, 3.4, 6.0, WIN0 + 0.7, WIN0 + 1.22, -0.24, 'neonIce', 1);
+  // the corner: its door up three steps, 602 over it on a blue panel
+  const swC = walk(C, C.L / 2) - g;
+  K.door(C, C.L / 2 - 0.6, C.L / 2 + 0.6, FL, DOOR + 0.05, WD_BLUE, { lights: [3, 3] });
+  K.steps(C, C.L / 2 - 0.6, C.L / 2 + 0.6, g + swC, FL);
+  box(C, C.L / 2 - 0.62, C.L / 2 + 0.62, DOOR + 0.1, DOOR + 0.52, 0, 0.04, WD_BLUE);
+  wallSign(B, C, C.L / 2 - 0.36, C.L / 2 + 0.36, DOOR + 0.14, DOOR + 0.5, 0.045, 'num602', 0.3);
+  // navy dome awnings over every opening, lettered over the corner and the big windows
+  K.dome(C, C.L / 2 - 0.95, C.L / 2 + 0.95, DOOR + 1.35, 0.8, 1.0, WD_NAVY, 'dairyBig', 0.62);
+  K.dome(E, 3.0, 4.45, DOOR + 0.85, 0.7, 0.85, WD_NAVY, null);
+  K.dome(E, 6.8, 11.4, WIN1 + 0.85, 0.75, 0.95, WD_NAVY, 'dairySmall', 0.36);
+  K.dome(N, 2.8, 6.6, WIN1 + 0.85, 0.75, 0.95, WD_NAVY, 'dairySmall', 0.36);
+  K.dome(N, 7.4, 10.2, WIN1 + 0.85, 0.75, 0.95, WD_NAVY, null);
+  K.dome(N, 11.4, 12.8, DOOR + 0.85, 0.7, 0.85, WD_NAVY, null);
+  // blue barn lamps over the awnings
+  const LAMP = [0.1, 0.24, 0.55];
+  for (const [e, u] of [[E, 3.72], [E, 8.0], [E, 10.2], [N, 4.7], [N, 8.8], [N, 12.1]]) K.gooseneck(e, u, TOP - 0.05, LAMP, 0.5);
+  // old milk cans on brackets either side of the corner
+  const can = [[0, 0], [0.15, 0], [0.165, 0.03], [0.165, 0.4], [0.15, 0.47], [0.09, 0.56], [0.08, 0.64], [0.105, 0.66], [0.105, 0.7], [0, 0.7]];
+  for (const [e, u] of [[E, E.L - CUT - 0.55], [N, CUT + 0.55]]) {
+    box(e, u - 0.22, u + 0.22, FL + 0.82, FL + 0.87, 0, 0.38, [0.1, 0.1, 0.1]);
+    rod(B, B.stone, P(e, u, FL + 0.6, 0.01), P(e, u, FL + 0.84, 0.34), 0.015, [0.1, 0.1, 0.1]);
+    lathe(B, B.stone, ...P(e, u, FL + 0.87, 0.2), can, [0.6, 0.62, 0.6], 18);
+    lathe(B, B.stone, ...P(e, u, FL + 1.25, 0.2), [[0.166, 0], [0.17, 0.02], [0.166, 0.04]], [0.48, 0.5, 0.48], 18);
+  }
+  // the flag on its pole, out and up from the corner over the awning
+  const fb = P(C, C.L / 2, PAR - 0.25, 0.05), dir = [C.nx * 0.82, 0.57, C.nz * 0.82], LEN = 2.3;
+  const ft = [fb[0] + dir[0] * LEN, fb[1] + dir[1] * LEN, fb[2] + dir[2] * LEN];
+  rod(B, B.stone, fb, ft, 0.022, [0.85, 0.85, 0.82]);
+  lathe(B, B.stone, ...ft, [[0, 0], [0.04, 0.02], [0.04, 0.06], [0, 0.08]], [0.82, 0.68, 0.3], 10);
+  {
+    // hung from the pole by its top edge, 13 stripes and the canton of 50 stars at the pole's end
+    const FW = 1.45, FH = 0.76, f0 = 0.3, A = (t, v) => [fb[0] + dir[0] * (f0 + t * FW / 0.82 * 0.82), fb[1] + dir[1] * (f0 + t * FW / 0.82 * 0.82) - v * FH, fb[2] + dir[2] * (f0 + t * FW / 0.82 * 0.82)];
+    const RED = [0.68, 0.08, 0.12], WH = [0.94, 0.93, 0.9], BL = [0.08, 0.13, 0.36];
+    for (let k = 0; k < 13; k++) B.quad(B.cloth, A(0, k / 13), A(1, k / 13), A(1, (k + 1) / 13), A(0, (k + 1) / 13), k % 2 ? WH : RED);
+    const cw = 0.4, chh = 7 / 13, o = 0.004;
+    const Ao = (t, v) => { const p = A(t, v); return [p[0] + C.tx * o, p[1], p[2] + C.tz * o]; };
+    const Ai = (t, v) => { const p = A(t, v); return [p[0] - C.tx * o, p[1], p[2] - C.tz * o]; };
+    for (const Q of [Ao, Ai]) {
+      B.quad(B.cloth, Q(0, 0), Q(cw, 0), Q(cw, chh), Q(0, chh), BL);
+      for (let r = 0; r < 9; r++) for (let c = 0; c < (r % 2 ? 5 : 6); c++) {
+        const t = ((c + (r % 2 ? 1 : 0.5)) / 6) * cw, v = ((r + 0.6) / 10) * chh, st = 0.009;
+        const q = (dt, dv) => { const p = Q(t + dt, v + dv); return [p[0] + (Q === Ao ? C.tx : -C.tx) * 0.001, p[1], p[2] + (Q === Ao ? C.tz : -C.tz) * 0.001]; };
+        B.quad(B.cloth, q(-st, -st * 1.6), q(st, -st * 1.6), q(st, st * 1.6), q(-st, st * 1.6), WH);
+      }
+    }
+  }
+  // a string of lights round the parapet on the two streets
+  const hook = (e, u) => P(e, u, PAR - 0.15, 0.06);
+  const hooks = [];
+  for (let u = 15; u >= CUT; u -= 3.3) hooks.push(hook(N, u));
+  hooks.push(hook(N, CUT), hook(C, C.L / 2), hook(E, E.L - CUT));
+  for (let u = E.L - CUT - 3.2; u > 0; u -= 3.2) hooks.push(hook(E, u));
+  K.string(hooks, 0.2);
+  // white picnic tables on the Madison sidewalk by the back room
+  for (const x of [-166.4, -170.6]) K.picnic(x, 630.75, 1, -0.034, groundHeight(x, 630.75), [0.92, 0.92, 0.9]);
+  return { s, maxY: PAR + 0.1 };
+}
+
+// Argus Farm Stop, 325 W Liberty (at Second St): a 1930s filling station (a Gulf, later a Sunoco, shut about 2007)
+// made a year-round farmers' market in 2014. One storey of mustard-yellow painted block under a flat roof, its front on
+// the old pump apron toward Liberty: Farm Stop painted in brown on the high front parapet under black gooseneck lamps,
+// a long forest-green awning over the shop windows and red door, a square stack at the back; beside it the glass
+// greenhouse room built over the old patio, a lean-to on slim black frames with its own green awning and plants inside.
+// Produce and flower tables on the apron, a chalkboard, yellow parking blocks. Up on the roof behind the sign stand
+// the painted plywood cut-outs of a black and white cow and a pink pig, side by side, both facing Second St, on wooden
+// props. (As the reference photos show it, and the person's own photo for the cow and the pig.)
+const AR_YELLOW = [0.86, 0.68, 0.2];
+const AR_GREEN = [0.13, 0.26, 0.18];
+const AR_RED = [0.62, 0.1, 0.08];
+const AR_BLACK = [0.07, 0.075, 0.075];
+const AR_WOOD = [0.5, 0.36, 0.22];
+const PRODUCE = [[0.72, 0.1, 0.08], [0.9, 0.5, 0.08], [0.34, 0.55, 0.16], [0.9, 0.78, 0.2], [0.42, 0.14, 0.3], [0.5, 0.34, 0.16]];
+function argusLiberty(B, T) {
+  const s = surveyAt(-311, 76);
+  if (!s) return null;
+  const K = shopKit(B, T), { box, P } = K;
+  const g = groundOf(s.ring) - 0.3;
+  const FL = groundHeight(-311, 68) + 0.18, TOP = FL + 3.7, PAR = TOP + 0.55, SIGN = TOP + 1.35;
+  const lining = { col: [0.9, 0.87, 0.78], m: B.room };
+  const wall = (e, u0, u1, y1, holes = []) => holedWall(T, e, u0, u1, g - 0.4, y1, holes, 0.25, AR_YELLOW, B.paint, lining);
+  // the shop: x -314.5..-308.5 from the front (z 70.5) back; its back room runs on behind the greenhouse to x -301
+  const F = wallFrame(-314.5, 70.5, -308.5, 70.5, 0, -1);
+  const Wst = wallFrame(-314.5, 81.5, -314.5, 70.5, -1, 0);
+  const Bk = wallFrame(-301, 81.5, -314.5, 81.5, 0, 1);
+  const Es = wallFrame(-301, 77.5, -301, 81.5, 1, 0);
+  const Mid = wallFrame(-308.5, 77.5, -301, 77.5, 0, -1); // the back room's wall into the greenhouse
+  const Gs = wallFrame(-308.5, 70.5, -308.5, 77.5, 1, 0); // the shop's side wall into the greenhouse
+  const FH = [[0.45, 3.2, FL + 0.55, FL + 2.55], [3.55, 4.55, FL, FL + 2.2], [4.85, 5.65, FL + 0.55, FL + 2.55]];
+  wall(F, 0, 6, SIGN, FH);
+  wall(Wst, 0, 11, PAR);
+  wall(Bk, 0, 13.5, PAR);
+  wall(Es, 0, 4, PAR);
+  wall(Mid, 0, 7.5, PAR, [[2.8, 4.0, FL, FL + 2.1]]);
+  wall(Gs, 0, 7, PAR, [[2.0, 4.6, FL, FL + 2.3]]);
+  // copings: green metal along the parapets, the front's raised to carry the sign
+  box(F, -0.05, 6.05, SIGN, SIGN + 0.07, -0.3, 0.06, AR_GREEN);
+  for (const e of [Wst, Bk, Es, Mid]) box(e, -0.05, e.L + 0.05, PAR, PAR + 0.06, -0.3, 0.06, AR_GREEN);
+  box(Gs, 0, 7, PAR, PAR + 0.06, -0.3, 0.06, AR_GREEN);
+  B.prism([-314.25, 70.75, -308.75, 70.75, -308.75, 77.75, -301.25, 77.75, -301.25, 81.25, -314.25, 81.25], TOP - 0.2, TOP, [0.3, 0.3, 0.31]);
+  // the stack at the back of the shop
+  B.box(-310.3, -309.6, TOP, TOP + 2.0, 75.4, 76.1, [0.1, 0.13, 0.11]);
+  B.box(-310.36, -309.54, TOP + 1.9, TOP + 2.05, 75.34, 76.16, [0.16, 0.18, 0.17]);
+  // The cow and the pig on the roof: flat plywood cut-outs 4 cm thick, painted both sides (the cow's black patches,
+  // pink muzzle and udder; the pig's snout, eye and hooves), propped on posts behind. Drawn facing -u (toward Second
+  // St) in their own [x, y] (x toward the head, y up from the hooves), centred on u = uc, d back from the sign's face.
+  const cutout = (uc, d, y0, outline, col, paint) => {
+    const W = (x, y, dd) => P(F, uc - x, y0 + y, dd);
+    const face = (pts, c, off) => {
+      const v = pts.map(([x, y]) => new THREE.Vector2(x, y));
+      for (const [i, j, k] of THREE.ShapeUtils.triangulateShape(v, [])) {
+        for (const sd of [1, -1]) B.tri(B.stone, W(v[i].x, v[i].y, d + sd * off), W(v[j].x, v[j].y, d + sd * off), W(v[k].x, v[k].y, d + sd * off), c);
+      }
+    };
+    face(outline, col, 0.02);
+    for (let i = 0; i < outline.length; i++) {
+      const [ax, ay] = outline[i], [bx, by] = outline[(i + 1) % outline.length];
+      B.quad(B.stone, W(ax, ay, d - 0.02), W(bx, by, d - 0.02), W(bx, by, d + 0.02), W(ax, ay, d + 0.02), col.map((v) => v * 0.85));
+    }
+    for (const [pts, c] of paint) face(pts, c, 0.024);
+    // two posts down to the roof behind it and a brace to each
+    for (const x of [-0.5, 0.5]) {
+      box(F, uc - x - 0.045, uc - x + 0.045, TOP, y0 + 0.9, d - 0.11, d - 0.02, [0.55, 0.42, 0.28]);
+      rod(B, B.stone, W(x, 0.6, d - 0.07), P(F, uc - x, TOP, d - 1.0), 0.03, [0.55, 0.42, 0.28], 4);
+    }
+  };
+  // a blob of paint: an uneven oval round (cx, cy)
+  const blob = (cx, cy, rx, ry, seed, n = 14) => Array.from({ length: n }, (_, k) => {
+    const a = (k / n) * Math.PI * 2, w = 1 + 0.22 * Math.sin(a * 3 + seed) + 0.12 * Math.sin(a * 5 + seed * 2.3);
+    return [cx + Math.cos(a) * rx * w, cy + Math.sin(a) * ry * w];
+  });
+  const COW = [[-0.6, 1.48], [-1.15, 1.47], [-1.22, 1.43], [-1.29, 1.27], [-1.31, 0.8], [-1.36, 0.68], [-1.3, 0.62], [-1.25, 0.66],
+    [-1.26, 0.8], [-1.25, 1.22], [-1.2, 1.15], [-1.18, 1.0], [-1.1, 0.8], [-1.05, 0.6], [-1.02, 0.1], [-1.04, 0], [-0.86, 0], [-0.88, 0.1],
+    [-0.85, 0.55], [-0.72, 0.58], [-0.69, 0.08], [-0.71, 0], [-0.54, 0], [-0.56, 0.1], [-0.55, 0.62], [-0.42, 0.62], [-0.36, 0.5],
+    [-0.2, 0.5], [-0.15, 0.6], [0.36, 0.6], [0.4, 0.55], [0.42, 0.1], [0.4, 0], [0.56, 0], [0.56, 0.1], [0.6, 0.58], [0.7, 0.56],
+    [0.72, 0.1], [0.7, 0], [0.86, 0], [0.86, 0.1], [0.85, 0.66], [0.96, 0.85], [1.06, 0.98], [1.25, 0.96], [1.42, 0.94], [1.5, 1.01],
+    [1.5, 1.14], [1.38, 1.32], [1.3, 1.42], [1.27, 1.47], [1.12, 1.53], [1.17, 1.42], [1.0, 1.4], [0.6, 1.47], [0, 1.44]];
+  const BLACK = [0.05, 0.05, 0.05], COW_PINK = [0.9, 0.62, 0.6];
+  cutout(3.55, -0.75, SIGN - 0.08, COW, [0.95, 0.94, 0.9], [
+    [blob(-0.78, 1.12, 0.3, 0.24, 1), BLACK], [blob(-0.05, 1.2, 0.34, 0.17, 2.5), BLACK], [blob(0.55, 0.95, 0.2, 0.22, 4), BLACK],
+    [blob(-0.35, 0.8, 0.14, 0.1, 5.5), BLACK], [blob(0.15, 0.78, 0.12, 0.09, 7), BLACK],
+    [[[1.06, 1.0], [1.26, 0.98], [1.36, 1.04], [1.35, 1.3], [1.26, 1.44], [1.12, 1.44], [1.02, 1.3]], BLACK],
+    [[[1.37, 0.96], [1.48, 1.02], [1.48, 1.13], [1.39, 1.13]], COW_PINK],
+    [[[-0.4, 0.6], [-0.35, 0.52], [-0.21, 0.52], [-0.17, 0.6]], COW_PINK],
+    [[[-1.34, 0.66], [-1.3, 0.63], [-1.26, 0.67], [-1.27, 0.76], [-1.31, 0.78]], BLACK],
+    ...[-0.95, -0.62, 0.48, 0.78].map((x) => [[[x - 0.08, 0], [x + 0.08, 0], [x + 0.08, 0.08], [x - 0.08, 0.08]], BLACK]),
+    [blob(1.28, 1.24, 0.03, 0.03, 0, 8), [0.95, 0.94, 0.9]]
+  ]);
+  const PIG = [[-0.3, 1.04], [-0.8, 0.95], [-0.86, 0.9], [-0.95, 0.96], [-0.99, 0.9], [-0.93, 0.84], [-0.86, 0.84], [-0.86, 0.7],
+    [-0.73, 0.45], [-0.7, 0], [-0.55, 0], [-0.52, 0.4], [-0.4, 0.42], [-0.38, 0], [-0.24, 0], [-0.22, 0.38], [0.26, 0.36], [0.28, 0],
+    [0.42, 0], [0.44, 0.36], [0.52, 0.36], [0.55, 0], [0.69, 0], [0.68, 0.42], [0.78, 0.5], [0.92, 0.57], [0.99, 0.6], [0.99, 0.8],
+    [0.9, 0.83], [0.8, 0.95], [0.77, 1.05], [0.62, 1.13], [0.66, 0.98], [0.3, 1.05]];
+  const PIG_DARK = [0.78, 0.42, 0.48];
+  cutout(0.95, -0.95, SIGN - 0.08, PIG, [0.95, 0.64, 0.68], [
+    [[[0.93, 0.6], [0.985, 0.62], [0.985, 0.79], [0.93, 0.8]], PIG_DARK],
+    [blob(0.8, 0.82, 0.035, 0.035, 0, 8), BLACK],
+    [[[0.64, 0.99], [0.75, 1.03], [0.63, 1.09]], PIG_DARK],
+    ...[-0.62, -0.31, 0.35, 0.62].map((x) => [[[x - 0.075, 0], [x + 0.075, 0], [x + 0.075, 0.07], [x - 0.075, 0.07]], [0.45, 0.32, 0.32]])
+  ]);
+  // the sign on the front parapet and lamps over it; again, smaller, on the Second St side
+  wallSign(B, F, 0.35, 5.65, TOP + 0.05, TOP + 1.28, 0.012, 'farmStop', 0.12);
+  for (const u of [1.0, 3.0, 5.0]) K.gooseneck(F, u, SIGN - 0.05, AR_BLACK, 0.6, false);
+  for (const u of [1.0, 3.0, 5.0]) lampWash(B, P(F, u, TOP + 0.6, 0.03), [F.tx * 1.4, 0, F.tz * 1.4], [0, 0.85, 0], [0.12, 0.09, 0.05]);
+  wallSign(B, Wst, 7.4, 10.6, FL + 2.5, FL + 3.3, 0.012, 'farmStop', 0.04);
+  // the shopfront under its long awning: green-framed windows, the red door, a kick plate
+  K.win(F, 0.45, 3.2, FL + 0.55, FL + 2.55, AR_GREEN, { cols: 3, bars: [1.55], sill: AR_GREEN });
+  K.win(F, 4.85, 5.65, FL + 0.55, FL + 2.55, AR_GREEN, { bars: [1.55], sill: AR_GREEN });
+  K.door(F, 3.55, 4.55, FL, FL + 2.2, AR_RED, { lights: [1, 1], panel: 0.6, knob: [0.7, 0.7, 0.68] });
+  K.shed(F, -0.15, 6.15, FL + 2.95, 0.6, 1.65, AR_GREEN);
+  // the greenhouse: a block knee wall, slim black posts and rails, glass all round and over, its roof leaning against
+  // the shop's back room
+  const GF = wallFrame(-308.5, 72.5, -301, 72.5, 0, -1), GE = wallFrame(-301, 72.5, -301, 77.5, 1, 0);
+  const KNEE = FL + 0.6, EAVE = FL + 2.85, HIGH = TOP - 0.35;
+  for (const [e, n] of [[GF, 6], [GE, 4]]) {
+    for (const [a, b] of e === GF ? [[0, 3.75], [5, e.L]] : [[0, e.L]]) T.ebox(e, a, b, g - 0.4, KNEE, -0.22, 0, AR_YELLOW, B.paint);
+    box(e, -0.02, e.L + 0.02, KNEE, KNEE + 0.05, -0.25, 0.04, [0.62, 0.6, 0.56]);
+    const top = (u) => (e === GE ? EAVE + ((HIGH - EAVE) * u) / e.L : EAVE);
+    for (let k = 0; k < n; k++) {
+      const u0 = (e.L * k) / n, u1 = (e.L * (k + 1)) / n;
+      const door = e === GF && k === 3;
+      const y0 = door ? FL : KNEE + 0.05;
+      const q = [P(e, u0, y0, -0.1), P(e, u1, y0, -0.1), P(e, u1, top(u1), -0.1), P(e, u0, top(u0), -0.1)];
+      B.quad(B.see, q[0], q[1], q[2], q[3], [0.62, 0.7, 0.7]);
+      if (door) {
+        for (const [a, b, c, d] of [[u0 + 0.03, u0 + 0.12, FL, FL + 2.15], [u1 - 0.12, u1 - 0.03, FL, FL + 2.15], [u0 + 0.03, u1 - 0.03, FL + 2.06, FL + 2.15], [u0 + 0.03, u1 - 0.03, FL, FL + 0.12], [u0 + 0.03, u1 - 0.03, FL + 1.0, FL + 1.07]]) box(e, a, b, c, d, -0.14, -0.06, AR_BLACK);
+        box(e, u1 - 0.2, u1 - 0.17, FL + 0.95, FL + 1.12, -0.06, -0.02, [0.7, 0.7, 0.68]);
+      }
+    }
+    for (let k = 0; k <= n; k++) {
+      const u = (e.L * k) / n;
+      box(e, u - 0.04, u + 0.04, KNEE, top(u), -0.14, -0.06, AR_BLACK);
+    }
+    for (const y of [KNEE + 0.05, FL + 2.15]) box(e, 0, e.L, y - 0.03, y + 0.03, -0.14, -0.06, AR_BLACK);
+    rod(B, B.stone, P(e, 0, top(0), -0.1), P(e, e.L, top(e.L), -0.1), 0.04, AR_BLACK, 4);
+  }
+  // the glass roof on its rafters, from the eave up to the back room's wall
+  for (let k = 0; k < 6; k++) {
+    const x0 = -308.5 + 1.25 * k, x1 = x0 + 1.25;
+    B.quad(B.see, [x0, EAVE, 72.4], [x1, EAVE, 72.4], [x1, HIGH, 77.5], [x0, HIGH, 77.5], [0.62, 0.7, 0.7]);
+  }
+  for (let k = 0; k <= 6; k++) { const x = -308.5 + 1.25 * k; rod(B, B.stone, [x, EAVE + 0.03, 72.4], [x, HIGH + 0.03, 77.5], 0.035, AR_BLACK, 4); }
+  rod(B, B.stone, [-308.5, (EAVE + HIGH) / 2 + 0.03, 74.95], [-301, (EAVE + HIGH) / 2 + 0.03, 74.95], 0.03, AR_BLACK, 4);
+  K.shed(GF, 0.1, 7.4, FL + 2.75, 0.45, 1.25, AR_GREEN, 0.18);
+  // inside the greenhouse: a brick-red floor, a long bench of plants and a café table or two, lights strung under the
+  // glass; inside the shop: wood floor, produce bins and shelves, a cooler's lit front
+  flatFace(B, B.room, [-308.5, 72.6, -301.1, 72.6, -301.1, 77.4, -308.5, 77.4], FL - 0.02, [0.55, 0.3, 0.22]);
+  B.box(-308.2, -301.4, FL, FL + 0.75, 76.6, 77.3, AR_WOOD, B.room);
+  for (let k = 0; k < 11; k++) K.pot(-307.9 + k * 0.62, FL + 0.75, 76.95, 0.14, [0.18 + (k % 3) * 0.05, 0.36, 0.14], k % 2 ? [0.9, 0.3, 0.5] : null);
+  for (const x of [-306.5, -303.4]) {
+    lathe(B, B.stone, x, FL, 74.6, [[0.25, 0], [0.25, 0.03], [0.04, 0.05], [0.035, 0.72], [0.42, 0.72], [0.42, 0.75], [0, 0.76]], [0.12, 0.13, 0.12], 14);
+  }
+  for (let k = 0; k < 9; k++) {
+    const x = -307.95 + k * 0.82;
+    if (Math.abs(x + 304.1) < 0.5) continue; // (the door)
+    lathe(B, B.stone, x, KNEE + 0.05, 72.85, [[0, 0], [0.16, 0], [0.2, 0.3], [0, 0.3]], [0.32, 0.3, 0.28], 10);
+    lathe(B, B.stone, x, KNEE + 0.3, 72.85, [[0.18, 0], [0.34, 0.35], [0.3, 0.75], [0.16, 1.0], [0, 1.08]], [0.16 + (k % 3) * 0.04, 0.34 + (k % 2) * 0.06, 0.13], 10);
+  }
+  for (const [x, z] of [[-307.2, 74.2], [-305.3, 75.4], [-303.4, 74.2], [-302.1, 75.6]]) {
+    const top = EAVE + ((HIGH - EAVE) * (z - 72.4)) / 5.1;
+    rod(B, B.stone, [x, top, z], [x, top - 0.7, z], 0.006, AR_BLACK, 4);
+    K.pot(x, top - 1.05, z, 0.13, [0.2, 0.42, 0.16], [0.92, 0.35, 0.55]);
+  }
+  K.string([[-308.3, HIGH - 0.15, 76.9], [-301.2, HIGH - 0.15, 76.9]], 0.3);
+  K.string([[-308.3, EAVE + 0.4, 73.6], [-301.2, EAVE + 0.4, 73.6]], 0.25);
+  flatFace(B, B.room, [-314.25, 70.75, -308.75, 70.75, -308.75, 81.25, -314.25, 81.25], FL - 0.02, [0.5, 0.36, 0.24]);
+  flatFace(B, B.room, [-314.25, 70.75, -308.75, 70.75, -308.75, 81.25, -314.25, 81.25], TOP - 0.25, [0.92, 0.9, 0.84]);
+  for (const z of [72.5, 75, 77.5]) B.box(-312.2, -310.8, TOP - 0.27, TOP - 0.25, z - 0.25, z + 0.25, [1, 0.95, 0.85], B.lit);
+  B.box(-314.25, -313.6, FL, FL + 2.1, 72, 78.5, [0.42, 0.46, 0.48], B.lit);
+  for (let k = 0; k < 4; k++) B.box(-313.62, -313.58, FL + 0.3 + k * 0.45, FL + 0.33 + k * 0.45, 72, 78.5, [0.3, 0.3, 0.3], B.room);
+  B.box(-312.3, -310.4, FL, FL + 0.85, 73.4, 75.6, AR_WOOD, B.room);
+  for (let k = 0; k < 8; k++) B.box(-312.2 + (k % 2) * 0.95, -311.35 + (k % 2) * 0.95, FL + 0.85, FL + 0.97, 73.5 + (k >> 1) * 0.52, 73.98 + (k >> 1) * 0.52, PRODUCE[k % PRODUCE.length], B.room);
+  B.box(-313.4, -309, FL, FL + 2.2, 77.6, 78.1, [0.56, 0.42, 0.28], B.room);
+  for (let r = 0; r < 4; r++) for (let k = 0; k < 9; k++) B.box(-313.3 + k * 0.48, -312.92 + k * 0.48, FL + 0.25 + r * 0.5, FL + 0.5 + r * 0.5, 77.45, 77.6, PRODUCE[(k + r * 2) % PRODUCE.length].map((v) => v * 0.9 + 0.08), B.room);
+  // the apron: produce tables, the flower stand along the greenhouse, a chalkboard, parking blocks
+  const table = (x0, x1, z0, z1, h = 0.8) => {
+    const y = groundHeight((x0 + x1) / 2, (z0 + z1) / 2);
+    B.box(x0, x1, y + h - 0.05, y + h, z0, z1, AR_WOOD);
+    for (const [x, z] of [[x0 + 0.05, z0 + 0.05], [x1 - 0.05, z0 + 0.05], [x0 + 0.05, z1 - 0.05], [x1 - 0.05, z1 - 0.05]]) B.box(x - 0.04, x + 0.04, y - 0.1, y + h - 0.05, z - 0.04, z + 0.04, AR_WOOD.map((v) => v * 0.8));
+    return y + h;
+  };
+  let y = table(-313.9, -311.6, 68.4, 69.4);
+  for (let k = 0; k < 4; k++) {
+    const x = -313.75 + k * 0.56;
+    B.box(x, x + 0.5, y, y + 0.22, 68.5, 69.3, [0.62, 0.48, 0.3]);
+    for (let j = 0; j < 6; j++) lathe(B, B.stone, x + 0.1 + (j % 3) * 0.15, y + 0.2, 68.68 + (j >> 1 & 1) * 0.4 + (j % 2) * 0.05, [[0, 0], [0.06, 0.03], [0.065, 0.07], [0, 0.1]], PRODUCE[(k * 2 + (j % 2)) % PRODUCE.length], 8);
+  }
+  y = table(-307.8, -301.6, 70.9, 71.9, 0.7);
+  for (let k = 0; k < 10; k++) K.pot(-307.5 + k * 0.62, y, 71.4, 0.16, [0.2, 0.38 + (k % 2) * 0.06, 0.15], [[0.92, 0.3, 0.55], [0.95, 0.85, 0.3], [0.6, 0.3, 0.8], [0.95, 0.5, 0.2]][k % 4]);
+  for (let k = 0; k < 7; k++) K.pot(-307.6 + k * 0.95, groundHeight(-305, 70.2), 70.2, 0.22, [0.22, 0.4, 0.16], k % 2 ? [0.9, 0.2, 0.3] : [0.95, 0.9, 0.9]);
+  {
+    const x = -309.5, z = 69.1, gy = groundHeight(x, z);
+    for (const sd of [-1, 1]) {
+      const c = [[x - 0.32, gy, z + sd * 0.28], [x + 0.32, gy, z + sd * 0.28], [x + 0.32, gy + 1.0, z + sd * 0.03], [x - 0.32, gy + 1.0, z + sd * 0.03]];
+      B.quad(B.stone, ...c, [0.42, 0.28, 0.16]);
+      const i = (p, q, t) => p.map((v, k) => v + (q[k] - v) * t);
+      const f = [i(c[0], c[3], 0.3), i(c[1], c[2], 0.3), i(c[1], c[2], 0.92), i(c[0], c[3], 0.92)].map((p, k) => [p[0] + (k === 0 || k === 3 ? 0.04 : -0.04), p[1], p[2] + sd * 0.012]);
+      signFace(B, sd < 0 ? [f[1], f[0], f[3], f[2]] : f, 'chalk', 0.02);
+    }
+  }
+  for (let k = 0; k < 4; k++) { const x = -313.4 + k * 3.1, gy = groundHeight(x, 63.6); B.box(x - 0.9, x + 0.9, gy - 0.05, gy + 0.12, 63.45, 63.75, [0.92, 0.78, 0.12]); }
+  return { s, maxY: SIGN + 0.1 };
+}
+
+// Argus Farm Stop's cafe, 1200 Packard (Clague's grocery 1926-68, then a pet shop and a bike shop; the cafe since 2017,
+// its market moved a few doors on to 1226 in 2022): a two-storey corner building, yellow all over, painted block below
+// and stucco above, a front gable to Packard in grey shingles with green rakes and fascias. The ground floor a shopfront
+// of green-framed glass under a green shed awning, a red door by the corner and stone pilasters on it; upstairs white
+// double-hung sashes in green frames; Farm Stop painted in brown on the side toward Dewey, the side door under a little
+// awning of its own; the one-storey yellow back wing behind. A bench by the door. Inside, through the glass: the cafe's
+// counter, pastry case, tables and pendant lights, and its menu board. (As the reference photos show it; the market at
+// 1226 is left as the survey has it: no photo of its outside to go by.)
+const PK_STUCCO = [0.88, 0.71, 0.24];
+const PK_SHINGLE = [0.21, 0.21, 0.22];
+const PK_STONE = [0.72, 0.71, 0.67];
+function argusPackard(B, T) {
+  const s = surveyAt(1072, 1544);
+  if (!s) return null;
+  const K = shopKit(B, T), { box, P } = K;
+  const g = groundOf(s.ring) - 0.3;
+  const A = [1076, 1533.5], Bp = [1083.5, 1542.5], C = [1077.5, 1547.5];
+  const inx = (C[0] - Bp[0]) / Math.hypot(C[0] - Bp[0], C[1] - Bp[1]), inz = (C[1] - Bp[1]) / Math.hypot(C[0] - Bp[0], C[1] - Bp[1]);
+  const DEP = Math.hypot(C[0] - Bp[0], C[1] - Bp[1]), D = [A[0] + inx * DEP, A[1] + inz * DEP];
+  const Pk = wallFrame(A[0], A[1], Bp[0], Bp[1], -inx, -inz); // Packard, u from the corner
+  const Sd = wallFrame(A[0], A[1], D[0], D[1], -0.64, -0.77); // the side toward Dewey, u from the corner
+  const Se = wallFrame(Bp[0], Bp[1], C[0], C[1], 0.64, 0.77);
+  const Rr = wallFrame(D[0], D[1], C[0], C[1], inx, inz);
+  const FL = groundHeight(...P(Pk, 1.2, 0, 1.5).filter((v, i) => i !== 1)) + 0.15;
+  const ONE = FL + 3.5, EAVE = FL + 6.3, RIDGE = EAVE + (Pk.L / 2) * Math.tan((32 * Math.PI) / 180);
+  const lining = { col: [0.9, 0.86, 0.76], m: B.room };
+  // the walls: painted block on the ground floor (holed for the shopfront), stucco above; a green band between
+  const lower = (e, holes) => holedWall(T, e, 0, e.L, g - 0.4, ONE, holes, 0.28, PK_STUCCO, B.paint, lining);
+  lower(Pk, [[0.75, 1.75, FL, FL + 2.3], [2.2, 5.3, FL + 0.5, FL + 3.0], [5.8, 8.9, FL + 0.5, FL + 3.0], [9.4, 11.0, FL + 0.5, FL + 3.0]]);
+  lower(Sd, [[6.55, 7.45, FL, FL + 2.2]]);
+  lower(Se, [[2.5, 5.0, FL + 0.9, FL + 2.6]]);
+  lower(Rr, []);
+  for (const e of [Pk, Sd, Se, Rr]) {
+    T.ebox(e, 0, e.L, ONE, EAVE, -0.28, 0, PK_STUCCO);
+    box(e, -0.04, e.L + 0.04, ONE - 0.05, ONE + 0.22, 0, 0.07, AR_GREEN);
+  }
+  // the gables (Packard's and the back's) and the roof, its shingles in courses, green rakes and fascias
+  for (const e of [Pk, Rr]) {
+    const P0 = P(e, 0, EAVE, 0), P1 = P(e, e.L, EAVE, 0), Pt = P(e, e.L / 2, RIDGE, 0);
+    B.tri(B.stone, P0, P1, Pt, PK_STUCCO);
+    const I = (p) => [p[0] - e.nx * 0.28, p[1], p[2] - e.nz * 0.28];
+    B.tri(B.stone, I(P0), I(Pt), I(P1), PK_STUCCO);
+  }
+  const OV = 0.4, tan = (RIDGE - EAVE) / (Pk.L / 2);
+  const R = (u, dd, y) => P(Pk, u, y, dd); // u across Packard, dd from Packard's face (negative going back)
+  const front = OV, back = -DEP - OV;
+  for (const side of [-1, 1]) {
+    const ue = side < 0 ? -OV : Pk.L + OV, ur = Pk.L / 2, ye = EAVE - OV * tan;
+    // courses of shingles: strips each a shade off, a shadow line under each
+    const n = 14;
+    for (let k = 0; k < n; k++) {
+      const t0 = k / n, t1 = (k + 1) / n;
+      const ua = ue + (ur - ue) * t0, ub = ue + (ur - ue) * t1, ya = ye + (RIDGE + 0.03 - ye) * t0, yb = ye + (RIDGE + 0.03 - ye) * t1;
+      const tone = 1 + ((k * 7) % 5 - 2) * 0.03;
+      B.quad(B.stone, R(ua, front, ya), R(ua, back, ya), R(ub, back, yb), R(ub, front, yb), PK_SHINGLE.map((v) => v * tone));
+      B.quad(B.stone, R(ua, front, ya - 0.025), R(ua, back, ya - 0.025), R(ua, back, ya), R(ua, front, ya), PK_SHINGLE.map((v) => v * 0.6));
+    }
+    // the rakes (green bargeboards) up each gable and the fascia along the eave
+    for (const dd of [front, back]) {
+      const a = R(ue, dd, ye), b = R(ur, dd, RIDGE + 0.03);
+      const a2 = R(ue, dd, ye - 0.22), b2 = R(ur, dd, RIDGE - 0.19);
+      B.quad(B.stone, a2, b2, b, a, AR_GREEN);
+    }
+    B.quad(B.stone, R(ue, front, ye - 0.2), R(ue, back, ye - 0.2), R(ue, back, ye), R(ue, front, ye), AR_GREEN);
+    B.quad(B.stone, R(ue, front, ye - 0.2), R(ue, back, ye - 0.2), R(side < 0 ? 0 : Pk.L, back, EAVE - 0.05), R(side < 0 ? 0 : Pk.L, front, EAVE - 0.05), [0.8, 0.77, 0.7]);
+  }
+  rod(B, B.stone, R(Pk.L / 2, front, RIDGE + 0.05), R(Pk.L / 2, back, RIDGE + 0.05), 0.07, PK_SHINGLE.map((v) => v * 0.8), 6);
+  // the stone pilasters on the corner, both faces
+  for (const e of [Pk, Sd]) {
+    box(e, 0, 0.5, g, ONE - 0.05, 0, 0.12, PK_STONE);
+    box(e, -0.03, 0.53, ONE - 0.35, ONE - 0.05, 0, 0.17, PK_STONE.map((v) => v * 0.95));
+  }
+  // Packard's shopfront: the red door by the corner, three green-framed windows over a green kick plate, the awning
+  K.door(Pk, 0.75, 1.75, FL, FL + 2.3, AR_RED, { lights: [1, 1], panel: 0.55, knob: [0.7, 0.7, 0.68] });
+  for (const [a, b] of [[2.2, 5.3], [5.8, 8.9], [9.4, 11.0]]) {
+    K.win(Pk, a, b, FL + 0.5, FL + 3.0, AR_GREEN, { cols: b - a > 2 ? 2 : 1, bars: [2.05], sill: AR_GREEN, d: -0.14 });
+    box(Pk, a - 0.05, b + 0.05, g, FL + 0.5, 0, 0.05, AR_GREEN);
+  }
+  K.shed(Pk, 0.5, 11.4, FL + 3.35, 0.5, 1.5, AR_GREEN);
+  // upstairs: white sashes in green frames (their glass the landmarks' own, lit in the rooms after dark)
+  const sash = (e, u, y0, y1, w = 1.0) => {
+    box(e, u - w / 2 - 0.1, u + w / 2 + 0.1, y0 - 0.1, y1 + 0.1, 0, 0.06, AR_GREEN);
+    box(e, u - w / 2, u + w / 2, y0, y1, 0.06, 0.07, [0.2, 0.22, 0.24], B.glass);
+    for (const [a, b] of [[y0, y0 + 0.06], [(y0 + y1) / 2 - 0.035, (y0 + y1) / 2 + 0.035], [y1 - 0.06, y1]]) box(e, u - w / 2, u + w / 2, a, b, 0.06, 0.1, [0.94, 0.93, 0.9]);
+    for (const a of [u - w / 2, u + w / 2 - 0.06]) box(e, a, a + 0.06, y0, y1, 0.06, 0.1, [0.94, 0.93, 0.9]);
+    box(e, u - w / 2 - 0.14, u + w / 2 + 0.14, y0 - 0.16, y0 - 0.1, 0, 0.12, AR_GREEN);
+  };
+  for (const u of [2.4, 5.85, 9.3]) sash(Pk, u, ONE + 0.75, ONE + 2.3);
+  sash(Pk, Pk.L / 2, EAVE + 0.6, EAVE + 1.45, 0.75);
+  for (const u of [2.3, 5.4]) sash(Sd, u, ONE + 0.75, ONE + 2.3);
+  for (const u of [2.3, 5.4]) sash(Se, u, ONE + 0.75, ONE + 2.3);
+  for (const u of [2.3, 5.4]) sash(Rr, u, ONE + 0.75, ONE + 2.3);
+  // the side toward Dewey: the sign painted big, the side door under its own awning; a window on the far side
+  wallSign(B, Sd, 0.85, 6.2, FL + 1.55, FL + 2.88, 0.012, 'farmStop', 0.05);
+  K.door(Sd, 6.55, 7.45, FL, FL + 2.2, AR_RED, { lights: [1, 1], panel: 0.6 });
+  K.shed(Sd, 6.25, 7.75, FL + 2.75, 0.35, 0.9, AR_GREEN, 0.16);
+  K.win(Se, 2.5, 5.0, FL + 0.9, FL + 2.6, AR_GREEN, { cols: 2, sill: AR_GREEN });
+  // the back wing: one storey, flat roofed, a green coping
+  const wing = [1057.5, 1548.5, D[0], D[1], C[0], C[1], 1068.5, 1551, 1057.5, 1551.5];
+  const WH = FL + 3.4;
+  for (const e of edgesOf(wing)) {
+    if (Math.abs(e.ax - D[0]) + Math.abs(e.az - D[1]) < 0.1 && e.L > 7) continue; // (the main block's back wall)
+    T.ebox(e, 0, e.L, g - 0.4, WH, -0.25, 0, PK_STUCCO, B.paint);
+    box(e, -0.04, e.L + 0.04, WH, WH + 0.06, -0.3, 0.05, AR_GREEN);
+  }
+  B.prism(insetRing(wing, 0.25), WH - 0.25, WH - 0.1, [0.3, 0.3, 0.31]);
+  // inside: the cafe behind the shopfront
+  const room = [A[0], A[1], Bp[0], Bp[1], C[0], C[1], D[0], D[1]], ir = insetRing(room, 0.3);
+  flatFace(B, B.room, ir, FL - 0.02, [0.46, 0.33, 0.22]);
+  flatFace(B, B.room, ir, ONE - 0.2, [0.93, 0.9, 0.84]);
+  const Q = (u, dd, y) => P(Pk, u, y, -dd); // dd metres in from Packard's face
+  // the counter along the back, a pastry case on it, the menu board over it and pendant lamps
+  T.ebox(Pk, 3.0, 9.8, FL, FL + 1.0, -6.6, -5.8, [0.42, 0.28, 0.18], B.room);
+  T.ebox(Pk, 6.2, 8.4, FL + 1.0, FL + 1.45, -6.5, -5.9, [0.6, 0.68, 0.72], B.see);
+  for (let k = 0; k < 6; k++) lathe(B, B.room, ...Q(6.45 + k * 0.33, 6.2, FL + 1.02), [[0, 0], [0.11, 0.01], [0.12, 0.05], [0.08, 0.08], [0, 0.09]], [0.82, 0.6, 0.32], 10);
+  wallSign(B, Pk, 4.0, 7.4, FL + 1.55, FL + 2.95, -7.48, 'cafeMenu', 0.35);
+  for (const u of [3.5, 6.0, 8.5]) {
+    const [x, y, z] = Q(u, 5.0, ONE - 0.2);
+    rod(B, B.stone, [x, y, z], [x, y - 0.8, z], 0.006, AR_BLACK, 4);
+    lathe(B, B.lit, x, y - 0.95, z, [[0.17, 0], [0.12, 0.08], [0.05, 0.14], [0, 0.15]], [1, 0.82, 0.55], 14);
+  }
+  for (const u of [3.2, 6.3, 9.4]) {
+    const [x, y, z] = Q(u, 2.4, FL);
+    lathe(B, B.room, x, y, z, [[0.24, 0], [0.24, 0.03], [0.04, 0.05], [0.035, 0.73], [0.38, 0.73], [0.38, 0.76], [0, 0.77]], [0.18, 0.15, 0.12], 14);
+  }
+  wallSign(B, Pk, 9.55, 10.85, FL + 1.55, FL + 1.81, -0.25, 'neonCoffee', 1);
+  // a bench by the door and an A-board, as in the photos
+  {
+    const gy = groundHeight(...P(Pk, 3.6, 0, 0.6).filter((v, i) => i !== 1));
+    box(Pk, 2.6, 4.6, gy + 0.42, gy + 0.48, 0.3, 0.75, AR_WOOD);
+    box(Pk, 2.6, 4.6, gy + 0.5, gy + 0.85, 0.22, 0.3, AR_WOOD);
+    for (const u of [2.75, 4.45]) box(Pk, u - 0.05, u + 0.05, gy - 0.05, gy + 0.42, 0.32, 0.72, AR_WOOD.map((v) => v * 0.8));
+  }
+  return { s, maxY: RIDGE + 0.2 };
+}
+
 const MODELS = [
   ['Michigan League', michiganLeague],
   ['Rackham Building', rackham],
@@ -2253,7 +3149,10 @@ const MODELS = [
   ['Amtrak Station', amtrakStation],
   ['Huron High School', huronHigh],
   ['Atomic Object', atomicObject],
-  ['Nickels Arcade', nickelsArcade]
+  ['Nickels Arcade', nickelsArcade],
+  ['Washtenaw Dairy', washtenawDairy],
+  ['Argus Farm Stop (Liberty)', argusLiberty],
+  ['Argus Farm Stop (Packard)', argusPackard]
 ];
 
 // Face brick in running bond (modular courses 68 mm, bricks 203 mm), joints a little darker and each brick a shade off
@@ -2317,6 +3216,10 @@ function buildMoreLandmarks(group, colliders) {
   B.aoGlass = { pos: [], col: [] };
   B.skylight = { pos: [], col: [] };
   B.yost = { pos: [], col: [], yost: [] };
+  // (the corner shops': rock-faced and painted block, their lit rooms, lamps and neon, awnings, see-through glass, the
+  // light their lamps throw, and their signs' lettering)
+  for (const k of ['rock', 'paint', 'room', 'lit', 'cloth', 'see', 'wash']) B[k] = { pos: [], col: [] };
+  B.signs = { pos: [], uv: [], glow: [] };
   for (const [name, make] of MODELS) {
     const made = make(B, T);
     if (!made) continue;
@@ -2353,6 +3256,42 @@ function buildMoreLandmarks(group, colliders) {
     yg.geometry.setAttribute('yost', new THREE.Float32BufferAttribute(B.yost.yost, 3));
     yg.castShadow = false;
     group.add(yg);
+  }
+  // the corner shops: their block, rooms, lamps and awnings; the glass you see into (drawn after what's behind it, no
+  // shadow), the lamps' light on the walls, and the signs
+  if (B.rock.pos.length) group.add(mesh(B.rock, blockMaterial(1), 'ShopsRockBlock'));
+  if (B.paint.pos.length) group.add(mesh(B.paint, blockMaterial(0), 'ShopsPaintedBlock'));
+  if (B.room.pos.length) { const r = mesh(B.room, roomMaterial(), 'ShopsRooms'); r.castShadow = false; group.add(r); }
+  if (B.lit.pos.length) { const l = mesh(B.lit, lampMaterial(), 'ShopsLamps'); l.castShadow = false; group.add(l); }
+  if (B.cloth.pos.length) group.add(mesh(B.cloth, clothMaterial(), 'ShopsAwnings'));
+  if (B.see.pos.length) {
+    const see = mesh(B.see, shopWindowGlass(), 'ShopsWindowGlass');
+    see.castShadow = false;
+    see.receiveShadow = false;
+    see.renderOrder = 2;
+    group.add(see);
+  }
+  if (B.wash.pos.length) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(B.wash.pos, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(B.wash.col, 3));
+    geo.computeBoundingSphere();
+    const w = new THREE.Mesh(geo, washMaterial());
+    w.name = 'ShopsLampLight';
+    w.renderOrder = 3;
+    group.add(w);
+  }
+  if (B.signs.pos.length) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(B.signs.pos, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(B.signs.uv, 2));
+    geo.setAttribute('glow', new THREE.Float32BufferAttribute(B.signs.glow, 1));
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    const sg = new THREE.Mesh(geo, shopSignMaterial());
+    sg.name = 'ShopsSigns';
+    sg.receiveShadow = true;
+    group.add(sg);
   }
   // the arcade's wire-glass skylight lets the sun through (no shadow of its own, only its iron's) and glows at night
   if (B.skylight.pos.length) {

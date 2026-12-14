@@ -2499,9 +2499,11 @@ class ThirdPersonControllerManager {
     if (mode === 'person') {
       const st = carSurface(x, z);
       if (st !== null) return stadiumGround() + st;
-      // up the bleachers' rows, a step at a time (bleachers.js top)
+      // up the bleachers' rows, a step at a time (bleachers.js top), and a house's front steps, landings and porch
+      // (houses.js entryTop)
+      const feet = y ?? this.entities?.person?.position.y;
       return Math.max(ground + (this.isPointOnSidewalk(x, z) ? TOWN_BOUNDS.sidewalkHeight : 0.0), this.railways?.trackTop(x, z) ?? -Infinity,
-        this.bleachers?.top(x, z, y ?? this.entities?.person?.position.y) ?? -Infinity);
+        this.bleachers?.top(x, z, feet) ?? -Infinity, this.houseSteps?.(x, z, feet) ?? -Infinity);
     }
     if (mode === 'kayak') return waterLevel(x, z) ?? ground;
     // over a railroad track: up on its ballast and ties, not sunk into them (railways.js)
@@ -2780,6 +2782,8 @@ class ThirdPersonControllerManager {
       // a trailer's ramp's edge is a wall to a car beside it, not to one up on it with a wheel or two over the edge
       if (carEntity && c.rampSide && this.onTrailerRamp(pos.x, pos.z, pos.y, sinH, cosH)) continue;
       if (mode === 'person' && this._personStanding?.has(c)) continue;
+      // on a house's front steps, its outline where it reaches out past the walls over them (houses.js onEntryStair)
+      if (mode === 'person' && c.polygon && c.wall && this.onHouseStair?.(pos.x, pos.z, pos.y)) continue;
       // a parked car is a body of its own: the two trade momentum, and it's shoved along and spun (parked-cars.js)
       if (carEntity && c.parked && this.parkedCars) {
         // (its box first: most of those gathered are metres away)
