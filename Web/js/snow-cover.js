@@ -69,7 +69,7 @@ function dressForSnow(root) {
     for (const mat of Array.isArray(o.material) ? o.material : [o.material]) {
       if (!mat?.isMeshStandardNodeMaterial || (mat.transparent && !mat.userData.plowed) || mat.alphaTest > 0 || mat.alphaTestNode || mat.userData.snowDressed) continue;
       const share = mat.userData.snow ?? 1;
-      if (share <= 0) continue;
+      if (typeof share === 'number' && share <= 0) continue;
       mat.userData.snowDressed = true;
       let base = mat.colorNode ? vec3(mat.colorNode) : materialColor.rgb;
       if (mat.vertexColors) {

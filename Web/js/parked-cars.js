@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { attribute } from 'three/tsl';
 import { log } from '../lamp-game.js';
 import { curbCuts } from './yards.js';
 import { PARKING_LOTS } from './city-config.js';
@@ -391,10 +392,13 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
     const spec = specOf(kind);
     // traffic's material; each car's state turns its lamps off (put)
     const mat = spec.moto ? createMotoMaterial(null, { parked: true }) : createLoftedCarMaterial(spec, null, { parked: true });
+    // Lamp: how much of the snow lying on each car is still on it (snow-cover.js), 1 till it's hit (shake)
+    if (!spec.moto) mat.userData.snow = attribute('carSnow', 'float');
     const capacity = (streamed ? (most[kind] || 0) * (SMALL ? 1 : 2) : cars.length) + SPARE; // (a phone plays alone)
     const make = (geo, shadow = true) => {
       geo.setAttribute('paintColor', new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3), 3));
       geo.setAttribute('carState', new THREE.InstancedBufferAttribute(new Float32Array(capacity * 4), 4));
+      if (!spec.moto) geo.setAttribute('carSnow', new THREE.InstancedBufferAttribute(new Float32Array(capacity).fill(1), 1));
       const m = new THREE.InstancedMesh(geo, mat, capacity);
       m.count = 0;
       m.frustumCulled = false;
@@ -501,7 +505,16 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
     // -1: engine off, lamps dark (a bike's tail lamp just unlit: its material reads the brake as a brightness); a
     // wreck knocked out of traffic (`lit`) keeps the lamps it was driving with
     st[n * 4] = set.moto || c.lit ? (c.lamps?.[0] ?? 0) : -1; st[n * 4 + 1] = c.lamps?.[1] ?? 0; st[n * 4 + 2] = c.lamps?.[2] ?? 0; st[n * 4 + 3] = c.style;
+    const sn = mesh.geometry.attributes.carSnow;
+    if (sn) { sn.array[n] = c.snow ?? 1; sn.needsUpdate = true; }
   };
+  // Lamp: a car hit (a change of speed `dv`, m/s) shakes the snow off it: a tap a little, a hit of 10 mph or so all of it
+  function shake(c, dv) {
+    if (!(dv > 0.4) || (c.snow ?? 1) <= 0) return;
+    c.snow = Math.max(0, (c.snow ?? 1) - dv / 4.5);
+    const sn = c.slot?.geometry.attributes.carSnow;
+    if (sn) { sn.array[c.n] = c.snow; sn.needsUpdate = true; }
+  }
   // streamed: the cells within reach made, those well out of it let go; each set's cars are then its cells' and the ones
   // left by the player. `onColliders(added, removed)` hands the boxes to the player's colliders.
   const builtCells = new Map();
@@ -749,6 +762,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
     else c.tumble = createTumble(c.kind, { x: c.x, y: c.g + c.y, z: c.z, yaw: c.yaw, pitch: c.pitch, roll: c.roll, vx: c.vx, vz: c.vz, w: c.w });
     c.tumble.shoved = true;
     c.neutral = false;
+    shake(c, dv);
     spill(c, c.vx + nx * dv * 0.7, 1.5 + dv * 0.12, c.vz + nz * dv * 0.7);
     kickTumble(c.tumble, nx, nz, dv, hx, hz, atY);
     rolling.add(c);
@@ -817,6 +831,8 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
         // (the change in its velocity, not only its speed: a car moving already, knocked sideways)
         const dv = Math.hypot(o.vx - bvx, o.vz - bvz);
         // (a wreck lying still is knocked on from as it lies)
+        shake(o, dv);
+        shake(c, dv * (o.mass / (c.mass + o.mass)));
         if (dv > OTHER_TUMBLE_DV && (!o.tumble || o.tumble.rested)) tumble(o, -hit.nx, -hit.nz, dv, hit.x, hit.z);
       }
       moved.push(o.collider);
@@ -1108,7 +1124,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
 
   console.info(`[parked] ${spots.length} parked cars, ${spots.filter((s) => s.street).length} on the streets`);
   const shade = (on) => { patches.visible = on; };
-  return { group, colliders, shade, update, step, wake, tumble, spill, dropDeco, dropBike, unsave, forget, count: spots.length, nearest, take, replay, reset, loose, history,
+  return { group, colliders, shade, update, step, wake, shake, tumble, spill, dropDeco, dropBike, unsave, forget, count: spots.length, nearest, take, replay, reset, loose, history,
     streamed, stallsNear, carsNear, drive, stop, depart, arrive, isDriven,
     set onColliders(fn) { onColliders = fn; }, set onCargo(fn) { onCargo = fn; }, set near(fn) { near = fn; } };
 }

@@ -3126,6 +3126,7 @@ class ThirdPersonControllerManager {
     p.vx -= hit.nx * hit.depth * (1 - share) * 20;
     p.vz -= hit.nz * hit.depth * (1 - share) * 20;
     this.parkedCars.wake(p);
+    this.parkedCars.shake?.(p, closing);
     if (closing <= 0) return;
     // hit hard, it rides the hit out as a rigid body too (parked-cars.js tumble): its tail up, onto two wheels or over
     const dvP = hit.impulse / p.mass;
