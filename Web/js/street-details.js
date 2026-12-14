@@ -2128,7 +2128,8 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
     furnSites[kind].forEach((t, i) => obstacles.push({ x: t.x, z: t.z, r, kind, height,
       ...(furnMeshes[kind] ? { parts: [furnMeshes[kind], i] } : { fixed: true }) }));
   }
-  return { group, footprints, signalClock, signalIntersections, audioSignals, treeField, obstacles, update, canopy, blackout };
+  // (`streetTrees`: the trees along the curbs, for the parking meters to stand clear of: parking-meters.js)
+  return { group, footprints, signalClock, signalIntersections, audioSignals, treeField, obstacles, update, canopy, blackout, streetTrees: sidewalkTreePositions };
 }
 
 export { buildStreetDetails, createTrafficSignalLensMaterial };

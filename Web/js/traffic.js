@@ -39,6 +39,7 @@ import { corridorsOf } from './safety-corridors.js';
 import { createWanted, KINDS } from './wanted.js';
 import { createPoliceHeli } from './police-heli.js';
 import { loadTheRide, createSchedule, createStopSigns, fetchTheRideLive } from './theride.js';
+import { nearHangout } from './street-life.js';
 import { createTrailRides } from './b2b-riders.js';
 import { b2bTop } from './b2b-trail.js';
 import { decoOf, createCarDecor } from './holidays.js';
@@ -616,6 +617,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   const player2 = { active: false, entity: null, x: 0, z: 0, vx: 0, vz: 0, fx: 0, fz: 1,
     halfW: 0.86, halfL: 2.18, who: 1 };
   const nearEdges = [];
+  const nearHangoutEdges = []; // Lamp: the streets past a hangout among them (bikes and scooters: spawnVehicle)
   const nearFreeways = []; // Lamp: the freeway's links among them, where new cars go more often (see spawnVehicle)
   const nearSignals = [];
   const pedestrianSystem = createPedestrianSystem(network, {
@@ -852,6 +854,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     nearZ = focusZ;
     nearEdges.length = 0;
     nearFreeways.length = 0;
+    nearHangoutEdges.length = 0;
     nearSignals.length = 0;
     for (const e of edges) {
       const s = clamp((focusX - e.sx) * e.dx + (focusZ - e.sz) * e.dz, 0, e.len);
@@ -859,6 +862,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       if (dx * dx + dz * dz < NEAR_RADIUS * NEAR_RADIUS) {
         nearEdges.push(e);
         if ((e.cls ?? 4) === 0) nearFreeways.push(e);
+        // (the streets past a hangout, street-life.js, where bikes and scooters are brought out more often)
+        if (!e.freeway && nearHangout(e.sx + e.dx * e.len * 0.5, e.sz + e.dz * e.len * 0.5) > 0.2) nearHangoutEdges.push(e);
       }
     }
     for (const n of nodes) {
@@ -2176,6 +2181,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
 
     const turn = v.move.turn;
     if (v.evade) v.blink = 0; // no time to signal a swerve
+    else if (clock < (v.parkSignalUntil || 0)) v.blink = v.parkSignal; // (Lamp: pulling out of a parking spot, or about to pull in: parked-life.js)
     else if (v.centre) v.blink = -1; // (Lamp: moving over into the centre turn lane, and waiting there, to turn left)
     else if (v.passing) v.blink = Math.abs(v.dl - v.passing.off) < 0.6 ? 0 : v.dl > v.passing.off ? -1 : 1; // (Lamp: out round, and back)
     else if (Math.abs(v.dl) > 0.3 && Math.abs(v.dlv) > 0.05) v.blink = v.dl > 0 ? -1 : 1;
@@ -2608,11 +2614,13 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       // (Lamp: the freeway's own cars only there; bikes and scooters never)
       const fw = !v.bus && !v.curb && nearFreeways.length && (v.freewayCar || Math.random() < 0.33);
       if (v.freewayCar && !fw) return false;
-      const e = fw ? nearFreeways[Math.floor(Math.random() * nearFreeways.length)] : nearEdges[Math.floor(Math.random() * nearEdges.length)];
+      // Lamp: and two in three bikes and scooters on a street past a hangout, when one's near (street-life.js)
+      const hang = !fw && v.curb && nearHangoutEdges.length && Math.random() < 0.67;
+      const e = fw ? nearFreeways[Math.floor(Math.random() * nearFreeways.length)] : hang ? nearHangoutEdges[Math.floor(Math.random() * nearHangoutEdges.length)] : nearEdges[Math.floor(Math.random() * nearEdges.length)];
       if (!e || e.closed || (v.bus && e.axis !== 'ave') || e.len < 2 * v.half + (v.tail || 0) + 10) continue;
       if (v.big && !e.freeway && (e.cls ?? 4) > 2) continue; // Lamp: a semi keeps to the freeways and main roads
       if (v.curb && e.freeway) continue; // Lamp: no bicycle, e-bike or scooter on a freeway or its ramps
-      if (!fw && Math.random() > CLASS_TRAFFIC[e.cls ?? 4]) continue; // Lamp: main roads are busier than side streets
+      if (!fw && !hang && Math.random() > CLASS_TRAFFIC[e.cls ?? 4]) continue; // Lamp: main roads are busier than side streets
       const lane = Math.floor(Math.random() * e.lanes.length);
       const along = (focusX - e.sx) * e.dx + (focusZ - e.sz) * e.dz;
       const minS = Math.max(v.half + (v.tail || 0) + 5, along - rMax);
@@ -2622,7 +2630,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       const x = e.sx + e.dx * s + e.rx * e.lanes[lane];
       const z = e.sz + e.dz * s + e.rz * e.lanes[lane];
       const d = Math.hypot(x - focusX, z - focusZ);
-      if (d < rMin || d > rMax || (protectView && nearView(x, z, v.half + 4, VEHICLE_SPAWN_DISTANCE))) continue;
+      // (on a street past a hangout, nearer too, as long as it's out of sight: those streets are short blocks)
+      if (d < (hang ? Math.min(rMin, 45) : rMin) || d > rMax || (protectView && nearView(x, z, v.half + 4, VEHICLE_SPAWN_DISTANCE))) continue;
       if (player.active && Math.hypot(x - player.x, z - player.z) < 25) continue;
       if (nearStill(x, z, 12)) continue;
       if (!laneClear(e.occ[lane], s, v.half + (v.tail || 0) + 8) || onRails(e, s)) continue;
@@ -4649,6 +4658,99 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     if (wears) { v.held = true; held.push({ v, wears, kind: taken.kind, hex: taken.hex, style: taken.style }); }
     return taken;
   }
+  // Lamp: parked cars pulling out into traffic and traffic pulling in to park (parked-life.js). A driver who parks
+  // is taken off the road where they leave their lane, and the parked car that pulls out is put on it where it joins
+  // its lane, by one of the town's cars of its kind (out of sight or off the road, so none is seen to vanish), wearing
+  // its paint.
+  // The lane a car at (x, z) heading (fx, fz) would join: the street edge near it going that way whose lane is
+  // nearest, within `reach` metres across: { e, lane, s, off } (off: how far right of that lane it is)
+  function laneBeside(x, z, fx, fz, reach = 6) {
+    let best = null, bestD = reach;
+    for (const e of nearEdges) {
+      if (e.closed || e.freeway || (e.cls ?? 4) < 1 || e.dx * fx + e.dz * fz < 0.94) continue;
+      const s = (x - e.sx) * e.dx + (z - e.sz) * e.dz;
+      if (s < 6 || s > e.len - 6) continue;
+      const r = (x - e.sx) * e.rx + (z - e.sz) * e.rz;
+      for (let i = 0; i < e.lanes.length; i++) {
+        const d = Math.abs(r - e.lanes[i]);
+        if (d < bestD) { bestD = d; best = { e, lane: i, s, off: r - e.lanes[i] }; }
+      }
+    }
+    return best;
+  }
+  // Nobody in `lane` from s0 to s1, nor coming up behind within a few seconds of s0
+  function laneFree(e, lane, s0, s1) {
+    for (const o of e.occ[lane] || []) {
+      const back = o.s - o.v.half - (o.v.tail || 0), front = o.s + o.v.half;
+      if (front > s0 - 4 - 4 * o.v.speed && back < s1 + 3) return false;
+    }
+    return !(player.active && Math.abs(((player.x - e.sx) * e.rx + (player.z - e.sz) * e.rz) - e.lanes[lane]) < 3
+      && ((player.x - e.sx) * e.dx + (player.z - e.sz) * e.dz) > s0 - 30 && ((player.x - e.sx) * e.dx + (player.z - e.sz) * e.dz) < s1 + 4);
+  }
+  // Whether v is one of the town's ordinary cars, to park or to be put back on the road as a parked car pulling out
+  const parkable = (v) => !v.bus && !v.moto && !v.curb && !v.trailer && !v.cruiser && !v.isPolice && !v.ambulance && !v.trap
+    && !v.reserve && !v.held && !v.chase && !v.onTrail && !v.big && !v.freewayCar && !v.goal && !v.riderOff && !v.parking
+    && !!CAR_KINDS[v.bodyType] && !!BODY_SPECS[v.bodyType];
+  // One of the town's cars coming along `lane` of `e`, between s0 and s1 along it (less than 0: still on the street
+  // before it, or crossing the junction, and turning into that lane), going at an easy speed, to be the one that parks
+  // there; null if none
+  function comingAt(v, e, lane) {
+    if (!v.edge) return null;
+    if (v.edge === e) return v.lane === lane && !v.conn ? v.s : null;
+    if (v.move?.to !== e) return null;
+    if (v.conn) return v.out === lane ? v.cs - v.conn.len : null;
+    const out = v.move.out?.[v.lane];
+    if (out !== lane) return null;
+    const c = connector(v.edge, v.lane, e, out);
+    return c ? v.s - v.edge.len - c.len : null;
+  }
+  function carComing(e, lane, s0, s1) {
+    for (const v of cars) {
+      if (!v.edge || v.speed > 15 || v.passing || v.panic || v.evade || clock < v.shaken || !parkable(v)) continue;
+      const s = comingAt(v, e, lane);
+      if (s != null && s >= s0 && s <= s1) return v;
+    }
+    return null;
+  }
+  // The car takes itself off the road to park (it steers on as parked-life.js drives it): what it looks like and where
+  // it is, its slot then painted afresh for the next time it comes in, so no twin of it drives by
+  function leaveToPark(v) {
+    if (!v.edge || v.conn) return null;
+    const out = { kind: v.bodyType, hex: takeColor.setRGB(v.paint[0], v.paint[1], v.paint[2]).getHex(), style: v.style, deco: v.deco || 0,
+      ...(v.rack ? { rack: v.rack, bikeHex: v.bikeHex, bike: v.bike } : {}),
+      x: v.x, z: v.z, yaw: v.yaw + (v.yawOffset || 0), speed: v.speed, steer: v.steer || 0 };
+    v.edge = null; v.conn = null; v.trail = null; v.commit = null; v.speed = 0; v.blink = 0;
+    const look = annArborCar(v.bodyType, Math.floor(Math.random() * 1000));
+    takeColor.setHex(look.hex);
+    v.paint = [Math.fround(takeColor.r), Math.fround(takeColor.g), Math.fround(takeColor.b)];
+    v.style = look.hex === 0x00274c ? (look.style & ~7) + 2 : look.style;
+    return out;
+  }
+  // A parked car pulled out to (x, z) on lane `lane` of `e`, at `s` along it and going `speed`: one of the town's cars of
+  // its kind put there in its paint. Picks one off the road first, then one out of sight well away; null if none is free
+  function joinFromPark(look, e, lane, s, speed) {
+    let pick = null, rank = 3;
+    for (const v of cars) {
+      if (v.bodyType !== look.kind || !parkable(v) || v.trailer) continue;
+      const r = !v.edge ? (v.rank < carTarget ? 0 : 2)
+        : v.rank < carTarget && !v.conn && Math.hypot(v.x - focusX, v.z - focusZ) > 180 && !visible(v.x, v.z, 8) ? 1 : 3;
+      if (r < rank) { rank = r; pick = v; if (!r) break; }
+    }
+    if (!pick) return null;
+    const v = pick;
+    if (v.riderOff) remount(v);
+    place(v, e, lane, s);
+    v.speed = speed;
+    takeColor.setHex(look.hex);
+    v.paint = [Math.fround(takeColor.r), Math.fround(takeColor.g), Math.fround(takeColor.b)];
+    v.style = look.style ?? 0;
+    v.deco = look.deco || 0;
+    v.rack = look.rack || 0;
+    if (look.rack) { v.bikeHex = look.bikeHex; v.bike = look.bike !== false; }
+    v.parkSignal = -1; v.parkSignalUntil = clock + 2.5; // (still signalling as it settles into the lane)
+    return v;
+  }
+
   // The nearest traffic car's distance, to choose between it and what else is near
   function nearestCar(x, z, reach) {
     let bestD = Infinity;
@@ -4666,6 +4768,15 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     setBoatOffListener,
     takeCar,
     nearestCar,
+    // Lamp: parked cars pulling out and traffic pulling in to park (parked-life.js)
+    laneBeside,
+    laneFree,
+    carComing,
+    comingAt,
+    leaveToPark,
+    joinFromPark,
+    // whether (x, z) is in either player's view, `r` metres round it
+    inView: (x, z, r) => hasView && visible(x, z, r),
     // Lamp: the rollbacks out on the road this frame, { x, z, yaw, y } (trailers.js rollbackTop)
     rollbacks: () => rollbacksOut,
     boardBus,

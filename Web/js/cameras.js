@@ -501,28 +501,38 @@ class CameraSystem {
     // (the camera swings round behind them less than the view turns, so they stay in the lower middle of it)
     const b2 = a * 0.35, cb = Math.cos(b2), sb = Math.sin(b2);
     const bx = fx * cb - fz * sb, bz = fx * sb + fz * cb;
-    // (closer in where a building or a wall stands behind them: sat at a cafe table against a shopfront)
-    let back = indoors ? 3.2 : 12;
-    if (cm.solidAt && !indoors) {
-      const hy = g0 + 1.6;
-      const blocked = (d) => {
-        for (let i = 1; i <= 8; i++) {
-          const t = (d * i) / 8;
-          if (cm.solidAt(ox - bx * t, hy + (1.3 * t) / 12, oz - bz * t)) return true;
+    // (closer in where a building or a wall stands behind them: sat at a cafe table against a shopfront). How far is
+    // clear behind them and before them is found once as they sit, finely enough (every 15 cm, either side of
+    // straight back as far as the view swings) that no wall is stepped over
+    if (sc.clearBack == null) {
+      const clearAlong = (sx, sz) => {
+        if (!cm.solidAt || indoors) return 12;
+        let most = 12;
+        for (const turn of [-0.22, 0, 0.22]) {
+          const c = Math.cos(turn), s2 = Math.sin(turn), dx = sx * c - sz * s2, dz = sx * s2 + sz * c;
+          for (let t = 0.3; t < most; t += 0.15) {
+            if (cm.solidAt(ox + dx * t, g0 + 1.6 + (1.3 * t) / 12, oz + dz * t)) { most = t; break; }
+          }
         }
-        return false;
+        return most;
       };
-      while (back > 3 && blocked(back)) back -= 1.5;
+      sc.clearBack = clearAlong(-fx, -fz);
+      // (their back to a wall, with room before them: the view from the open side, looking back at them)
+      sc.facing = !indoors && sc.clearBack < 3.5 ? clearAlong(fx, fz) : 0;
+      sc.front = sc.facing > sc.clearBack + 1;
     }
+    let back = indoors ? 3.2 : sc.front ? Math.min(5, sc.facing - 0.5) : Math.max(1.2, Math.min(12, sc.clearBack - 0.5));
     sc.back = sc.back == null ? back : sc.back + (back - sc.back) * Math.min(1, dt * 2);
-    const cx = ox - bx * sc.back, cz = oz - bz * sc.back;
+    const side = sc.front ? -1 : 1;
+    const cx = ox - bx * sc.back * side, cz = oz - bz * sc.back * side;
     // (low enough, under 3 m, to see out under the park's trees rather than from inside their leaves)
     this._desiredPos.set(cx, Math.max(indoors ? g0 + 1.7 : groundHeight(cx, cz) + 1.7, g0 + 1.6 + 1.3 * sc.back / 12), cz);
-    this._desiredLook.set(ox + dx * 30, g0 + (indoors ? 1.2 : 2.2) + 1.3 * Math.sin(sc.t * 0.11 + 0.7), oz + dz * 30);
+    if (sc.front) this._desiredLook.set(ox - dz * a * 0.6, g0 + 1.0, oz + dx * a * 0.6);
+    else this._desiredLook.set(ox + dx * 30, g0 + (indoors ? 1.2 : 2.2) + 1.3 * Math.sin(sc.t * 0.11 + 0.7), oz + dz * 30);
     const k = 1 - Math.exp(-dt * (sc.t < 3 ? 0.8 : 1.8));
     this.currentPos.lerp(this._desiredPos, k);
     this.currentLookAt.lerp(this._desiredLook, k);
-    if (indoors) cm.walkIns.keepIndoors(this.currentPos, this.currentLookAt, { x: ox, y: indoors.floor + 0.1, z: oz });
+    if (indoors) cm.walkIns.keepIndoors(this.currentPos, this.currentLookAt, { x: ox, y: indoors.floor + 0.1, z: oz }, dt);
     this.camera.position.copy(this.currentPos);
     this.camera.lookAt(this.currentLookAt);
     return true;
@@ -885,9 +895,23 @@ class CameraSystem {
           this.currentLookAt.y = Math.min(this.currentLookAt.y, deck - DECK_DEPTH);
         }
       }
+      // inside a shop walked into (more-landmarks.js buildWalkIns): eased in close over their shoulder, as the room's
+      // too small for the street's framing, rather than snapping in and out against its walls and counters; the
+      // shop's own rooms keep it in below (keepIndoors), so the buildings' test isn't wanted there
+      const walkIns = entity.type === 'person' ? this.controllerManager.walkIns : null;
+      const inShop = Boolean(walkIns?.roomAt(entity.position.x, entity.position.y, entity.position.z));
+      this.indoorK = (this.indoorK ?? 0) + ((inShop ? 1 : 0) - (this.indoorK ?? 0)) * (1 - Math.exp(-dt * 3));
+      if (this.indoorK > 0.001) {
+        const k = this.indoorK, ex = entity.position.x, ez = entity.position.z, head = entity.position.y + 1.5;
+        const dx = this.currentPos.x - ex, dz = this.currentPos.z - ez, len = Math.hypot(dx, dz);
+        const want = len + (Math.min(len, 2.9) - len) * k, s = len > 1e-4 ? want / len : 1;
+        this.currentPos.set(ex + dx * s, this.currentPos.y + (Math.min(this.currentPos.y, head + 0.55) - this.currentPos.y) * k, ez + dz * s);
+        this.currentLookAt.y += (Math.min(this.currentLookAt.y, head) - this.currentLookAt.y) * k;
+      }
       // not into a building behind the player (their back to a wall, a car backed up to a storefront): drawn in along
       // the line from them until it's clear, at once, and eased back out once there's room again
-      this.pullClear(entity, dt);
+      if (inShop) this.wallPull = 1;
+      else this.pullClear(entity, dt);
       // inside a parking structure: kept between the deck the player is on and the one over them, wherever the
       // camera is, so it never looks down through a deck from the floor above or up from the one below
       const parking = this.controllerManager.parking;
@@ -901,7 +925,7 @@ class CameraSystem {
         }
       }
       // inside a shop walked into (more-landmarks.js buildWalkIns): kept in its rooms and under its ceiling
-      this.controllerManager.walkIns?.keepIndoors(this.currentPos, this.currentLookAt, entity.position);
+      walkIns?.keepIndoors(this.currentPos, this.currentLookAt, entity.position, dt);
       // a car or bike driven into the river: once its roof is under, the camera goes under with it
       const level = entity.type === 'kayak' || entity.type === 'helicopter' ? null : waterLevel(entity.position.x, entity.position.z);
       if (level != null && riverDepth(entity.position.x, entity.position.z) > 0.2 && entity.position.y + 1.3 < level) {

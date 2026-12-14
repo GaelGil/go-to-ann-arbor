@@ -1141,7 +1141,106 @@ service_lines = [(LineString(pts), SERVICE_HALF.get(w['tags'].get('service'), 3.
 service_tree = shapely.STRtree([l for l, _ in service_lines])
 def parts_of_line(g):
     return [g] if g.geom_type == 'LineString' else [c for c in getattr(g, 'geoms', []) if c.geom_type == 'LineString']
+
+# Gas stations' lots, paved from the pumps to the street: the city's paving map stops at the edge of a pump canopy (it
+# traces the canopy as a roof, and the paving under a roof isn't mapped), and often short of the shop wall and the
+# walk, so a station stood on grass between its pump islands and its shop. Each canopy of gas-stations.json
+# (build-gas-stations.py) gets its whole lot paved: OpenStreetMap's amenity=fuel area where it's mapped, else the city's
+# land use parcel the canopy stands on (cut to 14 m round the canopy where that's a supermarket's or a big lot's), and
+# 6 m round the canopy whatever the parcel lines say (the lanes past the pumps), carried on to the back of the sidewalk
+# where the street's right of way lies between. Less the station's other buildings, the parking lots (drawn on their
+# own), and what OpenStreetMap maps as grass, flower beds, gardens or woods on it: the real landscaping strips. Under
+# the canopy it's concrete (a pad 1.5 m wider than the canopy all round); the rest of the forecourt fills in round the
+# city's own paving there, which stays as it was, and takes the look of the biggest of those pieces (blacktop where
+# there are none). Where the lot reaches the walk, the crossings below carry it on to the curb as they do any lot's
+# paving. The city's own trees standing on a lot keep a 2 m square well of ground round the trunk, and no tree of the
+# canopy is scattered onto the paving. The stations' pieces go at the end of the list, after the aprons, so every other
+# piece keeps its place.
+GAS = os.path.join(ROOT, 'Web/data/gas-stations.json')
+station_looks = {}
+if os.path.exists(GAS):
+    _gs = json.load(open(GAS))['canopies']
+    _greens = {('landuse', 'grass'), ('landuse', 'flowerbed'), ('landuse', 'meadow'), ('landuse', 'forest'),
+               ('leisure', 'garden'), ('natural', 'wood'), ('natural', 'scrub'), ('natural', 'grassland')}
+    _plant, _fuel = [], []
+    for e in ways + rels:
+        t = e.get('tags', {})
+        planted = any((k, t.get(k)) in _greens for k in ('landuse', 'leisure', 'natural'))
+        if planted or t.get('amenity') == 'fuel':
+            g = area_of(e)
+            if g is not None:
+                (_plant if planted else _fuel).append(g)
+    _plant_tree = shapely.STRtree(_plant) if _plant else None
+    _lu = []
+    for f in json.load(open(os.path.join(REF, 'aa_landuse.geojson')))['features']:
+        g = f.get('geometry')
+        if g:
+            for p in (g['coordinates'] if g['type'] == 'MultiPolygon' else [g['coordinates']]):
+                rings = [[xz(lon, lat) for lon, lat, *_ in r] for r in p]
+                if len(rings[0]) >= 4:
+                    _lu.append(make_valid(Polygon(rings[0], [r for r in rings[1:] if len(r) >= 4])))
+    _lu_tree = shapely.STRtree(_lu)
+    _kept_tree = shapely.STRtree(kept)
+    _apron_tree = shapely.STRtree(aprons)
+    # the city's own trees on a lot keep a square of ground round their trunks, as a tree well in the paving
+    _wells = []
+    for f in json.load(open(os.path.join(REF, 'aa_trees.geojson')))['features']:
+        g, pr = f.get('geometry'), f['properties']
+        genus = (pr.get('COMMONGENUS') or '').lower()
+        if g and g['type'] == 'Point' and genus not in ('vacant', 'stump', '') and 'vacant' not in (pr.get('COMMONNAME') or '').lower():
+            _wells.append(Point(*xz(*g['coordinates'][:2])).buffer(1.0, cap_style='square'))
+    _well_tree = shapely.STRtree(_wells)
+    station_pieces, paved_m2 = [], 0.0
+    for i in range(0, len(_gs), 6):
+        x, z, a, L, W = _gs[i:i + 5]
+        ux, uz = math.cos(a), math.sin(a)
+        canopy = Polygon([(x + ux * L / 2 * s - uz * W / 2 * t, z + uz * L / 2 * s + ux * W / 2 * t)
+                          for s, t in ((1, 1), (-1, 1), (-1, -1), (1, -1))])
+        own = [g for g in _fuel if g.intersects(canopy)]
+        on = [_lu[k] for k in _lu_tree.query(canopy.centroid) if _lu[k].contains(canopy.centroid)]
+        region = own[0] if own else on[0] if on else canopy.buffer(12, join_style='mitre')
+        if region.area > 6000:
+            region = region.intersection(canopy.buffer(14, join_style='mitre'))
+        region = unary_union([region, canopy.buffer(6, join_style='mitre')])
+        # on to the back of the walk, across the right of way, where no other parcel lies between
+        ks = block_tree.query(region)
+        inner = unary_union([behind_walk(k) for k in ks]) if len(ks) else Polygon()
+        reach = region.buffer(10, join_style='mitre').intersection(inner)
+        others = [_lu[k] for k in _lu_tree.query(reach) if not _lu[k].contains(canopy.centroid)]
+        if others:
+            reach = reach.difference(unary_union(others).buffer(-0.3))
+        lot = make_valid(unary_union([region.intersection(inner), reach]))
+        # less its shop and any other building (not the canopy the survey drew as one), the parking lots, the planting
+        hits = [k for k in bld_tree.query(lot) if bld_geoms[k].intersection(canopy).area < 0.5 * bld_geoms[k].area]
+        cut = [bld_geoms[k] for k in hits] + [parking[k] for k in park_tree.query(lot)]
+        if _plant_tree is not None:
+            cut += [_plant[k] for k in _plant_tree.query(lot)]
+        if cut:
+            lot = make_valid(lot.difference(unary_union(cut)))
+        if lot.is_empty:
+            continue
+        # round the city's own paving (and its aprons), which stays as it is
+        city = [kept[k] for k in _kept_tree.query(lot) if not kept[k].is_empty and kept[k].intersects(lot)]
+        city_look = yard_look(written(max(parts(max(city, key=lambda g: g.intersection(lot).area)),
+                                          key=lambda g: g.area))) if city else 2
+        city += [aprons[k] for k in _apron_tree.query(lot)] + [_wells[k] for k in _well_tree.query(lot)]
+        if city:
+            lot = make_valid(lot.difference(unary_union(city)))
+        # (less the slivers left along the city's edges)
+        lot = make_valid(lot.buffer(-0.4, join_style='mitre').buffer(0.4, join_style='mitre'))
+        pad = lot.intersection(canopy.buffer(1.5, join_style='mitre'))
+        for g, look in ((pad, 3), (lot.difference(canopy.buffer(1.5, join_style='mitre')), min(city_look, 3))):
+            for p in parts(make_valid(g.simplify(0.2))):
+                if p.area >= 6 and p.is_valid:
+                    station_pieces.append(p)
+                    station_looks[id(p)] = look
+                    paved_m2 += p.area
+    print(f'{len(_gs) // 6} gas stations paved: {paved_m2:,.0f} m2 in {len(station_pieces)} pieces')
+n_city = len(kept)
+kept = kept + (station_pieces if os.path.exists(GAS) else [])
+
 clipped, looks, cut_off, entrances, lot_cuts, lot_cells = [], {}, 0.0, 0, [], set()
+looks.update(station_looks)
 for p in kept:
     if p.is_empty:
         clipped.append(p)
@@ -1206,7 +1305,7 @@ for p in kept:
         clipped.append(p)
         continue
     pieces = [g for g in parts(keep) if g.area >= 6]
-    look = yard_look(written(max(parts(p), key=lambda g: g.area))) if pieces else None
+    look = (station_looks.get(id(p)) or yard_look(written(max(parts(p), key=lambda g: g.area)))) if pieces else None
     for g in pieces:
         if yard_look(written(g)) != look:
             looks[id(g)] = look
@@ -1214,7 +1313,8 @@ for p in kept:
 curb_cuts += lot_cuts
 print(f'yard paving kept off the street: {cut_off:,.0f} m2 cut, {entrances} ways in kept over the walks '
       f'({len(lot_cuts)} lot entrances with a curb cut), {len(looks)} fragments keep their whole piece\'s look')
-kept = [g for c in clipped for g in (c if isinstance(c, list) else [c])]
+station_kept = [g for c in clipped[n_city:] for g in (c if isinstance(c, list) else [c])]
+kept = [g for c in clipped[:n_city] for g in (c if isinstance(c, list) else [c])]
 # and an apron ends at its curb: one the join above ran out across a narrow street (three on Kipke Dr) stops there
 def on_blocks(a):
     ks = block_tree.query(a)
@@ -1223,7 +1323,7 @@ def on_blocks(a):
 aprons = [on_blocks(a) for a in aprons]
 driveways = []
 driveway_looks = {}
-for p in kept + [a.difference(unary_union([bld_geoms[k] for k in bld_tree.query(a)])) if len(bld_tree.query(a)) else a for a in aprons]:
+for p in kept + [a.difference(unary_union([bld_geoms[k] for k in bld_tree.query(a)])) if len(bld_tree.query(a)) else a for a in aprons] + station_kept:
   look = looks.get(id(p))
   for p in parts(p):
     if p.area < 6:
@@ -1389,7 +1489,8 @@ pitch = unary_union([area_of(e) for e in ways if e.get('tags', {}).get('leisure'
 clear2 = keep_clear.union(pitch)
 # Where trees really are: the city's urban tree canopy (NaturalFeatures/MapServer/10, downloaded to canopy/p*.json),
 # filled with trunks about 7.5 m apart wherever it covers lawn, a park or woods, clear of buildings, roads, lots,
-# driveways, pitches and the street trees (which stand for the canopy over the curb)
+# driveways (a gas station's paved lot among them), pitches and the street trees (which stand for the canopy over the
+# curb)
 CAN = os.path.join(REF, 'canopy')
 canopy_polys = []
 for fn in sorted(glob.glob(os.path.join(CAN, 'p*.json'))):
@@ -1524,7 +1625,7 @@ shapely.prepare(ground)
 shapely.prepare(clear2)
 ok = shapely.contains_xy(ground, gx, gz) & ~shapely.contains_xy(clear2, gx, gz)
 on_drive = np.zeros(len(gx), bool)
-on_drive[np.unique(shapely.STRtree([d.buffer(1.0) for d in drive_parts]).query(pts, predicate='within')[0])] = True
+on_drive[np.unique(shapely.STRtree([d.buffer(1.0) for d in drive_parts + station_kept]).query(pts, predicate='within')[0])] = True
 ok &= ~on_drive
 st_cells = set()
 for sx, sz in street_trees:

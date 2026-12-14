@@ -5,9 +5,11 @@ import { REAL_BUILDINGS } from './building-geodata.js';
 import { polygonContains } from './building-collision.js';
 import { groundHeight } from './terrain.js';
 import { LIFT } from './ground-lifts.js';
-import { cityUniforms } from './tsl-materials.js';
+import { cityUniforms, createSidewalkMaterial } from './tsl-materials.js';
 import { XBOX, TIER, phoneCanvas, uploadOnce } from './device-tier.js';
-import { onStreetLife } from './street-life.js';
+import { onStreetLife, LIFE } from './street-life.js';
+import { PersonCrowd, PersonRig } from './pedestrians.js';
+import { poseOf } from './shop-interiors.js';
 import { log } from '../lamp-game.js';
 
 // Lamp: the rest of Ann Arbor's landmark buildings, modelled by hand on the city survey's own outline of each (found by
@@ -2337,7 +2339,41 @@ function solidBox(B, cx, cz, ax, az, hx, hz, y0, y1) {
     obb: { cx, cz, cs, sn, hx, hz }, thin: true, keepsSurvey: true });
 }
 function seatAt(B, x, y, z, fx, fz, kind) {
-  B.seats.push({ x, z, y, yaw: Math.atan2(fx, fz), kind });
+  const seat = { x, z, y, yaw: Math.atan2(fx, fz), kind };
+  B.seats.push(seat);
+  return seat;
+}
+// Someone in a shop walked into, at (x, z) on its floor facing `yaw`, doing `pose` (shop-interiors.js poseOf: 'stand',
+// 'counter', 'lean', 'browse', 'drink', 'sit', 'bar'); `seat` a place to sit of the player's they're sat in, which
+// isn't offered while they're there; `roam` [metres, dx, dz]: up and down a counter; `hold`: what's in their right
+// hand ('cone', 'donut' or 'cup': HELD below)
+function inShop(x, z, yaw, pose, o = {}) {
+  const sp = { x, z, yaw, pose, h: o.h, role: o.role, table: o.table, hold: o.hold, roam: o.roam ? o.roam[0] : 0, seat: o.seat || null };
+  if (sp.seat) sp.seat.busy = () => sp.here === true;
+  if (o.roam) { sp.rx = o.roam[1]; sp.rz = o.roam[2]; }
+  return sp;
+}
+
+// A plate with something on it and a cup beside it on a table top at y, before someone sat at (x, z) facing (fx, fz):
+// `food` 'donut', 'pastry' or 'ice' (a dish of ice cream), `cup` 'mug' or 'paper'
+function tableFood(B, R, x, y, z, fx, fz, food, cup) {
+  const cx = x + fx * 0.42, cz = z + fz * 0.42, sx = -fz, sz = fx;
+  if (food) {
+    const px = cx - sx * 0.06, pz = cz - sz * 0.06;
+    lathe(B, R, px, y, pz, [[0, 0], [0.1, 0], [0.12, 0.015], [0.11, 0.018], [0, 0.008]], [0.95, 0.95, 0.93], 14);
+    if (food === 'donut') {
+      lathe(B, R, px, y + 0.01, pz, [[0.022, 0.015], [0.04, 0], [0.065, 0.008], [0.072, 0.024], [0.06, 0.04], [0.035, 0.04], [0.022, 0.03]], [0.78, 0.52, 0.28], 14);
+      lathe(B, R, px, y + 0.045, pz, [[0.03, 0], [0.066, 0], [0.058, 0.006], [0.032, 0.006]], [0.92, 0.55, 0.65], 14);
+    } else if (food === 'ice') {
+      lathe(B, R, px, y + 0.01, pz, [[0, 0], [0.04, 0], [0.065, 0.05], [0.06, 0.055], [0, 0.02]], [0.85, 0.85, 0.88], 12);
+      lathe(B, R, px, y + 0.05, pz, [[0, 0], [0.05, 0.005], [0.055, 0.03], [0.035, 0.06], [0, 0.07]], [0.96, 0.9, 0.78], 10);
+    } else B.box(px - 0.07, px + 0.07, y + 0.01, y + 0.055, pz - 0.05, pz + 0.05, [0.82, 0.6, 0.32], R); // a scone, a slice of quiche
+  }
+  if (cup) {
+    const qx = cx + sx * 0.14, qz = cz + sz * 0.14;
+    if (cup === 'mug') lathe(B, R, qx, y, qz, [[0, 0], [0.04, 0], [0.042, 0.095], [0.036, 0.095], [0.034, 0.088], [0, 0.088]], [0.88, 0.86, 0.8], 12);
+    else lathe(B, R, qx, y, qz, [[0, 0], [0.032, 0], [0.042, 0.12], [0.044, 0.13], [0.03, 0.135], [0, 0.135]], [0.9, 0.88, 0.84], 12);
+  }
 }
 
 // The colliders of a shop that's walked into (buildWalkIns): a polygon from y0 to y1 (`deck`: one stood on whatever
@@ -2714,7 +2750,7 @@ function shopKit(B, T) {
 // coping, its corner cut on the diagonal for the front door up three steps between black pipe rails, "602" over it.
 // Cobalt blue doors and window frames, every opening under a navy dome awning (lettered only DAIRY, in plain capitals of
 // our own), neon in the windows (SHAKES, OPEN, ICE CREAM), old milk cans on brackets either side of the corner,
-// a flag out from it, blue barn lamps over the awnings and a string of lights round the parapet; a block ledge of
+// blue barn lamps over the awnings and a string of lights round the parapet; a block ledge of
 // potted plants under the Ashley window, white picnic tables on the Madison sidewalk. Inside, seen through its glass:
 // the black and white tiled shop, the dipping cabinet of tubs, the donut case, the back counter and the menu boards,
 // lit after dark. (As the reference photos show it; the survey's outline runs on west past the shop, a back room.)
@@ -2916,6 +2952,9 @@ function washtenawDairy(B, T) {
       for (const [p, q, r0, r1] of [[a, a + 0.04, FL + 0.12, FL + 1.95], [b - 0.04, b, FL + 0.12, FL + 1.95], [a, b, FL + 0.12, FL + 0.18], [a, b, FL + 1.9, FL + 1.95]]) box(S, p, q, r0, r1, -1.02, -0.98, [0.12, 0.12, 0.13], R);
       if (hi) { const [x, , z] = P(S, b - 0.1, 0, -1.04); rod(B, R, [x, FL + 0.8, z], [x, FL + 1.3, z], 0.012, STEEL, 8); }
     }
+    // a donut and a coffee before the one at the table, a dish of ice cream on the window counter
+    tableFood(B, R, CHAIRS[1][0], FL + 0.76, CHAIRS[1][1], CHAIRS[1][2], CHAIRS[1][3], 'donut', 'paper');
+    { const [x, , z] = P(E, 8.65, 0, -0.5); tableFood(B, R, x - E.nx * 0.42, FL + 1.05, z - E.nz * 0.42, E.nx, E.nz, 'ice', null); }
     // the window counter under the Ashley window, and its four stools
     box(E, 6.9, 11.3, FL + 1.0, FL + 1.05, -0.75, -0.3, WOOD.map((v) => v * 1.2), R);
     if (hi) for (const u of [7.2, 9.1, 11.0]) box(E, u - 0.02, u + 0.02, FL + 0.75, FL + 1.0, -0.5, -0.3, [0.15, 0.15, 0.16], R);
@@ -2988,28 +3027,6 @@ function washtenawDairy(B, T) {
     lathe(B, B.stone, ...P(e, u, FL + 0.87, 0.2), can, [0.6, 0.62, 0.6], 18);
     lathe(B, B.stone, ...P(e, u, FL + 1.25, 0.2), [[0.166, 0], [0.17, 0.02], [0.166, 0.04]], [0.48, 0.5, 0.48], 18);
   }
-  // the flag on its pole, out and up from the corner over the awning
-  const fb = P(C, C.L / 2, PAR - 0.25, 0.05), dir = [C.nx * 0.82, 0.57, C.nz * 0.82], LEN = 2.3;
-  const ft = [fb[0] + dir[0] * LEN, fb[1] + dir[1] * LEN, fb[2] + dir[2] * LEN];
-  rod(B, B.stone, fb, ft, 0.022, [0.85, 0.85, 0.82]);
-  lathe(B, B.stone, ...ft, [[0, 0], [0.04, 0.02], [0.04, 0.06], [0, 0.08]], [0.82, 0.68, 0.3], 10);
-  {
-    // hung from the pole by its top edge, 13 stripes and the canton of 50 stars at the pole's end
-    const FW = 1.45, FH = 0.76, f0 = 0.3, A = (t, v) => [fb[0] + dir[0] * (f0 + t * FW / 0.82 * 0.82), fb[1] + dir[1] * (f0 + t * FW / 0.82 * 0.82) - v * FH, fb[2] + dir[2] * (f0 + t * FW / 0.82 * 0.82)];
-    const RED = [0.68, 0.08, 0.12], WH = [0.94, 0.93, 0.9], BL = [0.08, 0.13, 0.36];
-    for (let k = 0; k < 13; k++) B.quad(B.cloth, A(0, k / 13), A(1, k / 13), A(1, (k + 1) / 13), A(0, (k + 1) / 13), k % 2 ? WH : RED);
-    const cw = 0.4, chh = 7 / 13, o = 0.004;
-    const Ao = (t, v) => { const p = A(t, v); return [p[0] + C.tx * o, p[1], p[2] + C.tz * o]; };
-    const Ai = (t, v) => { const p = A(t, v); return [p[0] - C.tx * o, p[1], p[2] - C.tz * o]; };
-    for (const Q of [Ao, Ai]) {
-      B.quad(B.cloth, Q(0, 0), Q(cw, 0), Q(cw, chh), Q(0, chh), BL);
-      for (let r = 0; r < 9; r++) for (let c = 0; c < (r % 2 ? 5 : 6); c++) {
-        const t = ((c + (r % 2 ? 1 : 0.5)) / 6) * cw, v = ((r + 0.6) / 10) * chh, st = 0.009;
-        const q = (dt, dv) => { const p = Q(t + dt, v + dv); return [p[0] + (Q === Ao ? C.tx : -C.tx) * 0.001, p[1], p[2] + (Q === Ao ? C.tz : -C.tz) * 0.001]; };
-        B.quad(B.cloth, q(-st, -st * 1.6), q(st, -st * 1.6), q(st, st * 1.6), q(-st, st * 1.6), WH);
-      }
-    }
-  }
   // a string of lights round the parapet on the two streets
   const hook = (e, u) => P(e, u, PAR - 0.15, 0.06);
   const hooks = [];
@@ -3017,8 +3034,38 @@ function washtenawDairy(B, T) {
   hooks.push(hook(N, CUT), hook(C, C.L / 2), hook(E, E.L - CUT));
   for (let u = E.L - CUT - 3.2; u > 0; u -= 3.2) hooks.push(hook(E, u));
   K.string(hooks, 0.2);
-  // white picnic tables on the Madison sidewalk by the back room
-  for (const x of [-166.4, -170.6]) K.picnic(x, 630.75, 1, -0.034, groundHeight(x, 630.75), [0.92, 0.92, 0.9]);
+  // white picnic tables on the Madison sidewalk by the back room, three in a row along the wall (each its own distance
+  // out from it, as the wall runs a little off square)
+  for (const x of [-166.4, -170.6, -174.8]) { const z = 630.75 + (x + 168.5) * -0.034; K.picnic(x, z, 1, -0.034, groundHeight(x, z), [0.92, 0.92, 0.9]); }
+  // the ground between the shop and the sidewalks paved, not lawn: the sidewalk's own flags (B.pave, drawn in the
+  // sidewalk's material by buildMoreLandmarks) laid over the town's lawn (LIFT.lawn) from
+  // the walls out to the sidewalk's edge, along Ashley, round the corner and along Madison, a metre at a time so it
+  // follows the ground
+  {
+    const cy = (x, z) => groundHeight(x, z) + LIFT.lawn + 0.012;
+    const band = (i0, i1, o0, o1) => {
+      const n = Math.max(1, Math.ceil(Math.hypot(i1[0] - i0[0], i1[1] - i0[1])));
+      const at = (p, q, t) => [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
+      for (let k = 0; k < n; k++) {
+        const a = at(i0, i1, k / n), b = at(i0, i1, (k + 1) / n), c = at(o0, o1, (k + 1) / n), d = at(o0, o1, k / n);
+        for (const q of [a, b, c, a, c, d]) B.pave.push(q[0], cy(...q), q[1]);
+      }
+    };
+    // (a hand's width over the sidewalk's edge, so no thread of lawn shows at the seam)
+    const SEo = [-148.9, 649.5], NEo = [-149.0, 633.9], Co = [-149.8, 630.4], Mo = [nc[0], 630.4 + (nc[0] + 150) * -0.026], NWo = [NW[0], 630.4 + (NW[0] + 150) * -0.026];
+    band([SE[0], SE[1] + 1], ec, SEo, NEo);
+    band(ec, ec, NEo, Co);
+    band(ec, nc, Co, Mo);
+    band(nc, NW, Mo, NWo);
+  }
+  // and a picnic table out before each of the two side awnings, the Ashley window's and the ICE CREAM window's,
+  // along the wall; knocked flying by a car
+  for (const [e, u] of [[E, 9.1], [N, 4.7]]) {
+    const [x, , z] = P(e, u, 0, 1.75), along = Math.abs(e.tx) > Math.abs(e.tz);
+    const draw = (B, K) => K.picnic(x, z, e.tx, e.tz, groundHeight(x, z) + LIFT.lawn + 0.012, [0.92, 0.92, 0.9]);
+    if (B.knocks) B.knocks.push({ kind: 'picnic', x, z, hx: along ? 0.95 : 0.85, hz: along ? 0.85 : 0.95, height: 0.8, draw });
+    else draw(B, K);
+  }
 
   // Walked into by the corner door and the Ashley side door (the Madison door is the back room's, kept shut): the shop
   // floor from the back counter to the street walls, its fittings, the doors' leaves that swing (buildWalkIns)
@@ -3032,8 +3079,25 @@ function washtenawDairy(B, T) {
     ]
   });
   // the places to sit: the stools at the window counter (facing the window) and the two chairs at the table
-  for (const [x, , z] of STOOLS) seatAt(B, x, FL + 0.8, z, E.nx, E.nz, 'stool');
-  for (const [x, z, fx, fz] of CHAIRS) seatAt(B, x, FL + 0.47, z, fx, fz, 'chair');
+  const stools = STOOLS.map(([x, , z]) => seatAt(B, x, FL + 0.8, z, E.nx, E.nz, 'stool'));
+  const chairs = CHAIRS.map(([x, z, fx, fz]) => seatAt(B, x, FL + 0.47, z, fx, fz, 'chair'));
+  // who's there while it's open: one behind the dipping cabinet scooping, up and down it, one at the register; a
+  // customer paying, one leaning over the glass choosing and one waiting behind, one with a cone by the door, one at
+  // the window counter and one at the table
+  const WEST = -Math.PI / 2, EAST = Math.PI / 2, wy = Math.atan2(E.nx, E.nz);
+  const dairy = B.walkIns[B.walkIns.length - 1];
+  dairy.open = () => dairyHours(LIFE);
+  dairy.people = [
+    inShop(-158.95, 640.6, EAST, 'counter', { h: 0.97, role: 'staff', roam: [2.6, 0, 1] }),
+    inShop(-158.95, 635.9, EAST, 'counter', { h: 1.05, role: 'staff' }),
+    inShop(-157.2, 635.9, WEST, 'counter', { h: 1.05 }),
+    inShop(-157.15, 638.6, WEST, 'lean'),
+    inShop(-156.2, 637.5, WEST - 0.35, 'stand', { hold: 'donut' }),
+    inShop(-155.6, 643.8, -2.3, 'drink', { hold: 'cone' }),
+    inShop(STOOLS[1][0], STOOLS[1][2], wy, 'bar', { h: 0.8, seat: stools[1] }),
+    inShop(CHAIRS[1][0], CHAIRS[1][1], Math.atan2(CHAIRS[1][2], CHAIRS[1][3]), 'sit', { h: 0.47, table: true, seat: chairs[1] })
+  ];
+  for (const p of dairy.people) p.y = FL;
   // Its colliders: the walls (open at the two doors), the partition to the back room, the roof (a deck, stood on), the
   // counters, the cooler, the window counter and the table
   const cols = [
@@ -3055,8 +3119,10 @@ function washtenawDairy(B, T) {
 // Argus Farm Stop, 325 W Liberty (at Second St): a 1930s filling station (a Gulf, later a Sunoco, shut about 2007)
 // made a year-round farmers' market in 2014. One storey of mustard-yellow painted block under a flat roof, its front on
 // the old pump apron toward Liberty: Farm Stop painted in brown on the high front parapet under black gooseneck lamps,
-// a long forest-green awning over the shop windows and red door, a square stack at the back; beside it the glass
-// greenhouse room built over the old patio, a lean-to on slim black frames with its own green awning and plants inside.
+// a long forest-green awning over the shop windows and red door, a square stack at the back. Beside it, to the east, a
+// brick building of the same height, and out in front of its west part, long and narrow, jutting out toward Liberty
+// well past the shop's front, the glass greenhouse room built over the old patio, a lean-to on slim black frames against the brick, with its own green
+// awning and plants inside.
 // Produce and flower tables on the apron, a chalkboard, yellow parking blocks. Up on the roof behind the sign stand
 // the painted plywood cut-outs of a black and white cow and a pink pig, side by side, both facing Second St, on wooden
 // props. (As the reference photos show it, and the person's own photo for the cow and the pig.)
@@ -3066,37 +3132,45 @@ const AR_RED = [0.62, 0.1, 0.08];
 const AR_BLACK = [0.07, 0.075, 0.075];
 const AR_WOOD = [0.5, 0.36, 0.22];
 const PRODUCE = [[0.72, 0.1, 0.08], [0.9, 0.5, 0.08], [0.34, 0.55, 0.16], [0.9, 0.78, 0.2], [0.42, 0.14, 0.3], [0.5, 0.34, 0.16]];
+// Argus Farm Stop's parking spaces on its apron (two, nosed in toward the shop): the one with a car parked in it
+// (parked-cars.js: main.js)
+const ARGUS_STALLS = [{ x: -313.07, z: 61.9, yaw: 0 }];
 function argusLiberty(B, T) {
   const s = surveyAt(-311, 76);
   if (!s) return null;
   const K = shopKit(B, T), { box, P } = K;
   const g = groundOf(s.ring) - 0.3;
   const FL = groundHeight(-311, 68) + 0.18, TOP = FL + 3.7, PAR = TOP + 0.55, SIGN = TOP + 1.35;
-  const lining = { col: [0.9, 0.87, 0.78], m: B.room };
-  const wall = (e, u0, u1, y1, holes = []) => holedWall(T, e, u0, u1, g - 0.4, y1, holes, 0.25, AR_YELLOW, B.paint, lining);
-  // the shop: x -314.5..-308.5 from the front (z 70.5) back; its back room runs on behind the greenhouse to x -301
+  const lining = { col: [0.66, 0.78, 0.56], m: B.room }; // (painted a pale green inside)
+  const wall = (e, u0, u1, y1, holes = [], col = AR_YELLOW) => holedWall(T, e, u0, u1, g - 0.4, y1, holes, 0.25, col, B.paint, lining);
+  // the shop (the yellow block): x -314.5..-308.5 from the front (z 70.5) back. East of it the brick building, x
+  // -308.5..-301 from z 71.5 back, the produce room; in front of its west part the greenhouse, x -308.5..-303.5, z
+  // 63.5..71.5, jutting out 7 m past the shop's front. The shop opens wide into the produce room, its coffee bar running
+  // on through the opening to end in the produce room's register. From the shop a doorway in its east wall, by the coffee bar, leads into the produce room, and from
+  // that a doorway in its front wall into the greenhouse
+  const BRICK = [0.62, 0.36, 0.26];
   const F = wallFrame(-314.5, 70.5, -308.5, 70.5, 0, -1);
   const Wst = wallFrame(-314.5, 81.5, -314.5, 70.5, -1, 0);
   const Bk = wallFrame(-301, 81.5, -314.5, 81.5, 0, 1);
-  const Es = wallFrame(-301, 77.5, -301, 81.5, 1, 0);
-  const Mid = wallFrame(-308.5, 77.5, -301, 77.5, 0, -1); // the back room's wall into the greenhouse
-  const Gs = wallFrame(-308.5, 70.5, -308.5, 77.5, 1, 0); // the shop's side wall into the greenhouse
+  const Es = wallFrame(-301, 71.5, -301, 81.5, 1, 0);
+  const Mid = wallFrame(-308.5, 71.5, -301, 71.5, 0, -1); // the brick building's front, into the greenhouse
+  const Gs = wallFrame(-308.5, 70.5, -308.5, 81.5, 1, 0); // the shop's east wall, to the greenhouse and the produce room
   const FH = [[0.45, 3.2, FL + 0.55, FL + 2.55], [3.55, 4.55, FL, FL + 2.2], [4.85, 5.65, FL + 0.55, FL + 2.55]];
+  const GSD = [1.25, 4.5]; // (the doorway from the shop into the produce room, along Gs)
   wall(F, 0, 6, SIGN, FH);
   wall(Wst, 0, 11, PAR);
-  wall(Bk, 0, 13.5, PAR);
-  wall(Es, 0, 4, PAR);
-  wall(Mid, 0, 7.5, PAR, [[2.8, 4.0, FL, FL + 2.1]]);
-  wall(Gs, 0, 7, PAR, [[2.0, 4.6, FL, FL + 2.3]]);
-  // the back room's wall to the shop (the back room is the staff's: its door from the greenhouse is kept shut)
-  const Pt = wallFrame(-308.5, 77.5, -308.5, 81.5, 1, 0);
-  wall(Pt, 0, 4, TOP);
-  K.door(Mid, 2.8, 4.0, FL, FL + 2.1, AR_RED, { lights: [1, 1], panel: 2.0, knob: [0.7, 0.7, 0.68] });
+  wall(Bk, 0, 7.5, PAR, [], BRICK);
+  wall(Bk, 7.5, 13.5, PAR);
+  wall(Es, 0, 10, PAR, [], BRICK);
+  wall(Mid, 0, 7.5, PAR, [[1.5, 3.5, FL, FL + 2.4]], BRICK);
+  wall(Gs, 0, 11, PAR, [[GSD[0], GSD[1], FL, FL + 2.4]]);
+  // (the produce room's side of the shop's wall, painted as its own walls are)
+  for (const [z0, z1, y0] of [[75.0, 81.25, FL], [71.75, 75.0, FL + 2.4]]) B.box(-308.26, -308.24, y0, TOP - 0.25, z0, z1, [0.66, 0.78, 0.56], B.room);
   // copings: green metal along the parapets, the front's raised to carry the sign
   box(F, -0.05, 6.05, SIGN, SIGN + 0.07, -0.3, 0.06, AR_GREEN);
   for (const e of [Wst, Bk, Es, Mid]) box(e, -0.05, e.L + 0.05, PAR, PAR + 0.06, -0.3, 0.06, AR_GREEN);
-  box(Gs, 0, 7, PAR, PAR + 0.06, -0.3, 0.06, AR_GREEN);
-  B.prism([-314.25, 70.75, -308.75, 70.75, -308.75, 77.75, -301.25, 77.75, -301.25, 81.25, -314.25, 81.25], TOP - 0.2, TOP, [0.3, 0.3, 0.31]);
+  box(Gs, 0, 3, PAR, PAR + 0.06, -0.3, 0.06, AR_GREEN);
+  B.prism([-314.25, 70.75, -308.75, 70.75, -308.75, 71.75, -301.25, 71.75, -301.25, 81.25, -314.25, 81.25], TOP - 0.2, TOP, [0.3, 0.3, 0.31]);
   // the stack at the back of the shop
   B.box(-310.3, -309.6, TOP, TOP + 2.0, 75.4, 76.1, [0.1, 0.13, 0.11]);
   B.box(-310.36, -309.54, TOP + 1.9, TOP + 2.05, 75.34, 76.16, [0.16, 0.18, 0.17]);
@@ -3156,27 +3230,27 @@ function argusLiberty(B, T) {
     [[[0.64, 0.99], [0.75, 1.03], [0.63, 1.09]], PIG_DARK],
     ...[-0.62, -0.31, 0.35, 0.62].map((x) => [[[x - 0.075, 0], [x + 0.075, 0], [x + 0.075, 0.07], [x - 0.075, 0.07]], [0.45, 0.32, 0.32]])
   ]);
-  // the sign on the front parapet and lamps over it; again, smaller, on the Second St side
-  wallSign(B, F, 0.35, 5.65, TOP + 0.05, TOP + 1.28, 0.012, 'farmStop', 0.12);
+  // lamps over the front parapet (no lettering on the walls: the person asked for none)
   for (const u of [1.0, 3.0, 5.0]) K.gooseneck(F, u, SIGN - 0.05, AR_BLACK, 0.6, false);
   for (const u of [1.0, 3.0, 5.0]) lampWash(B, P(F, u, TOP + 0.6, 0.03), [F.tx * 1.4, 0, F.tz * 1.4], [0, 0.85, 0], [0.12, 0.09, 0.05]);
-  wallSign(B, Wst, 7.4, 10.6, FL + 2.5, FL + 3.3, 0.012, 'farmStop', 0.04);
   // the shopfront under its long awning: green-framed windows, the red door, a kick plate
   K.win(F, 0.45, 3.2, FL + 0.55, FL + 2.55, AR_GREEN, { cols: 3, bars: [1.55], sill: AR_GREEN });
   K.win(F, 4.85, 5.65, FL + 0.55, FL + 2.55, AR_GREEN, { bars: [1.55], sill: AR_GREEN });
   K.door(F, 3.55, 4.55, FL, FL + 2.2, AR_RED, { lights: [1, 1], panel: 0.6, knob: [0.7, 0.7, 0.68], part: 'frame' });
   K.shed(F, -0.15, 6.15, FL + 2.95, 0.6, 1.65, AR_GREEN);
   // the greenhouse: a block knee wall, slim black posts and rails, glass all round and over, its roof leaning against
-  // the shop's back room
-  const GF = wallFrame(-308.5, 72.5, -301, 72.5, 0, -1), GE = wallFrame(-301, 72.5, -301, 77.5, 1, 0);
+  // the brick building; glass too on its west end, where it juts out past the shop's front
+  const GF = wallFrame(-308.5, 63.5, -303.5, 63.5, 0, -1), GE = wallFrame(-303.5, 63.5, -303.5, 71.5, 1, 0);
+  const GW = wallFrame(-308.5, 70.5, -308.5, 63.5, -1, 0);
+  const GD = [14 / 3, 35 / 6]; // (its glass door to the outside, in the west glass toward the street end)
   const KNEE = FL + 0.6, EAVE = FL + 2.85, HIGH = TOP - 0.35;
-  for (const [e, n] of [[GF, 6], [GE, 4]]) {
-    for (const [a, b] of e === GF ? [[0, 3.75], [5, e.L]] : [[0, e.L]]) T.ebox(e, a, b, g - 0.4, KNEE, -0.22, 0, AR_YELLOW, B.paint);
+  for (const [e, n] of [[GF, 4], [GE, 6], [GW, 6]]) {
+    for (const [a, b] of e === GW ? [[0, GD[0]], [GD[1], e.L]] : [[0, e.L]]) T.ebox(e, a, b, g - 0.4, KNEE, -0.22, 0, AR_YELLOW, B.paint);
     box(e, -0.02, e.L + 0.02, KNEE, KNEE + 0.05, -0.25, 0.04, [0.62, 0.6, 0.56]);
-    const top = (u) => (e === GE ? EAVE + ((HIGH - EAVE) * u) / e.L : EAVE);
+    const top = (u) => (e === GE ? EAVE + ((HIGH - EAVE) * u) / e.L : e === GW ? EAVE + ((HIGH - EAVE) * (7 - u)) / 8 : EAVE);
     for (let k = 0; k < n; k++) {
       const u0 = (e.L * k) / n, u1 = (e.L * (k + 1)) / n;
-      const door = e === GF && k === 3;
+      const door = e === GW && k === 4;
       const y0 = door ? FL : KNEE + 0.05;
       // (the door's own glass and frame swing: ghDoor below; over it, a pane to the rail)
       if (door) { B.quad(B.see, P(e, u0, FL + 2.18, -0.1), P(e, u1, FL + 2.18, -0.1), P(e, u1, top(u1), -0.1), P(e, u0, top(u0), -0.1), [0.62, 0.7, 0.7]); continue; }
@@ -3187,211 +3261,463 @@ function argusLiberty(B, T) {
       const u = (e.L * k) / n;
       box(e, u - 0.04, u + 0.04, KNEE, top(u), -0.14, -0.06, AR_BLACK);
     }
-    for (const y of [KNEE + 0.05, FL + 2.15]) box(e, 0, e.L, y - 0.03, y + 0.03, -0.14, -0.06, AR_BLACK);
+    // (the rails a hair shallower than the posts, so their faces never lie in the same plane and shimmer)
+    for (const y of [KNEE + 0.05, FL + 2.15]) box(e, 0, e.L, y - 0.03, y + 0.03, -0.135, -0.065, AR_BLACK);
     rod(B, B.stone, P(e, 0, top(0), -0.1), P(e, e.L, top(e.L), -0.1), 0.04, AR_BLACK, 4);
   }
-  // the glass roof on its rafters, from the eave up to the back room's wall
-  for (let k = 0; k < 6; k++) {
+  // the glass roof on its rafters, from the eave up to the brick building's wall
+  const roofAt = (z) => EAVE + ((HIGH - EAVE) * (z - 63.4)) / 8.1;
+  for (let k = 0; k < 4; k++) {
     const x0 = -308.5 + 1.25 * k, x1 = x0 + 1.25;
-    B.quad(B.see, [x0, EAVE, 72.4], [x1, EAVE, 72.4], [x1, HIGH, 77.5], [x0, HIGH, 77.5], [0.62, 0.7, 0.7]);
+    B.quad(B.see, [x0, EAVE, 63.4], [x1, EAVE, 63.4], [x1, HIGH, 71.5], [x0, HIGH, 71.5], [0.62, 0.7, 0.7]);
   }
-  for (let k = 0; k <= 6; k++) { const x = -308.5 + 1.25 * k; rod(B, B.stone, [x, EAVE + 0.03, 72.4], [x, HIGH + 0.03, 77.5], 0.035, AR_BLACK, 4); }
-  rod(B, B.stone, [-308.5, (EAVE + HIGH) / 2 + 0.03, 74.95], [-301, (EAVE + HIGH) / 2 + 0.03, 74.95], 0.03, AR_BLACK, 4);
-  K.shed(GF, 0.1, 7.4, FL + 2.75, 0.45, 1.25, AR_GREEN, 0.18);
-  // inside the greenhouse: a brick-red floor, a long bench of plants and a café table or two, lights strung under the
-  // glass; inside the shop: wood floor, produce bins and shelves, a cooler's lit front
-  flatFace(B, B.room, [-308.5, 72.6, -301.1, 72.6, -301.1, 77.4, -308.5, 77.4], FL - 0.02, [0.55, 0.3, 0.22]);
-  B.box(-308.2, -301.4, FL, FL + 0.75, 76.6, 77.3, AR_WOOD, B.room);
-  for (let k = 0; k < 11; k++) K.pot(-307.9 + k * 0.62, FL + 0.75, 76.95, 0.14, [0.18 + (k % 3) * 0.05, 0.36, 0.14], k % 2 ? [0.9, 0.3, 0.5] : null);
-  for (let k = 0; k < 9; k++) {
-    const x = -307.95 + k * 0.82;
-    if (Math.abs(x + 304.1) < 0.5) continue; // (the door)
-    lathe(B, B.stone, x, KNEE + 0.05, 72.85, [[0, 0], [0.16, 0], [0.2, 0.3], [0, 0.3]], [0.32, 0.3, 0.28], 10);
-    lathe(B, B.stone, x, KNEE + 0.3, 72.85, [[0.18, 0], [0.34, 0.35], [0.3, 0.75], [0.16, 1.0], [0, 1.08]], [0.16 + (k % 3) * 0.04, 0.34 + (k % 2) * 0.06, 0.13], 10);
-  }
-  for (const [x, z] of [[-307.2, 74.2], [-305.3, 75.4], [-303.4, 74.2], [-302.1, 75.6]]) {
-    const top = EAVE + ((HIGH - EAVE) * (z - 72.4)) / 5.1;
+  for (let k = 0; k <= 4; k++) { const x = -308.5 + 1.25 * k; rod(B, B.stone, [x, EAVE + 0.03, 63.4], [x, HIGH + 0.03, 71.5], 0.035, AR_BLACK, 4); }
+  for (const z of [66.1, 68.8]) rod(B, B.stone, [-308.5, roofAt(z) + 0.03, z], [-303.5, roofAt(z) + 0.03, z], 0.03, AR_BLACK, 4);
+  K.shed(GF, 0.1, 4.9, FL + 2.75, 0.45, 1.25, AR_GREEN, 0.18);
+  // inside the greenhouse: a floor of smooth tan concrete, baskets of flowers hung from the roof, lights strung under
+  // the glass (its furniture: furnish); inside the shop a wood floor and a ceiling of lit panels
+  flatFace(B, B.room, [-308.5, 63.6, -303.6, 63.6, -303.6, 71.4, -308.5, 71.4], FL - 0.02, [0.72, 0.6, 0.46]);
+  for (const [x, z] of [[-307.3, 64.9], [-304.7, 66.4], [-307.4, 68.2], [-304.6, 69.6]]) {
+    const top = roofAt(z);
     rod(B, B.stone, [x, top, z], [x, top - 0.7, z], 0.006, AR_BLACK, 4);
     K.pot(x, top - 1.05, z, 0.13, [0.2, 0.42, 0.16], [0.92, 0.35, 0.55]);
   }
-  K.string([[-308.3, HIGH - 0.15, 76.9], [-301.2, HIGH - 0.15, 76.9]], 0.3);
-  K.string([[-308.3, EAVE + 0.4, 73.6], [-301.2, EAVE + 0.4, 73.6]], 0.25);
-  flatFace(B, B.room, [-314.25, 70.75, -308.75, 70.75, -308.75, 81.25, -314.25, 81.25], FL - 0.02, [0.5, 0.36, 0.24]);
+  for (const z of [65.0, 67.5, 70.0]) K.string([[-308.3, roofAt(z) - 0.3, z], [-303.7, roofAt(z) - 0.3, z]], 0.25);
+  flatFace(B, B.room, [-314.25, 70.75, -308.75, 70.75, -308.75, 75.05, -314.25, 75.05], FL - 0.02, [0.5, 0.36, 0.24]);
+  flatFace(B, B.room, [-314.25, 75.05, -308.5, 75.05, -308.5, 81.25, -314.25, 81.25], FL - 0.02, [0.6, 0.58, 0.55]);
   flatFace(B, B.room, [-314.25, 70.75, -308.75, 70.75, -308.75, 81.25, -314.25, 81.25], TOP - 0.25, [0.92, 0.9, 0.84]);
+  flatFace(B, B.room, [-308.25, 71.75, -301.25, 71.75, -301.25, 81.25, -308.25, 81.25], FL - 0.02, [0.6, 0.58, 0.55]);
+  flatFace(B, B.room, [-308.25, 71.75, -301.25, 71.75, -301.25, 81.25, -308.25, 81.25], TOP - 0.25, [0.2, 0.2, 0.21]);
+  // the wall behind the coffee bar, right across the shop: behind it the staff's room, closed, its door shut
+  B.box(-314.25, -308.75, FL, TOP - 0.25, 75.0, 75.15, [0.66, 0.78, 0.56], B.room);
+  B.box(-310.2, -309.4, FL, FL + 2.05, 74.97, 75.0, [0.85, 0.84, 0.8], B.room);
+  B.box(-309.48, -309.44, FL + 0.95, FL + 1.05, 74.93, 74.97, [0.6, 0.6, 0.58], B.room);
   for (const z of [72.5, 75, 77.5]) B.box(-312.2, -310.8, TOP - 0.27, TOP - 0.25, z - 0.25, z + 0.25, [1, 0.95, 0.85], B.lit);
-  // the apron: produce tables, the flower stand along the greenhouse, a chalkboard, parking blocks
-  const table = (x0, x1, z0, z1, h = 0.8) => {
-    const y = groundHeight((x0 + x1) / 2, (z0 + z1) / 2);
+  // The apron, toward Liberty: the produce table, the flower stands along the greenhouse's front and east side, pots of flowers on the ground
+  // and the chalkboard by the door. Each stands on its own and is solid; a car that hits one sends it flying, tumbling,
+  // to come to rest where it lands (knockdowns.js, through B.knocks: buildMoreLandmarks makes each its own mesh).
+  // Picnic tables out front between them and the parking (to sit at, and knocked flying too); and two parking spaces in front of the
+  // shop, nosed in to concrete wheel stops between yellow lines, where cars park (ARGUS_STALLS, parked-cars.js)
+  const knock = (kind, x, z, hx, hz, height, draw) => {
+    if (B.knocks) B.knocks.push({ kind, x, z, hx, hz, height, draw });
+    else draw(B, shopKit(B, T));
+  };
+  // (all of it standing on the apron's paving, a slab LIFT.slab over the ground)
+  const pave = (x, z) => groundHeight(x, z) + LIFT.slab;
+  const table = (B, x0, x1, z0, z1, h = 0.8) => {
+    const y = pave((x0 + x1) / 2, (z0 + z1) / 2);
     B.box(x0, x1, y + h - 0.05, y + h, z0, z1, AR_WOOD);
     for (const [x, z] of [[x0 + 0.05, z0 + 0.05], [x1 - 0.05, z0 + 0.05], [x0 + 0.05, z1 - 0.05], [x1 - 0.05, z1 - 0.05]]) B.box(x - 0.04, x + 0.04, y - 0.1, y + h - 0.05, z - 0.04, z + 0.04, AR_WOOD.map((v) => v * 0.8));
     return y + h;
   };
-  let y = table(-313.9, -311.6, 68.4, 69.4);
-  for (let k = 0; k < 4; k++) {
-    const x = -313.75 + k * 0.56;
-    B.box(x, x + 0.5, y, y + 0.22, 68.5, 69.3, [0.62, 0.48, 0.3]);
-    for (let j = 0; j < 6; j++) lathe(B, B.stone, x + 0.1 + (j % 3) * 0.15, y + 0.2, 68.68 + (j >> 1 & 1) * 0.4 + (j % 2) * 0.05, [[0, 0], [0.06, 0.03], [0.065, 0.07], [0, 0.1]], PRODUCE[(k * 2 + (j % 2)) % PRODUCE.length], 8);
+  knock('table', -312.75, 68.9, 1.15, 0.5, 1.05, (B) => {
+    const y = table(B, -313.9, -311.6, 68.4, 69.4);
+    for (let k = 0; k < 4; k++) {
+      const x = -313.75 + k * 0.56;
+      B.box(x, x + 0.5, y, y + 0.22, 68.5, 69.3, [0.62, 0.48, 0.3]);
+      for (let j = 0; j < 6; j++) lathe(B, B.stone, x + 0.1 + (j % 3) * 0.15, y + 0.2, 68.68 + (j >> 1 & 1) * 0.4 + (j % 2) * 0.05, [[0, 0], [0.06, 0.03], [0.065, 0.07], [0, 0.1]], PRODUCE[(k * 2 + (j % 2)) % PRODUCE.length], 8);
+    }
+  });
+  // the flower stands along the greenhouse's front, either side of its door, pots of flowers on each
+  const FLOWERS = [[0.92, 0.3, 0.55], [0.95, 0.85, 0.3], [0.6, 0.3, 0.8], [0.95, 0.5, 0.2]];
+  knock('table', -306.7, 62.75, 1.5, 0.35, 1.0, (B, K) => {
+    const y = table(B, -308.2, -305.2, 62.4, 63.1, 0.7);
+    for (let k = 0; k < 4; k++) K.pot(-307.85 + k * 0.9, y, 62.75, 0.16, [0.2, 0.38 + (k % 2) * 0.06, 0.15], FLOWERS[k % 4]);
+  });
+  for (const [n, z0, z1] of [[1, 64.4, 66.9], [2, 67.3, 69.8]]) knock('table', -302.65, (z0 + z1) / 2, 0.35, (z1 - z0) / 2, 1.0, (B, K) => {
+    const y = table(B, -303.0, -302.3, z0, z1, 0.7);
+    for (let k = 0; k < 3; k++) K.pot(-302.65, y, z0 + 0.35 + k * ((z1 - z0 - 0.7) / 2), 0.16, [0.2, 0.38 + (k % 2) * 0.06, 0.15], FLOWERS[(k + n) % 4]);
+  });
+  for (const [k, x, z] of [[0, -305.0, 62.6], [1, -302.65, 63.7], [2, -302.65, 70.4], [3, -311.35, 69.95], [4, -302.65, 72.9]]) {
+    knock('trash', x, z, 0.26, 0.26, 0.6, (B, K) => K.pot(x, pave(x, z), z, 0.22, [0.22, 0.4, 0.16], k % 2 ? [0.9, 0.2, 0.3] : [0.95, 0.9, 0.9]));
   }
-  y = table(-307.8, -301.6, 70.9, 71.9, 0.7);
-  for (let k = 0; k < 10; k++) K.pot(-307.5 + k * 0.62, y, 71.4, 0.16, [0.2, 0.38 + (k % 2) * 0.06, 0.15], [[0.92, 0.3, 0.55], [0.95, 0.85, 0.3], [0.6, 0.3, 0.8], [0.95, 0.5, 0.2]][k % 4]);
-  for (let k = 0; k < 7; k++) K.pot(-307.6 + k * 0.95, groundHeight(-305, 70.2), 70.2, 0.22, [0.22, 0.4, 0.16], k % 2 ? [0.9, 0.2, 0.3] : [0.95, 0.9, 0.9]);
-  {
-    const x = -309.5, z = 69.1, gy = groundHeight(x, z);
+  // the chalkboard by the window: an A-frame, scribbled on both faces
+  knock('chair', -313.85, 69.95, 0.35, 0.3, 1.0, (B) => {
+    const x = -313.85, z = 69.95, gy = pave(x, z);
     for (const sd of [-1, 1]) {
       const c = [[x - 0.32, gy, z + sd * 0.28], [x + 0.32, gy, z + sd * 0.28], [x + 0.32, gy + 1.0, z + sd * 0.03], [x - 0.32, gy + 1.0, z + sd * 0.03]];
       B.quad(B.stone, ...c, [0.42, 0.28, 0.16]);
-      const i = (p, q, t) => p.map((v, k) => v + (q[k] - v) * t);
-      const f = [i(c[0], c[3], 0.3), i(c[1], c[2], 0.3), i(c[1], c[2], 0.92), i(c[0], c[3], 0.92)].map((p, k) => [p[0] + (k === 0 || k === 3 ? 0.04 : -0.04), p[1], p[2] + sd * 0.012]);
-      signFace(B, sd < 0 ? [f[1], f[0], f[3], f[2]] : f, 'chalk', 0.02);
+      const at = (t, u, d) => [x - 0.26 + u * 0.52, gy + 0.08 + t * 0.84, z + sd * (0.28 - t * 0.25 + 0.012 + d)];
+      B.quad(B.stone, at(0, 0, 0), at(0, 1, 0), at(1, 1, 0), at(1, 0, 0), [0.12, 0.14, 0.13]);
+      for (let r = 0; r < 8; r++) {
+        const t = 0.12 + r * 0.1, u0 = 0.08 + ((r * 0.37) % 0.2), u1 = 0.55 + ((r * 0.53) % 0.37);
+        B.quad(B.stone, at(t, u0, 0.004), at(t, u1, 0.004), at(t + 0.025, u1, 0.004), at(t + 0.025, u0, 0.004), r % 3 === 1 ? [0.95, 0.75, 0.35] : [0.92, 0.92, 0.88]);
+      }
     }
+  });
+  // picnic tables between the stands and the parking (to sit at; knocked flying by a car as the stands are, and not
+  // sat at once they have been: seats.js)
+  for (const x of [-313.35, -311.5]) for (const z of [65.4, 67.4]) knock('picnic', x, z, 0.95, 0.85, 0.8, (B, K) => K.picnic(x, z, 1, 0, pave(x, z), [0.55, 0.4, 0.26]));
+  // the parking spaces: concrete wheel stops, yellow lines between
+  for (let k = 0; k < 2; k++) { const x = -313.07 + k * 3.05, gy = pave(x, 63.6); B.box(x - 0.9, x + 0.9, gy - 0.05, gy + 0.13, 63.45, 63.75, [0.62, 0.61, 0.58]); }
+  for (let k = 0; k <= 2; k++) {
+    const x = -314.6 + k * 3.05;
+    for (let z = 58.6; z < (k === 2 ? 63.2 : 64.3); z += 0.5) { const gy = pave(x, z + 0.25); B.box(x - 0.05, x + 0.05, gy + 0.008, gy + 0.016, z, z + 0.5, [0.9, 0.75, 0.15]); }
   }
-  for (let k = 0; k < 4; k++) { const x = -313.4 + k * 3.1, gy = groundHeight(x, 63.6); B.box(x - 0.9, x + 0.9, gy - 0.05, gy + 0.12, 63.45, 63.75, [0.92, 0.78, 0.12]); }
 
-  // Inside, walked into by the red front door and the greenhouse's glass door (buildWalkIns): the market's coolers of
-  // milk, eggs and cheese down the west wall, a stand of produce in crates in the middle, shelves of jars, syrup and
-  // bread across the back, the counter with the till and the espresso machine by the way through to the greenhouse;
-  // the café's tables and chairs among the plants in the greenhouse. Made in full near the player, coarse from afar.
-  const CAFE = [-306.5, -303.4], CHAIR_DX = 0.66;
+  // Inside, walked into by the red front door and the greenhouse's glass door (in its west glass, toward the street end) (buildWalkIns), as photos from inside
+  // show it. The shop's walls are painted a pale green. The coffee bar stands across the shop facing the red front
+  // door: its counter with the espresso machine on it, two grinders at its east end and the register at its west end,
+  // the barista behind it, a back bar against the wall behind, a big chalkboard menu in a wooden frame above that and
+  // a narrower board beside it, a white bulkhead overhead and cage pendants hanging from it. Behind that wall is
+  // the staff's room, shut. On the left the shop opens wide into the brick building, the produce room, the coffee bar's
+  // counter running on into it to its register; from it a doorway leads into the greenhouse, out in front;
+  // there is no way from the shop straight into the greenhouse. The
+  // greenhouse, the old patio glassed in, is a long room of glass in dark steel, parts of it roll-up glass
+  // garage doors, under a sloped glass roof with white industrial pendants: a full-height wooden wall of shelves
+  // along the back (crafts, books, jars, cards), crates of cards and a dress on a stand at its west end, a
+  // long farm table down each side, along the glass, grey metal bistro chairs along their inner sides, and
+  // mismatched chairs at stump tables by the street glass, facing out. Made in full near the player,
+  // coarse from afar.
+  // (the greenhouse's two long tables, down its west and east glass, and the bistro chairs along their inner sides:
+  // [x, z, facing x, facing z])
+  const GH_TABLES = [[-308.0, -307.3, 66.15, 69.1], [-304.7, -304.0, 65.0, 69.8]];
+  const GH_SEATS = [...[66.6, 67.6, 68.6].map((z) => [-306.95, z, -1, 0]), ...[65.5, 66.5, 67.5, 68.5, 69.4].map((z) => [-305.05, z, 1, 0])];
+  const WIN = [[-307.6, 64.2, 0], [-306.7, 64.2, 1], [-305.2, 64.25, 2], [-304.3, 64.3, 0]];
   const furnish = (B, T, hi) => {
     const K = shopKit(B, T), R = B.room;
     const L = (x, y, z, prof, col, n, sx = 1, sz = 1) => lathe(B, R, x, y, z, prof, col, hi ? n : Math.max(5, n >> 2), sx, sz);
     const STEEL = [0.7, 0.72, 0.74];
-    // the coolers: glass doors on lit shelves
-    B.box(-314.25, -313.6, FL, FL + 2.1, 72, 78.5, [0.42, 0.46, 0.48], B.lit);
-    for (let k = 0; k < 4; k++) B.box(-313.62, -313.58, FL + 0.3 + k * 0.45, FL + 0.33 + k * 0.45, 72, 78.5, [0.3, 0.3, 0.3], R);
-    B.box(-314.25, -313.5, FL + 2.1, FL + 2.3, 72, 78.5, [0.12, 0.12, 0.13], R);
-    if (hi) {
-      for (let d = 0; d < 4; d++) {
-        const z0 = 72 + d * 1.625, z1 = z0 + 1.625;
-        B.box(-313.52, -313.5, FL + 0.08, FL + 2.08, z0 + 0.04, z1 - 0.04, [0.6, 0.68, 0.72], B.see);
-        for (const [a, b, y0, y1] of [[z0, z0 + 0.05, FL, FL + 2.1], [z1 - 0.05, z1, FL, FL + 2.1], [z0, z1, FL, FL + 0.08], [z0, z1, FL + 2.04, FL + 2.1]]) B.box(-313.54, -313.48, y0, y1, a, b, [0.12, 0.12, 0.13], R);
-        rod(B, R, [-313.45, FL + 0.8, z1 - 0.15], [-313.45, FL + 1.4, z1 - 0.15], 0.012, STEEL, 8);
-      }
-      // what's on the shelves: milk in glass bottles, eggs by the dozen, tubs of yogurt, wedges of cheese, butter
-      for (let r = 0; r < 4; r++) {
-        const y = FL + 0.33 + r * 0.45;
-        for (let z = 72.15; z < 78.35; z += r === 1 ? 0.34 : 0.17) {
-          const kind = (r + Math.floor((z - 72) / 1.625)) % 4;
-          if (r === 1) { B.box(-314.1, -313.8, y, y + 0.07, z, z + 0.28, [0.82, 0.74, 0.6], R); for (let j = 0; j < 6; j++) L(-314.05 + (j % 2) * 0.17, y + 0.07, z + 0.04 + (j >> 1) * 0.1, [[0, 0], [0.03, 0], [0.032, 0.02], [0, 0.03]], [0.85, 0.78, 0.66], 8); continue; }
-          if (kind === 0) { L(-313.95, y, z, [[0, 0], [0.055, 0], [0.058, 0.02], [0.058, 0.17], [0.03, 0.22], [0.024, 0.27], [0.026, 0.29], [0, 0.29]], [0.96, 0.96, 0.93], 12); L(-313.95, y + 0.29, z, [[0, 0], [0.027, 0], [0.027, 0.012], [0, 0.012]], [[0.2, 0.4, 0.75], [0.85, 0.15, 0.12], [0.2, 0.55, 0.25]][Math.floor(z * 7) % 3], 8); }
-          else if (kind === 2) L(-313.95, y, z, [[0, 0], [0.05, 0], [0.062, 0.1], [0.064, 0.11], [0, 0.11]], [0.95, 0.92, 0.85], 12);
-          else { const c = kind === 1 ? [0.95, 0.8, 0.35] : [0.97, 0.9, 0.55]; B.box(-314.08, -313.8, y, y + 0.08, z, z + 0.13, c, R); }
+    // THE PRODUCE ROOM (the brick building, behind the greenhouse): open wide to the shop on its left, the coffee bar's
+    // counter running on into it and turning to end in its register, the cashier inside the turn facing the produce. A
+    // long open refrigerated case of produce down the east wall (the wall ahead as you come in) under a light strip,
+    // rustic decor on dark wood above it (a weathered picket gate, crates), the glass-door drinks coolers the whole length
+    // of the back wall on the right, shelves of boxed dry goods down the west wall, and two low tables of wooden crates of what keeps
+    // without cold and a Michigan winter market has: potatoes, onions, apples, butternut and acorn squash; silver ducts
+    // and tube lights overhead
+    // (the case and the decor over it are drawn as along the back wall, z = PZ, and turned onto the east wall; the coolers
+    // as along the west wall, turned onto the back wall)
+    const turned = (map) => {
+      const P = (p) => { const [x, z] = map(p[0], p[2]); return [x, p[1], z]; };
+      const o = Object.create(B);
+      o.quad = (m, a, b, c, d, col) => B.quad(m, P(a), P(b), P(c), P(d), col);
+      o.box = (x0, x1, y0, y1, z0, z1, col, m) => { const [ax, az] = map(x0, z0), [bx, bz] = map(x1, z1); return B.box(Math.min(ax, bx), Math.max(ax, bx), y0, y1, Math.min(az, bz), Math.max(az, bz), col, m); };
+      o.L = (x, y, z, prof, col, n, sx = 1, sz = 1) => { const [a, b] = map(x, z); L(a, y, b, prof, col, n, sz, sx); };
+      return o;
+    };
+    const Bc = turned((x, z) => [z - 382.5, -x - 228.25]), Bq = turned((x, z) => [z - 385.75, -x - 227]);
+    const PZ = 81.25;
+    const CA = -308.6, CB = -300.1;
+    // the case, the whole length of the east wall: a dark base, four sloped tiers stepping back, the canopy and its light, ends
+    Bc.box(CA, CB, FL, FL + 0.55, PZ - 0.8, PZ, [0.16, 0.16, 0.17], R);
+    Bc.box(CA, CB, FL + 0.55, FL + 0.62, PZ - 0.85, PZ - 0.78, [0.75, 0.76, 0.77], R);
+    for (const x of [CA - 0.02, CB]) Bc.box(x, x + 0.04, FL, FL + 2.0, PZ - 0.85, PZ, [0.2, 0.2, 0.21], R);
+    Bc.box(CA, CB, FL + 1.92, FL + 2.0, PZ - 0.6, PZ, [0.75, 0.76, 0.77], R);
+    Bc.box(CA, CB, FL + 1.9, FL + 1.92, PZ - 0.55, PZ - 0.5, [1, 0.97, 0.9], B.lit);
+    Bc.box(CA, CB, FL + 0.6, FL + 1.9, PZ - 0.04, PZ, [0.12, 0.12, 0.13], R);
+    const GREENS = [[0.3, 0.55, 0.18], [0.45, 0.68, 0.3], [0.9, 0.5, 0.1], [0.72, 0.12, 0.2], [0.55, 0.72, 0.4], [0.35, 0.2, 0.28], [0.88, 0.72, 0.22]];
+    for (let t = 0; t < 4; t++) {
+      const zf = PZ - 0.78 + t * 0.14, zb = PZ - 0.06, y = FL + 0.62 + t * 0.32;
+      Bc.quad(R, [CA + 0.02, y, zf], [CB - 0.02, y, zf], [CB - 0.02, y + 0.12, zb], [CA + 0.02, y + 0.12, zb], [0.14, 0.14, 0.15]);
+      Bc.box(CA + 0.02, CB - 0.02, y, y + 0.05, zf - 0.02, zf, [0.85, 0.85, 0.82], R);
+      for (let k = 0, x = CA + 0.1; x < CB - 0.15; k++, x += 0.3) {
+        const c = GREENS[(k * 3 + t * 2) % GREENS.length], yy = y + 0.04;
+        if (!hi) { Bc.box(x, x + 0.26, yy, yy + 0.12, zf + 0.04, zb - 0.06, c, R); continue; }
+        for (let j = 0; j < 4; j++) {
+          const z = zf + 0.08 + j * ((zb - zf - 0.14) / 3), yj = yy + j * 0.12 * ((zb - zf) / (zb - zf)) * 0.3;
+          const kind = (k + t) % 4;
+          if (kind === 0) Bc.L(x + 0.13, yj, z, [[0, 0], [0.1, 0.02], [0.12, 0.08], [0.08, 0.13], [0, 0.14]], c, 8); // a head of lettuce
+          else if (kind === 1) for (const dx of [0.05, 0.13, 0.21]) rod(Bc, R, [x + dx, yj + 0.03, z - 0.06], [x + dx, yj + 0.03 + (t > 1 ? 0.18 : 0.05), z + 0.08], 0.022, c, 5); // carrots, leeks
+          else if (kind === 2) for (const dx of [0.06, 0.13, 0.2]) Bc.L(x + dx, yj, z, [[0, 0], [0.03, 0.01], [0.035, 0.035], [0, 0.06]], c, 6); // radishes, beets
+          else Bc.box(x + 0.02, x + 0.26, yj, yj + 0.1, z - 0.06, z + 0.06, c, R); // a bunch of greens
         }
       }
     }
-    // the produce stand: crates tipped toward the aisles on a wooden stand, apples, squash, onions, potatoes, greens
-    B.box(-312.3, -310.4, FL, FL + 0.7, 73.4, 75.6, AR_WOOD, R);
-    const PROD = [[0.72, 0.1, 0.08], [0.55, 0.7, 0.18], [0.9, 0.55, 0.12], [0.75, 0.62, 0.38], [0.5, 0.34, 0.2], [0.24, 0.45, 0.16], [0.42, 0.14, 0.3], [0.9, 0.78, 0.2]];
-    for (let k = 0; k < 8; k++) {
-      const sx = k % 2 ? 1 : -1, x0 = sx < 0 ? -312.25 : -311.35, x1 = x0 + 0.9, z0 = 73.45 + (k >> 1) * 0.54, z1 = z0 + 0.5;
-      const yb = FL + 0.7, tilt = 0.12, yo = (x) => yb + (sx < 0 ? (x - x0) : (x1 - x)) * tilt;
-      if (!hi) { B.box(x0, x1, yb, yb + 0.2, z0, z1, PROD[k], R); continue; }
-      // the crate: slatted sides and ends round a bottom
-      B.quad(R, [x0, yo(x0), z0], [x1, yo(x1), z0], [x1, yo(x1), z1], [x0, yo(x0), z1], [0.6, 0.46, 0.3]);
-      for (const z of [z0, z1 - 0.02]) for (const h of [0.02, 0.1]) B.quad(R, [x0, yo(x0) + h, z], [x1, yo(x1) + h, z], [x1, yo(x1) + h + 0.06, z], [x0, yo(x0) + h + 0.06, z], [0.66, 0.5, 0.32]);
-      for (const x of [x0, x1]) B.box(x - 0.01, x + 0.01, yo(x), yo(x) + 0.17, z0, z1, [0.62, 0.47, 0.3], R);
-      // heaped in it
-      const n = k === 2 || k === 5 ? 6 : 12;
-      for (let j = 0; j < n * 2; j++) {
-        const u = ((j * 0.618) % 1), v = ((j * 0.382 + 0.17) % 1), x = x0 + 0.08 + u * 0.74, z = z0 + 0.07 + v * 0.36, y = yo(x) + 0.03 + (j % 3) * 0.035;
-        const c = PROD[k].map((cv, i) => cv * (0.85 + ((j * 13 + i * 7) % 10) * 0.03));
-        if (k === 2 || k === 5) L(x, y, z, [[0, 0], [0.04, 0.02], [0.06, 0.08], [0.055, 0.16], [0.03, 0.22], [0, 0.23]], c, 10, 1, 1.4); // squash and leeks
-        else if (k === 4) L(x, y, z, [[0, 0], [0.04, 0.01], [0.05, 0.035], [0.04, 0.06], [0, 0.065]], c, 10, 1.3, 1); // potatoes
-        else L(x, y, z, [[0, 0], [0.025, 0.003], [0.042, 0.02], [0.044, 0.045], [0.03, 0.07], [0.008, 0.078], [0, 0.072]], c, 12); // apples, onions, tomatoes
+    // the drinks coolers along the whole back wall: ten glass doors on lit shelves of bottles
+    Bq.box(-308.25, -307.55, FL, FL + 2.0, 77.5, 84.5, [0.45, 0.5, 0.52], B.lit);
+    Bq.box(-308.25, -307.5, FL + 2.0, FL + 2.2, 77.5, 84.5, [0.12, 0.12, 0.13], R);
+    for (let d = 0; d < 10; d++) {
+      const z0 = 77.5 + d * 0.7, z1 = z0 + 0.7;
+      Bq.box(-307.55, -307.53, FL + 0.08, FL + 1.95, z0 + 0.04, z1 - 0.04, [0.6, 0.68, 0.72], B.see);
+      for (const [a, b, y0, y1] of [[z0, z0 + 0.05, FL, FL + 2.0], [z1 - 0.05, z1, FL, FL + 2.0], [z0, z1, FL, FL + 0.08], [z0, z1, FL + 1.95, FL + 2.0]]) Bq.box(-307.55, -307.51, y0, y1, a, b, [0.1, 0.1, 0.11], R);
+      if (hi) {
+        rod(Bq, R, [-307.49, FL + 0.8, z1 - 0.1], [-307.49, FL + 1.4, z1 - 0.1], 0.012, [0.7, 0.72, 0.74], 6);
+        for (let r = 0; r < 4; r++) for (let j = 0; j < 5; j++) Bq.L(-307.85, FL + 0.15 + r * 0.45, z0 + 0.1 + j * 0.11, [[0, 0], [0.032, 0], [0.032, 0.14], [0.012, 0.2], [0, 0.2]], [[0.3, 0.5, 0.25], [0.85, 0.55, 0.15], [0.9, 0.9, 0.88], [0.6, 0.2, 0.15]][(j + r + d) % 4], 8);
       }
-      B.box((x0 + x1) / 2 - 0.08, (x0 + x1) / 2 + 0.08, yo((x0 + x1) / 2) + 0.2, yo((x0 + x1) / 2) + 0.26, z0 - 0.005, z0, [0.95, 0.93, 0.85], R);
     }
-    // the shelves across the back: jars of honey and jam, maple syrup, bread, bags of flour and coffee
-    B.box(-313.4, -309, FL, FL + 0.06, 77.6, 78.1, [0.4, 0.3, 0.2], R);
-    for (const x of [-313.4, -311.2, -309.05]) B.box(x, x + 0.05, FL, FL + 2.2, 77.6, 78.1, [0.45, 0.33, 0.21], R);
-    B.box(-313.4, -309, FL + 0.1, FL + 2.2, 78.05, 78.1, [0.5, 0.38, 0.25], R);
-    for (let r = 0; r < 4; r++) {
-      const y = FL + 0.25 + r * 0.5;
-      B.box(-313.4, -309, y - 0.03, y, 77.6, 78.1, [0.56, 0.42, 0.28], R);
-      for (let k = 0; k < 9; k++) {
-        const x = -313.15 + k * 0.48, c = PRODUCE[(k + r * 2) % PRODUCE.length].map((v) => v * 0.9 + 0.08);
-        if (!hi) { B.box(x - 0.19, x + 0.19, y, y + 0.25, 77.45, 77.6, c, R); continue; }
-        if (r === 3) { B.box(x - 0.18, x + 0.18, y, y + 0.16, 77.62, 77.98, [0.78, 0.6, 0.36], R); L(x, y + 0.16, 77.8, [[0.18, 0], [0.16, 0.06], [0.08, 0.1], [0, 0.11]], [0.7, 0.48, 0.24], 10, 1, 1); continue; } // loaves
-        for (const dx of [-0.12, 0, 0.12]) {
-          if (r === 0) L(x + dx, y, 77.72, [[0, 0], [0.04, 0], [0.042, 0.1], [0.032, 0.12], [0.034, 0.14], [0, 0.14]], [0.85, 0.55, 0.12], 12); // honey
-          else if (r === 1) L(x + dx, y, 77.72, [[0, 0], [0.035, 0], [0.036, 0.13], [0.012, 0.19], [0.012, 0.23], [0, 0.23]], [0.55, 0.28, 0.08], 12); // syrup
-          else B.box(x + dx - 0.05, x + dx + 0.05, y, y + 0.2, 77.66, 77.82, c, R); // bags
+    // shelves of chocolate, bread, jars and boxes along the front wall, east of the door to the greenhouse
+    B.box(-304.8, -302.2, FL, FL + 0.05, 71.75, 72.2, [0.35, 0.28, 0.2], R);
+    for (const x of [-304.8, -303.525, -302.25]) B.box(x, x + 0.05, FL, FL + 2.0, 71.75, 72.2, [0.5, 0.4, 0.28], R);
+    for (let r = 0; r < 5; r++) {
+      const y = FL + 0.1 + r * 0.42;
+      B.box(-304.8, -302.2, y - 0.03, y, 71.75, 72.2, [0.55, 0.43, 0.3], R);
+      if (r === 4) continue;
+      for (let k = 0, x = -304.7; x < -302.35; k++) {
+        if (r === 0) { // loaves of bread
+          L(x + 0.14, y, 71.98, [[0, 0], [0.12, 0.01], [0.14, 0.06], [0.1, 0.12], [0, 0.14]], [[0.72, 0.5, 0.28], [0.6, 0.38, 0.2], [0.82, 0.65, 0.4]][k % 3], 7, 1, 1.4);
+          x += 0.32;
+        } else if (r === 1) { // bars of chocolate standing in rows
+          B.box(x, x + 0.1, y, y + 0.17, 71.85, 72.1, [[0.35, 0.18, 0.12], [0.75, 0.2, 0.25], [0.2, 0.45, 0.55], [0.85, 0.7, 0.3], [0.3, 0.5, 0.3]][k % 5], R);
+          x += 0.12;
+        } else if (r === 2) { // jars of honey and jam
+          L(x + 0.06, y, 71.98, [[0, 0], [0.055, 0], [0.06, 0.12], [0.04, 0.14], [0.04, 0.16], [0, 0.16]], [[0.85, 0.55, 0.12], [0.6, 0.1, 0.18], [0.9, 0.7, 0.2]][k % 3], 8);
+          x += 0.14;
+        } else { // boxed crackers, granola and tea
+          B.box(x, x + 0.16, y, y + 0.24 + (k % 2) * 0.04, 71.85, 72.1, [[0.85, 0.75, 0.55], [0.7, 0.55, 0.35], [0.9, 0.85, 0.75], [0.75, 0.45, 0.3]][k % 4], R);
+          x += 0.19;
         }
       }
     }
-    // the counter: the till, a card reader, a pastry dome, and the espresso machine, grinder and cups behind
-    B.box(-309.55, -308.8, FL, FL + 0.95, 75.3, 77.4, AR_WOOD, R);
-    B.box(-309.6, -308.8, FL + 0.95, FL + 0.99, 75.25, 77.45, [0.2, 0.2, 0.2], R);
-    B.box(-309.4, -309.05, FL + 0.99, FL + 1.09, 75.5, 75.85, [0.12, 0.12, 0.13], R);
-    B.quad(B.lit, [-309.42, FL + 1.12, 75.52], [-309.42, FL + 1.12, 75.83], [-309.3, FL + 1.32, 75.83], [-309.3, FL + 1.32, 75.52], [0.25, 0.42, 0.4]);
-    B.box(-309.15, -308.95, FL + 1.0, FL + 1.38, 76.1, 76.55, [0.7, 0.71, 0.72], R);
-    B.box(-309.15, -308.95, FL + 1.0, FL + 1.08, 76.0, 76.65, [0.6, 0.61, 0.62], R);
-    if (hi) {
-      for (let k = 0; k < 6; k++) B.box(-309.6, -309.55, FL + 0.08, FL + 0.9, 75.4 + k * 0.33, 75.42 + k * 0.33, AR_WOOD.map((v) => v * 0.8), R);
-      for (const z of [76.2, 76.45]) { rod(B, R, [-309.0, FL + 1.18, z], [-309.0, FL + 1.12, z], 0.015, [0.1, 0.1, 0.1], 6); L(-309.0, FL + 1.0, z, [[0, 0], [0.035, 0], [0.04, 0.07], [0, 0.07]], [0.95, 0.95, 0.93], 10); }
-      rod(B, R, [-309.05, FL + 1.38, 76.65], [-309.05, FL + 1.5, 76.65], 0.008, STEEL, 6);
-      L(-309.05, FL + 0.99, 76.95, [[0, 0], [0.06, 0], [0.06, 0.18], [0.08, 0.2], [0.09, 0.32], [0, 0.34]], [0.15, 0.15, 0.16], 12); // grinder
-      L(-309.25, FL + 0.99, 77.2, [[0, 0], [0.16, 0], [0.16, 0.012], [0.14, 0.03], [0.14, 0.15], [0.11, 0.24], [0.04, 0.27], [0, 0.27]], [0.75, 0.82, 0.85], 18); // pastry dome
-      for (let j = 0; j < 4; j++) L(-309.25 + (j % 2) * 0.08 - 0.04, FL + 1.01, 77.2 + (j >> 1) * 0.08 - 0.04, [[0, 0], [0.035, 0], [0.04, 0.03], [0.02, 0.05], [0, 0.05]], [0.78, 0.55, 0.3], 10);
-      for (let j = 0; j < 3; j++) L(-309.4, FL + 0.99, 76.75 + j * 0.07, [[0, 0], [0.03, 0], [0.04, 0.12], [0, 0.12]], [0.92, 0.9, 0.86], 10);
+    // shelves of boxed dry goods down the west wall
+    B.box(-308.25, -307.8, FL, FL + 0.05, 76.2, 80.3, [0.35, 0.28, 0.2], R);
+    for (const z of [76.2, 77.55, 78.9, 80.25]) B.box(-308.25, -307.8, FL, FL + 2.0, z, z + 0.05, [0.5, 0.4, 0.28], R);
+    for (let r = 0; r < 5; r++) {
+      const y = FL + 0.1 + r * 0.42;
+      B.box(-308.25, -307.8, y - 0.03, y, 76.2, 80.3, [0.55, 0.43, 0.3], R);
+      if (r < 4) for (let k = 0; k < 21; k++) B.box(-308.2, -307.88, y, y + 0.22 + (k % 2) * 0.04, 76.28 + k * 0.19, 76.43 + k * 0.19, [[0.85, 0.75, 0.55], [0.7, 0.55, 0.35], [0.9, 0.85, 0.75], [0.75, 0.45, 0.3]][(k + r) % 4], R);
     }
-    // the café's two round tables in the greenhouse, each with a green chair either side
-    for (const x of CAFE) {
-      L(x, FL, 74.6, [[0.25, 0], [0.25, 0.03], [0.04, 0.05], [0.035, 0.72], [0.42, 0.72], [0.42, 0.75], [0, 0.76]], [0.12, 0.13, 0.12], 20);
-      for (const sd of [-1, 1]) {
-        const cx = x + sd * CHAIR_DX, cz = 74.6;
-        if (!hi) { B.box(cx - 0.2, cx + 0.2, FL, FL + 0.46, cz - 0.2, cz + 0.2, AR_GREEN, R); continue; }
-        L(cx, FL + 0.43, cz, [[0, 0], [0.2, 0], [0.205, 0.015], [0.2, 0.03], [0, 0.035]], AR_GREEN.map((v) => v * 1.4), 18);
-        for (const [lx, lz] of [[0.14, 0.14], [-0.14, 0.14], [0.14, -0.14], [-0.14, -0.14]]) rod(B, R, [cx + lx, FL + 0.43, cz + lz], [cx + lx * 1.25, FL, cz + lz * 1.25], 0.011, AR_GREEN, 6);
-        // its back: three slats on two posts, behind the sitter
-        const bx = cx + sd * 0.18;
-        for (const z of [cz - 0.15, cz + 0.15]) rod(B, R, [bx, FL + 0.43, z], [bx + sd * 0.05, FL + 0.88, z], 0.012, AR_GREEN, 6);
-        for (const y of [0.6, 0.72, 0.84]) B.box(bx + sd * (y - 0.43) * 0.1 - 0.012, bx + sd * (y - 0.43) * 0.1 + 0.012, FL + y - 0.03, FL + y + 0.03, cz - 0.17, cz + 0.17, AR_GREEN.map((v) => v * 1.4), R);
+    // the coffee bar's counter on through the opening, turning to end in the produce room's register: its cashier
+    // inside the turn, facing the produce
+    B.box(-310.4, -306.6, FL, FL + 0.95, 73.35, 74, [0.48, 0.35, 0.22], R);
+    B.box(-310.45, -306.55, FL + 0.95, FL + 0.99, 73.3, 74.05, [0.2, 0.2, 0.2], R);
+    B.box(-307.2, -306.6, FL, FL + 0.95, 74.0, 75.6, [0.48, 0.35, 0.22], R);
+    B.box(-307.25, -306.55, FL + 0.95, FL + 0.99, 74.05, 75.65, [0.2, 0.2, 0.2], R);
+    B.box(-307.1, -306.9, FL + 0.99, FL + 1.04, 74.6, 74.95, [0.12, 0.12, 0.13], R);
+    B.quad(B.lit, [-307.15, FL + 1.09, 74.6], [-307.15, FL + 1.09, 74.95], [-307.03, FL + 1.3, 74.95], [-307.03, FL + 1.3, 74.6], [0.75, 0.8, 0.82]);
+    B.box(-306.75, -306.65, FL + 0.99, FL + 1.11, 75.15, 75.25, [0.15, 0.15, 0.16], R);
+    if (hi) for (let j = 0; j < 4; j++) B.box(-307.15, -306.95, FL + 0.99, FL + 1.03 + j * 0.02, 75.3 - j * 0.01, 75.5 - j * 0.01, [0.75, 0.68, 0.55], R); // paper bags
+    // above the case: dark wood, a weathered picket gate, crates up on the canopy
+    Bc.box(-308.25, -301.25, FL + 2.2, TOP - 0.25, PZ - 0.03, PZ, [0.2, 0.15, 0.1], R);
+    for (let x = -307.6; x < -305.9; x += 0.16) Bc.box(x, x + 0.1, FL + 2.15, TOP - 0.45 + ((x * 7) % 1) * 0.05, PZ - 0.06, PZ - 0.03, [0.62, 0.58, 0.5], R);
+    for (const y of [FL + 2.4, TOP - 0.7]) Bc.box(-307.65, -305.85, y, y + 0.08, PZ - 0.08, PZ - 0.06, [0.58, 0.54, 0.46], R);
+    for (const [x0, w] of [[-305.3, 0.5], [-304.7, 0.4]]) Bc.box(x0, x0 + w, FL + 2.0, FL + 2.32, PZ - 0.5, PZ - 0.1, [0.62, 0.48, 0.32], R);
+    // the low tables of crates, one beside the register and one in the middle of the room
+    for (const [DX, DZ] of [[1.05, -2.45], [0, 0]]) {
+    B.box(DX - 306.95, DX - 303.85, FL + 0.38, FL + 0.44, DZ + 78.45, DZ + 79.5, [0.28, 0.2, 0.13], R);
+    for (const x of [DX - 306.85, DX - 303.95]) for (const z of [DZ + 78.55, DZ + 79.4]) B.box(x - 0.04, x + 0.04, FL, FL + 0.38, z - 0.04, z + 0.04, [0.12, 0.12, 0.12], R);
+    for (let k = 0; k < 6; k++) {
+      const x0 = DX - 306.92 + (k % 3) * 1.02, x1 = x0 + 0.98, z0 = k < 3 ? DZ + 78.47 : DZ + 78.99, z1 = z0 + 0.5, y = FL + 0.44;
+      B.box(x0, x1, y, y + 0.26, z0, z0 + 0.02, [0.55, 0.47, 0.38], R);
+      B.box(x0, x1, y, y + 0.26, z1 - 0.02, z1, [0.55, 0.47, 0.38], R);
+      for (const x of [x0, x1 - 0.02]) B.box(x, x + 0.02, y, y + 0.26, z0, z1, [0.5, 0.42, 0.33], R);
+      B.box(x0, x1, y + 0.18, y + 0.2, z0 + 0.02, z1 - 0.02, [0.5, 0.42, 0.33], R);
+      if (!hi) continue;
+      // potatoes, yellow onions, apples, butternut squash, acorn squash, red potatoes
+      const kind = (k + (DZ ? 3 : 0)) % 6;
+      for (let j = 0; j < (kind === 3 || kind === 4 ? 5 : 10); j++) {
+        const u = (j * 0.618) % 1, v = (j * 0.382 + 0.2) % 1, x = x0 + 0.1 + u * (x1 - x0 - 0.2), z = z0 + 0.1 + v * 0.3, yy = y + 0.2;
+        if (kind === 0 || kind === 5) L(x, yy, z, [[0, 0], [0.045, 0.01], [0.055, 0.035], [0.04, 0.06], [0, 0.065]], kind ? [0.62, 0.24, 0.22] : [0.62, 0.48, 0.3], 8, 1.3, 1);
+        else if (kind === 1) L(x, yy, z, [[0, 0], [0.04, 0.01], [0.06, 0.05], [0.04, 0.09], [0.01, 0.12], [0, 0.13]], [0.78, 0.55, 0.25], 8);
+        else if (kind === 2) L(x, yy, z, [[0, 0], [0.04, 0.005], [0.05, 0.04], [0.04, 0.08], [0, 0.075]], j % 3 ? [0.75, 0.12, 0.1] : [0.85, 0.65, 0.2], 8);
+        else if (kind === 3) L(x, yy - 0.05, z, [[0, 0], [0.06, 0.01], [0.065, 0.08], [0.04, 0.13], [0.04, 0.2], [0, 0.22]], [0.85, 0.68, 0.42], 8);
+        else L(x, yy - 0.04, z, [[0, 0], [0.07, 0.02], [0.08, 0.07], [0.05, 0.12], [0, 0.13]], [0.15, 0.25, 0.12], 8);
       }
+    }
+    }
+    // overhead: a round silver duct, tube lights
+    rod(B, R, [-308.2, TOP - 0.55, 79.6], [-301.3, TOP - 0.55, 79.6], 0.17, [0.72, 0.74, 0.76], hi ? 12 : 6);
+    for (const z of [74.5, 76.5, 78.5, 80.5]) { B.box(-306.8, -305.6, TOP - 0.31, TOP - 0.25, z - 0.08, z + 0.08, [0.85, 0.85, 0.83], R); B.box(-306.75, -305.65, TOP - 0.34, TOP - 0.31, z - 0.04, z + 0.04, [1, 0.98, 0.92], B.lit); B.box(-304.2, -303.0, TOP - 0.31, TOP - 0.25, z - 0.08, z + 0.08, [0.85, 0.85, 0.83], R); B.box(-304.15, -303.05, TOP - 0.34, TOP - 0.31, z - 0.04, z + 0.04, [1, 0.98, 0.92], B.lit); }
+
+    // the coffee bar, across the shop facing the front door: the counter, the back bar against the wall
+    // behind it, the chalkboards above that, the bulkhead and its pendants
+    const PALE = [0.95, 0.94, 0.9], hs = (n) => { const v = Math.sin(n * 127.1 + 311.7) * 43758.5453; return v - Math.floor(v); };
+    const BZ = 75.0; // the face of the wall behind the bar
+    B.box(-313.4, -310.6, FL, FL + 0.9, BZ - 0.42, BZ, [0.42, 0.31, 0.2], R);
+    B.box(-313.42, -310.58, FL + 0.9, FL + 0.94, BZ - 0.45, BZ, [0.22, 0.22, 0.22], R);
+    const board = (x0, x1, y0, y1) => {
+      B.box(x0, x1, y0, y1, BZ - 0.06, BZ, [0.52, 0.36, 0.2], R);
+      B.box(x0 + 0.06, x1 - 0.06, y0 + 0.06, y1 - 0.06, BZ - 0.08, BZ - 0.06, [0.1, 0.12, 0.11], R);
+      if (!hi) return;
+      // chalk: lines of scribble across it, in white and a little colour
+      for (let r = 0, y = y1 - 0.16; y > y0 + 0.12; r++, y -= 0.075) {
+        for (let k = 0, x = x0 + 0.12; k < 3 && x < x1 - 0.15; k++) {
+          const len = Math.min(x1 - 0.12 - x, 0.12 + hs(r * 7.1 + k * 3.3 + x0) * 0.5);
+          const c = hs(r * 1.7 + k + y0) < 0.75 ? [0.92, 0.92, 0.88] : [[0.95, 0.75, 0.3], [0.55, 0.85, 0.55], [0.95, 0.55, 0.6]][(r + k) % 3];
+          B.box(x, x + len, y - 0.012, y + 0.012, BZ - 0.085, BZ - 0.08, c, B.lit);
+          x += len + 0.08 + hs(r + k * 5.1) * 0.15;
+        }
+      }
+    };
+    board(-313, -310.7, FL + 1.45, FL + 2.75);
+    board(-313.45, -313.12, FL + 1.3, FL + 2.75);
+    B.box(-314.25, -310.3, TOP - 0.7, TOP - 0.25, 73.1, BZ, PALE, R);
+    for (const x of [-313.2, -312.2, -311.2]) {
+      rod(B, R, [x, TOP - 0.7, 73.67], [x, FL + 2.15, 73.67], 0.006, AR_BLACK, 4);
+      L(x, FL + 1.85, 73.67, [[0, 0], [0.025, 0], [0.06, 0.06], [0.065, 0.2], [0.04, 0.26], [0.02, 0.3], [0, 0.3]], [1, 0.86, 0.6], hi ? 10 : 6);
+      if (hi) for (let k = 0; k < 6; k++) { const a = (k / 6) * Math.PI * 2; rod(B, R, [x + Math.cos(a) * 0.08, FL + 1.83, 73.67 + Math.sin(a) * 0.08], [x + Math.cos(a) * 0.08, FL + 2.1, 73.67 + Math.sin(a) * 0.08], 0.004, [0.15, 0.12, 0.1], 3); }
+    }
+    // the counter: wood fronted toward the door, a dark top
+    B.box(-314, -310.4, FL, FL + 0.95, 73.35, 74, [0.48, 0.35, 0.22], R);
+    B.box(-314.05, -310.35, FL + 0.95, FL + 0.99, 73.3, 74.05, [0.2, 0.2, 0.2], R);
+    // the espresso machine: a big steel box on the counter, its group heads toward the barista, a basket of honey on it
+    const TOPY = FL + 0.99;
+    B.box(-312.8, -311.65, TOPY, TOPY + 0.42, 73.43, 73.95, [0.58, 0.6, 0.63], R);
+    B.box(-312.81, -311.64, TOPY, TOPY + 0.08, 73.42, 73.96, [0.12, 0.12, 0.13], R);
+    B.box(-312.85, -311.6, TOPY + 0.42, TOPY + 0.45, 73.39, 73.99, [0.55, 0.57, 0.6], R);
+    B.box(-312.5, -312, TOPY + 0.45, TOPY + 0.6, 73.53, 73.87, [0.85, 0.7, 0.45], R);
+    if (hi) {
+      for (const x of [-312.5, -311.95]) { L(x, TOPY + 0.2, 73.99, [[0, 0], [0.04, 0], [0.04, 0.08], [0, 0.08]], [0.6, 0.62, 0.64], 10); rod(B, R, [x, TOPY + 0.18, 74.01], [x, TOPY + 0.16, 74.17], 0.012, AR_BLACK, 6); }
+      for (let j = 0; j < 8; j++) L(-312.42 + (j >> 1) * 0.11, TOPY + 0.6, 73.6 + (j % 2) * 0.2, [[0, 0], [0.025, 0], [0.025, 0.07], [0.012, 0.09], [0, 0.09]], [0.95, 0.75, 0.15], 8);
+      for (let j = 0; j < 5; j++) L(-311.9 + (j >> 1) * 0.08, TOPY + 0.45, 73.6 + (j % 2) * 0.12, [[0, 0], [0.03, 0], [0.04, 0.07], [0, 0.07]], [0.45, 0.28, 0.18], 8);
+    }
+    // two grinders at its east end (the customer's left), the register at its west end
+    for (const x of [-311.12, -310.77]) {
+      B.box(x - 0.11, x + 0.11, TOPY, TOPY + 0.32, 73.59, 73.81, [0.1, 0.1, 0.1], R);
+      L(x, TOPY + 0.32, 73.7, [[0.04, 0], [0.11, 0.08], [0.11, 0.22], [0, 0.22]], [0.28, 0.18, 0.11], hi ? 12 : 6);
+    }
+    B.box(-313.8, -313.45, TOPY, TOPY + 0.05, 73.65, 73.85, [0.12, 0.12, 0.13], R);
+    B.quad(B.lit, [-313.45, TOPY + 0.1, 73.67], [-313.8, TOPY + 0.1, 73.67], [-313.8, TOPY + 0.32, 73.57], [-313.45, TOPY + 0.32, 73.57], [0.75, 0.8, 0.82]);
+    B.box(-313.95, -313.85, TOPY, TOPY + 0.12, 73.45, 73.53, [0.15, 0.15, 0.16], R);
+    if (hi) for (let j = 0; j < 3; j++) B.box(-313.35 + j * 0.08, -313.29 + j * 0.08, TOPY, TOPY + 0.2, 73.45, 73.57, [0.72, 0.58, 0.4], R);
+    // on the back bar: canisters, a row of mugs
+    if (hi) for (let j = 0; j < 9; j++) L(-313.2 + j * 0.3, FL + 0.94, BZ - 0.2, [[0, 0], [0.06, 0], [0.06, 0.2], [0, 0.2]], j % 3 ? [0.72, 0.73, 0.74] : [0.5, 0.3, 0.18], 10);
+
+    // THE GREENHOUSE
+    const GREY = [0.55, 0.57, 0.58], WOODG = [0.56, 0.4, 0.25];
+    // the wall of shelves along the back (either side of the doorway into the produce room): crafts, books, jars and cards
+    for (const [x0, x1] of [[-308.2, -307.0], [-305.0, -303.8]]) {
+      B.box(x0, x1, FL, FL + 2.35, 71.36, 71.4, WOODG.map((v) => v * 0.8), R);
+      for (let x = x0; x <= x1 + 0.01; x += (x1 - x0) / Math.round((x1 - x0) / 0.65)) B.box(x - 0.02, x + 0.02, FL, FL + 2.35, 70.98, 71.38, WOODG, R);
+      for (let r = 0; r < 5; r++) {
+        const y = FL + 0.08 + r * 0.5;
+        B.box(x0, x1, y - 0.03, y, 70.98, 71.38, WOODG, R);
+        if (!hi || r === 4) continue;
+        for (let x = x0 + 0.08, k = 0; x < x1 - 0.12; k++) {
+          const kind = (k + r * 3 + Math.floor(x0)) % 4, c = PRODUCE[(k * 3 + r) % PRODUCE.length].map((v) => v * 0.8 + 0.15);
+          if (kind === 0) { for (let j = 0; j < 8; j++) B.box(x + j * 0.035, x + j * 0.035 + 0.03, y, y + 0.2 + (j % 3) * 0.02, 71.05, 71.25, [[0.6, 0.2, 0.15], [0.2, 0.35, 0.5], [0.85, 0.8, 0.65], [0.3, 0.45, 0.3]][(j + k) % 4], R); x += 0.34; } // books
+          else if (kind === 1) { for (let j = 0; j < 3; j++) L(x + 0.05 + j * 0.1, y, 71.15, [[0, 0], [0.04, 0], [0.042, 0.1], [0.03, 0.12], [0, 0.12]], c, 10); x += 0.34; } // jars
+          else if (kind === 2) { L(x + 0.08, y, 71.15, [[0, 0], [0.05, 0], [0.08, 0.08], [0.06, 0.16], [0.03, 0.2], [0, 0.2]], c, 10); x += 0.22; } // a pot
+          else { B.box(x, x + 0.26, y, y + 0.18, 71.3, 71.34, c, R); x += 0.3; } // cards on a stand
+        }
+      }
+    }
+    // at its west end: crates stacked with cards, a rack of cards, a dress on a stand
+    for (const [x0, z0, n] of [[-308.3, 69.5, 3], [-308.3, 70.0, 2], [-307.8, 70.6, 2]]) for (let k = 0; k < n; k++) {
+      const y = FL + k * 0.32;
+      B.box(x0, x0 + 0.5, y, y + 0.3, z0, z0 + 0.45, [0.68, 0.55, 0.38], R);
+      if (hi) for (const yy of [0.09, 0.2]) B.box(x0 - 0.005, x0 + 0.505, y + yy, y + yy + 0.012, z0 - 0.005, z0 + 0.455, [0.5, 0.38, 0.25], R);
+      if (k === n - 1) for (let j = 0; j < 4; j++) B.box(x0 + 0.06 + j * 0.1, x0 + 0.14 + j * 0.1, y + 0.3, y + 0.42, z0 + 0.1, z0 + 0.35, PRODUCE[(j + n) % PRODUCE.length].map((v) => v * 0.6 + 0.35), R);
+    }
+    rod(B, R, [-307.7, FL, 69.25], [-307.7, FL + 1.4, 69.25], 0.012, AR_BLACK, 6);
+    for (let r = 0; r < 4; r++) for (const sd of [-1, 1]) B.box(-307.7 + sd * 0.02, -307.7 + sd * 0.14, FL + 0.6 + r * 0.22, FL + 0.78 + r * 0.22, 69.15, 69.35, PRODUCE[(r * 2 + (sd + 1) / 2) % PRODUCE.length].map((v) => v * 0.5 + 0.45), R);
+    rod(B, R, [-307.15, FL, 70.4], [-307.15, FL + 0.9, 70.4], 0.012, AR_BLACK, 6);
+    L(-307.15, FL + 0.9, 70.4, [[0, 0], [0.26, 0], [0.2, 0.3], [0.15, 0.55], [0.17, 0.62], [0.07, 0.68], [0, 0.7]], [0.2, 0.38, 0.62], hi ? 14 : 6, 1, 0.75);
+    // the two long farm tables down the west and east glass, parallel to it
+    for (const [x0, x1, z0, z1] of GH_TABLES) {
+      B.box(x0, x1, FL + 0.7, FL + 0.76, z0, z1, [0.55, 0.38, 0.22], R);
+      for (const x of [x0 + 0.08, x1 - 0.08]) for (const z of [z0 + 0.1, z1 - 0.1]) B.box(x - 0.04, x + 0.04, FL, FL + 0.7, z - 0.04, z + 0.04, [0.45, 0.3, 0.18], R);
+    }
+    const bistro = (x, z, fx, fz) => {
+      if (!hi) { B.box(x - 0.2, x + 0.2, FL, FL + 0.46, z - 0.2, z + 0.2, GREY, R); return; }
+      B.box(x - 0.2, x + 0.2, FL + 0.43, FL + 0.46, z - 0.2, z + 0.2, GREY, R);
+      for (const [lx, lz] of [[0.18, 0.18], [-0.18, 0.18], [0.18, -0.18], [-0.18, -0.18]]) rod(B, R, [x + lx, FL + 0.44, z + lz], [x + lx * 1.15, FL, z + lz * 1.15], 0.012, GREY, 5);
+      // its back, behind the sitter (away from where they face)
+      const bx = x - fx * 0.19, bz = z - fz * 0.19, px = -fz, pz = fx;
+      for (const sd of [-1, 1]) rod(B, R, [bx + px * sd * 0.18, FL + 0.45, bz + pz * sd * 0.18], [bx + px * sd * 0.17 - fx * 0.04, FL + 0.85, bz + pz * sd * 0.17 - fz * 0.04], 0.012, GREY, 5);
+      for (const y of [0.62, 0.8]) B.box(Math.min(bx - px * 0.18, bx + px * 0.18) - 0.012 - fx * 0.03, Math.max(bx - px * 0.18, bx + px * 0.18) + 0.012 - fx * 0.03, FL + y, FL + y + 0.07, Math.min(bz - pz * 0.18, bz + pz * 0.18) - 0.012 - fz * 0.03, Math.max(bz - pz * 0.18, bz + pz * 0.18) + 0.012 - fz * 0.03, GREY, R);
+    };
+    for (const [x, z, fx, fz] of GH_SEATS) bistro(x, z, fx, fz);
+    // lunch and coffee before those sat at the tables, and a cup or two left at the empty places
+    for (const [i, food, cup] of [[1, 'pastry', 'mug'], [2, null, 'paper'], [5, 'pastry', 'mug'], [7, null, 'mug'], [4, null, 'paper']]) {
+      const [x, z, fx, fz] = GH_SEATS[i];
+      tableFood(B, R, x, FL + 0.76, z, fx, fz, food, cup);
+    }
+    L(-307.15, FL + 0.5, 64.2, [[0, 0], [0.04, 0], [0.042, 0.095], [0.036, 0.095], [0.034, 0.088], [0, 0.088]], [0.88, 0.86, 0.8], 12); // a mug left on a stump
+    // by the street glass, facing out: mismatched chairs at slabs of tree stump
+    for (const [x, z] of [[-307.15, 64.2], [-304.75, 64.2]]) L(x, FL, z, [[0, 0], [0.22, 0], [0.23, 0.04], [0.22, 0.48], [0.2, 0.5], [0, 0.5]], [0.55, 0.38, 0.22], hi ? 14 : 6);
+    for (const [x, z, kind] of WIN) {
+      if (kind === 2) { bistro(x, z, 0, -1); continue; }
+      const c = kind ? [0.82, 0.78, 0.66] : [0.2, 0.32, 0.36];
+      B.box(x - 0.24, x + 0.24, FL + 0.4, FL + 0.47, z - 0.22, z + 0.22, c, R);
+      B.box(x - 0.24, x + 0.24, FL + 0.47, FL + 0.95, z + 0.18, z + 0.24, c.map((v) => v * 0.9), R);
+      for (const [lx, lz] of [[0.21, 0.19], [-0.21, 0.19], [0.21, -0.19], [-0.21, -0.19]]) rod(B, R, [x + lx, FL + 0.41, z + lz], [x + lx * 1.05, FL, z + lz * 1.05], 0.014, kind ? [0.42, 0.3, 0.2] : c, 5);
+    }
+    // the roll-up glass garage doors in the street and east glass: rails across, tracks up the sides
+    if (hi) {
+      for (const [x0, x1] of [[-308.35, -303.65]]) {
+        // (just inside the posts, clear of their faces)
+        for (const k of [1, 2, 3]) B.box(x0, x1, FL + k * 0.55 - 0.02, FL + k * 0.55 + 0.02, 63.65, 63.68, [0.16, 0.17, 0.17], R);
+        for (const x of [x0, x1]) B.box(x - 0.03, x + 0.03, FL, EAVE - 0.05, 63.65, 63.7, [0.16, 0.17, 0.17], R);
+      }
+      for (const k of [1, 2, 3]) B.box(-303.68, -303.65, FL + k * 0.55 - 0.02, FL + k * 0.55 + 0.02, 63.7, 71.3, [0.16, 0.17, 0.17], R);
+    }
+    // the white industrial pendants down the middle
+    for (const z of [65.4, 67.6, 69.4]) {
+      const x = -306.0, roof = EAVE + ((HIGH - EAVE) * (z - 63.4)) / 8.1;
+      rod(B, R, [x, roof, z], [x, FL + 2.55, z], 0.006, AR_BLACK, 4);
+      L(x, FL + 2.3, z, [[0.06, 0.25], [0.2, 0.06], [0.22, 0], [0.2, 0.02], [0.05, 0.22], [0.03, 0.26]].reverse().map(([r, h]) => [r, h]), [0.92, 0.93, 0.92], hi ? 16 : 6);
+      L(x, FL + 2.28, z, [[0, 0], [0.04, 0.02], [0.04, 0.08], [0, 0.1]], [1, 0.92, 0.75], 8);
     }
   };
   // the greenhouse door's leaf: black frame and glass, a bar across, a pull
   const ghDoor = (B, T) => {
-    const K = shopKit(B, T), u0 = 3.75, u1 = 5;
-    for (const [a, b, c, d] of [[u0 + 0.03, u0 + 0.12, FL, FL + 2.15], [u1 - 0.12, u1 - 0.03, FL, FL + 2.15], [u0 + 0.03, u1 - 0.03, FL + 2.06, FL + 2.15], [u0 + 0.03, u1 - 0.03, FL, FL + 0.12], [u0 + 0.03, u1 - 0.03, FL + 1.0, FL + 1.07]]) K.box(GF, a, b, c, d, -0.14, -0.06, AR_BLACK);
-    K.box(GF, u0 + 0.12, u1 - 0.12, FL + 0.12, FL + 2.06, -0.105, -0.095, [0.62, 0.7, 0.7], B.see);
-    K.box(GF, u1 - 0.2, u1 - 0.17, FL + 0.95, FL + 1.12, -0.06, -0.02, [0.7, 0.7, 0.68]);
-    K.box(GF, u1 - 0.2, u1 - 0.17, FL + 0.95, FL + 1.12, -0.18, -0.14, [0.7, 0.7, 0.68]);
+    const K = shopKit(B, T), [u0, u1] = GD;
+    for (const [a, b, c, d] of [[u0 + 0.03, u0 + 0.12, FL, FL + 2.15], [u1 - 0.12, u1 - 0.03, FL, FL + 2.15], [u0 + 0.03, u1 - 0.03, FL + 2.06, FL + 2.15], [u0 + 0.03, u1 - 0.03, FL, FL + 0.12], [u0 + 0.03, u1 - 0.03, FL + 1.0, FL + 1.07]]) K.box(GW, a, b, c, d, -0.14, -0.06, AR_BLACK);
+    K.box(GW, u0 + 0.12, u1 - 0.12, FL + 0.12, FL + 2.06, -0.105, -0.095, [0.62, 0.7, 0.7], B.see);
+    K.box(GW, u1 - 0.2, u1 - 0.17, FL + 0.95, FL + 1.12, -0.06, -0.02, [0.7, 0.7, 0.68]);
+    K.box(GW, u1 - 0.2, u1 - 0.17, FL + 0.95, FL + 1.12, -0.18, -0.14, [0.7, 0.7, 0.68]);
   };
-  const shop = [-314.5, 70.5, -308.5, 70.5, -308.5, 81.5, -314.5, 81.5], gh = [-308.5, 72.5, -301, 72.5, -301, 77.5, -308.5, 77.5];
+  const shop = [-314.5, 70.5, -308.5, 70.5, -308.5, 81.5, -314.5, 81.5], gh = [-308.5, 63.5, -303.5, 63.5, -303.5, 71.5, -308.5, 71.5];
   B.walkIns.push({
-    name: 'the farm stop on W Liberty', key: 'Liberty', furnish,
+    name: 'Argus Farm Stop', key: 'Liberty', furnish, arrive: { x: -309.75, z: 65.6 },
     rooms: [
-      { ring: [-314.25, 70.75, -308.75, 70.75, -308.75, 81.25, -314.25, 81.25], floor: FL, ceil: TOP - 0.25 },
-      // (the greenhouse's reaching back through the way in from the shop, so the camera passes from one to the other)
-      { ring: [-308.95, 72.72, -301.22, 72.72, -301.22, 77.28, -308.95, 77.28], floor: FL, ceil: EAVE - 0.1 }
+      { ring: [-314.25, 70.75, -308.75, 70.75, -308.75, 75.0, -314.25, 75.0], floor: FL, ceil: TOP - 0.25 },
+      { ring: [-308.45, 63.72, -303.72, 63.72, -303.72, 71.28, -308.45, 71.28], floor: FL, ceil: EAVE - 0.1 },
+      // (the produce room, reaching through its doorways into the shop and the greenhouse)
+      { ring: [-308.95, 71.2, -301.22, 71.2, -301.22, 81.25, -308.95, 81.25], floor: FL, ceil: TOP - 0.25 }
     ],
-    decks: [{ ring: shop, top: FL }, { ring: gh, top: FL }],
+    decks: [{ ring: shop, top: FL }, { ring: gh, top: FL }, { ring: [-308.5, 71.5, -301, 71.5, -301, 81.5, -308.5, 81.5], top: FL }],
     doors: [
       { e: F, u0: 3.55, u1: 4.55, y0: FL, d: -0.2, leaf: (B, T) => shopKit(B, T).door(F, 3.55, 4.55, FL, FL + 2.2, AR_RED, { lights: [1, 1], panel: 0.6, knob: [0.7, 0.7, 0.68], part: 'leaf' }) },
-      { e: GF, u0: 3.75, u1: 5, y0: FL, d: -0.1, leaf: ghDoor }
+      { e: GW, u0: GD[0], u1: GD[1], y0: FL, d: -0.1, leaf: ghDoor }
     ]
   });
-  for (const x of CAFE) for (const sd of [-1, 1]) seatAt(B, x + sd * CHAIR_DX, FL + 0.47, 74.6, -sd, 0, 'chair');
+  // the places to sit: the bench (facing the street through the glass), the bistro chairs across the table, the
+  // sofa (facing the room), and the chairs by the street glass, facing out
+  const chairs = GH_SEATS.map(([x, z, fx, fz]) => seatAt(B, x, FL + 0.46, z, fx, fz, 'chair'));
+  const win = WIN.map(([x, z]) => seatAt(B, x, FL + 0.47, z, 0, -1, 'chair'));
+  // who's there while it's open (8 till 8): the barista up and down the bar, a customer at the register and one
+  // waiting; shoppers at the coolers, the produce and the shelves, and at the greenhouse's shelves; one on the bench,
+  // one across the table, one on the sofa with a book, one by the glass watching the street
+  const lib = B.walkIns[B.walkIns.length - 1];
+  lib.open = (l) => l.hour >= 8 && l.hour < 20;
+  lib.people = [
+    inShop(-312.2, 74.35, Math.PI, 'counter', { h: 1.0, role: 'staff', roam: [1.5, 1, 0] }),
+    inShop(-313.6, 72.9, 0, 'counter', { h: 1.0, hold: 'cup' }),
+    inShop(-307.7, 74.85, Math.PI / 2, 'counter', { h: 1.0, role: 'staff' }),
+    inShop(-306.0, 74.85, -Math.PI / 2, 'counter', { h: 1.0 }),
+    inShop(-303.6, 79.9, 0, 'browse'),
+    inShop(-305.3, 78.05, 0.1, 'browse'),
+    inShop(-307.2, 78.5, -Math.PI / 2, 'browse'),
+    inShop(-302.7, 77.6, Math.PI / 2, 'browse'),
+    inShop(GH_SEATS[1][0], GH_SEATS[1][1], -Math.PI / 2, 'sit', { h: 0.46, table: true, seat: chairs[1] }),
+    inShop(GH_SEATS[5][0], GH_SEATS[5][1], Math.PI / 2, 'sit', { h: 0.46, table: true, seat: chairs[5] }),
+    inShop(GH_SEATS[7][0], GH_SEATS[7][1], Math.PI / 2, 'read', { h: 0.46, table: true, seat: chairs[7] }),
+    inShop(WIN[1][0], WIN[1][1], Math.PI, 'sit', { h: 0.47, seat: win[1], hold: 'cup' })
+  ];
+  for (const p of lib.people) p.y = FL;
   const cols = [
     ...wallColliders(F, 0, 6, g - 1, SIGN, 0.25, [[3.55, 4.55, FL + 2.2]]),
     ...wallColliders(Wst, 0, 11, g - 1, PAR, 0.25),
     ...wallColliders(Bk, 0, 13.5, g - 1, PAR, 0.25),
-    ...wallColliders(Gs, 0, 7, g - 1, PAR, 0.25, [[2.0, 4.6, FL + 2.3]]),
-    ...wallColliders(Pt, 0, 4, g - 1, TOP, 0.25),
-    ...wallColliders(GF, 0, 7.5, g - 1, EAVE, 0.22, [[3.75, 5, FL + 2.15]]),
-    ...wallColliders(GE, 0, 5, g - 1, EAVE, 0.22),
-    // the back room, shut (a block to its roof), the shop's roof and the greenhouse's (decks: stood on, landed on)
-    polyCollider([[-308.5, 77.5], [-301, 77.5], [-301, 81.5], [-308.5, 81.5]], g - 1, TOP),
+    ...wallColliders(Gs, 0, 11, g - 1, PAR, 0.25, [[GSD[0], GSD[1], FL + 2.4]]),
+    ...wallColliders(Mid, 0, 7.5, g - 1, PAR, 0.25, [[1.5, 3.5, FL + 2.4]]),
+    ...wallColliders(Es, 0, 10, g - 1, PAR, 0.25),
+    ...wallColliders(GF, 0, 5, g - 1, EAVE, 0.22),
+    ...wallColliders(GE, 0, 8, g - 1, EAVE, 0.22),
+    ...wallColliders(GW, 0, 7, g - 1, EAVE, 0.22, [[GD[0], GD[1], FL + 2.15]]),
+    // the staff's room behind the coffee bar, shut (a block to its ceiling); the roofs (decks: stood on, landed on)
+    polyCollider([[-314.5, 75.0], [-308.77, 75.0], [-308.77, 81.5], [-314.5, 81.5]], g - 1, TOP - 0.25),
     polyCollider(ringPairs(shop), TOP - 0.2, TOP, { deck: true }),
+    polyCollider([[-308.5, 71.5], [-301, 71.5], [-301, 81.5], [-308.5, 81.5]], TOP - 0.2, TOP, { deck: true }),
     polyCollider(ringPairs(gh), HIGH - 0.4, (EAVE + HIGH) / 2, { deck: true }),
-    // the coolers, the produce stand, the shelves, the counter, the greenhouse's bench of plants and its two tables
-    polyCollider([[-314.3, 71.95], [-313.45, 71.95], [-313.45, 78.55], [-314.3, 78.55]], FL - 0.5, FL + 2.3),
-    polyCollider([[-312.35, 73.35], [-310.35, 73.35], [-310.35, 75.65], [-312.35, 75.65]], FL - 0.5, FL + 1.0),
-    polyCollider([[-313.45, 77.4], [-308.95, 77.4], [-308.95, 78.15], [-313.45, 78.15]], FL - 0.5, FL + 2.2),
-    polyCollider([[-309.65, 75.2], [-308.75, 75.2], [-308.75, 77.5], [-309.65, 77.5]], FL - 0.5, FL + 1.0),
-    polyCollider([[-308.25, 76.55], [-301.35, 76.55], [-301.35, 77.35], [-308.25, 77.35]], FL - 0.5, FL + 1.1),
-    ...CAFE.map((x) => polyCollider([[x - 0.43, 74.17], [x + 0.43, 74.17], [x + 0.43, 75.03], [x - 0.43, 75.03]], FL - 0.5, FL + 0.76))
+    // the coffee bar (its counter and back bar); in the produce room its register, the coolers and shelves down the west
+    // wall, the produce case, the crate tables, the east shelf; in the greenhouse its wall of shelves, the crates, the
+    // farm table and bench, the sofa and the stumps
+    polyCollider([[-314.05, 73.3], [-306.55, 73.3], [-306.55, 74.05], [-314.05, 74.05]], FL - 0.5, FL + 1.0),
+    polyCollider([[-307.25, 74.0], [-306.55, 74.0], [-306.55, 75.7], [-307.25, 75.7]], FL - 0.5, FL + 1.0),
+    polyCollider([[-313.45, 74.55], [-310.55, 74.55], [-310.55, 75.0], [-313.45, 75.0]], FL - 0.5, FL + 0.95),
+    polyCollider([[-308.3, 76.15], [-307.75, 76.15], [-307.75, 80.35], [-308.3, 80.35]], FL - 0.5, FL + 2.1),
+    polyCollider([[-308.3, 80.45], [-301.2, 80.45], [-301.2, 81.3], [-308.3, 81.3]], FL - 0.5, FL + 2.2),
+    polyCollider([[-302.2, 71.75], [-301.2, 71.75], [-301.2, 80.45], [-302.2, 80.45]], FL - 0.5, FL + 2.2),
+    polyCollider([[-304.85, 71.7], [-302.15, 71.7], [-302.15, 72.25], [-304.85, 72.25]], FL - 0.5, FL + 2.1),
+    polyCollider([[-305.95, 75.95], [-302.75, 75.95], [-302.75, 77.1], [-305.95, 77.1]], FL - 0.5, FL + 0.75),
+    polyCollider([[-307.0, 78.4], [-303.8, 78.4], [-303.8, 79.55], [-307.0, 79.55]], FL - 0.5, FL + 0.75),
+    polyCollider([[-308.25, 70.95], [-306.95, 70.95], [-306.95, 71.4], [-308.25, 71.4]], FL - 0.5, FL + 2.35),
+    polyCollider([[-305.05, 70.95], [-303.75, 70.95], [-303.75, 71.4], [-305.05, 71.4]], FL - 0.5, FL + 2.35),
+    polyCollider([[-308.35, 69.45], [-307.25, 69.45], [-307.25, 70.9], [-308.35, 70.9]], FL - 0.5, FL + 1.0),
+    ...GH_TABLES.map(([x0, x1, z0, z1]) => polyCollider([[x0 - 0.05, z0 - 0.05], [x1 + 0.05, z0 - 0.05], [x1 + 0.05, z1 + 0.05], [x0 - 0.05, z1 + 0.05]], FL - 0.5, FL + 0.76)),
+    ...[-307.15, -304.75].map((x) => polyCollider([[x - 0.22, 63.98], [x + 0.22, 63.98], [x + 0.22, 64.42], [x - 0.22, 64.42]], FL - 0.5, FL + 0.5))
   ];
   return { s, maxY: SIGN + 0.1, colliders: cols };
 }
@@ -3488,8 +3814,7 @@ function argusPackard(B, T) {
   for (const u of [2.3, 5.4]) sash(Sd, u, ONE + 0.75, ONE + 2.3);
   for (const u of [2.3, 5.4]) sash(Se, u, ONE + 0.75, ONE + 2.3);
   for (const u of [2.3, 5.4]) sash(Rr, u, ONE + 0.75, ONE + 2.3);
-  // the side toward Dewey: the sign painted big, the side door under its own awning; a window on the far side
-  wallSign(B, Sd, 0.85, 6.2, FL + 1.55, FL + 2.88, 0.012, 'farmStop', 0.05);
+  // the side toward Dewey: the side door under its own awning; a window on the far side
   K.door(Sd, 6.55, 7.45, FL, FL + 2.2, AR_RED, { lights: [1, 1], panel: 0.6 });
   K.shed(Sd, 6.25, 7.75, FL + 2.75, 0.35, 0.9, AR_GREEN, 0.16);
   K.win(Se, 2.5, 5.0, FL + 0.9, FL + 2.6, AR_GREEN, { cols: 2, sill: AR_GREEN });
@@ -3699,6 +4024,8 @@ function shopMeshes(B, group, prefix, all = false) {
 //   decks: [{ ring, top }] what's walked on: the floor (out under the doors' sills) and the steps up to it
 //   furnish(B, T, near): draws its fittings: coarse from afar (seen through the glass), and in full, high poly, only
 //     while the player is within NEAR_IN (and dropped again past NEAR_OUT: it's made and let go as they come and go)
+//   arrive: { x, z } (optional) where the Teleport list's Hangouts sets you down outside, facing the first door, when
+//   the way out from it is taken up (main.js)
 //   doors: [{ e, u0, u1, y0, d, leaf(B, T) }] each door's leaf (drawn as it stands shut), hinged at u0, d out from
 //     the wall's face: it swings in as the player on foot comes up to it from either side, and shuts behind them
 // Their walls, floors, steps and roofs are colliders of the model's own; the places to sit inside are seats.js's.
@@ -3727,13 +4054,86 @@ function buildWalkIns(group, specs = []) {
       // which way round swings it in (away from the street, -n)
       const sign = -e.tz * e.nx + e.tx * e.nz > 0 ? 1 : -1;
       const w = d.u1 - d.u0;
-      return { pivot, sign, t: 0, x: hx + e.tx * w / 2, z: hz + e.tz * w / 2, y: d.y0 };
+      return { pivot, sign, t: 0, x: hx + e.tx * w / 2, z: hz + e.tz * w / 2, y: d.y0, nx: e.nx, nz: e.nz };
     });
     let cx = 0, cz = 0, n = 0;
     for (const r of sp.rooms) for (let i = 0; i < r.ring.length; i += 2) { cx += r.ring[i]; cz += r.ring[i + 1]; n++; }
     return { sp, far, near: null, doors, cx: cx / n, cz: cz / n };
   });
   log(`[walk-in shops] ${shops.map((s) => s.sp.name).join(', ')}`);
+
+  // The people in them while they're open: the town's own (pedestrians.js), posed as the people seen in the shops
+  // along the streets are (shop-interiors.js poseOf), and only while the shop's inside is built near the player;
+  // lit by the room's own light, so one draw with no shadows (an Xbox's frame has room for it)
+  const crowd = new PersonCrowd(12, { farDistance: 22, castShadow: false });
+  const uPeopleLight = uniform(new THREE.Color(1, 0.93, 0.84));
+  for (const m of crowd.meshes) {
+    m.material.lights = false;
+    m.material.colorNode = m.material.colorNode.mul(uPeopleLight).mul(normalWorld.y.mul(0.3).add(0.74));
+    m.name = 'WalkIn' + m.name;
+    m.receiveShadow = false;
+    group.add(m);
+  }
+  const root = new THREE.Object3D();
+  // what they hold (inShop's `hold`), in the right hand: a cone of ice cream, a donut, a paper cup of coffee
+  const heldMat = (c) => new THREE.MeshBasicMaterial({ color: new THREE.Color(...c) });
+  const lath = (prof, n = 10) => new THREE.LatheGeometry(prof.map(([r, h]) => new THREE.Vector2(r, h)), n);
+  const HELD = {
+    cone: [[lath([[0, -0.11], [0.035, 0.02], [0.033, 0.025], [0, 0.025]]), [0.8, 0.6, 0.32]], [new THREE.SphereGeometry(0.04, 10, 8).translate(0, 0.045, 0), [0.97, 0.86, 0.9]]],
+    donut: [[new THREE.TorusGeometry(0.045, 0.022, 8, 14).rotateX(Math.PI / 2), [0.78, 0.52, 0.28]], [new THREE.TorusGeometry(0.045, 0.012, 6, 14).rotateX(Math.PI / 2).translate(0, 0.016, 0), [0.45, 0.28, 0.2]]],
+    cup: [[lath([[0, -0.05], [0.032, -0.05], [0.042, 0.07], [0, 0.07]]), [0.9, 0.88, 0.84]], [lath([[0, 0.07], [0.045, 0.07], [0.04, 0.085], [0, 0.085]]), [0.3, 0.28, 0.27]]]
+  };
+  const _hand = new THREE.Vector3();
+  const heldOf = (p) => {
+    if (p.held !== undefined) return p.held;
+    const parts = HELD[p.spot.hold];
+    if (!parts) return (p.held = null);
+    const g = new THREE.Group();
+    g.name = 'WalkInHeld';
+    for (const [geo, c] of parts) g.add(new THREE.Mesh(geo, heldMat(c)));
+    group.add(g);
+    return (p.held = g);
+  };
+  const hash1 = (n) => { const v = Math.sin(n * 127.1 + 311.7) * 43758.5453; return v - Math.floor(v); };
+  let clock = 0;
+  const peopleOf = (s) => s.folk || (s.folk = (s.sp.people || []).map((sp, i) => {
+    const seed = hash1(s.cx * 0.37 + i * 13.7), female = hash1(seed * 9.1) < 0.5, hair = hash1(seed * 3.3);
+    return { spot: sp, phase: hash1(seed * 5.5), rig: new PersonRig({ seed: seed * 977 + 0.13, female, scale: (female ? 0.91 : 0.97) + hash1(seed * 4.4) * 0.09,
+      girth: 0.9 + hash1(seed * 6.6) * 0.22, hair: female ? (hair < 0.68 ? 1 : 0.3 + hair * 0.25) : hair < 0.08 ? 1 : hair * 0.35 }) };
+  }));
+  function pose(dt, x, z) {
+    clock += dt;
+    crowd.begin();
+    for (const s of shops) {
+      const open = Boolean(s.near && s.sp.open?.(LIFE));
+      for (const sp of s.sp.people || []) sp.here = open;
+      if (s.folk) for (const p of s.folk) if (p.held) p.held.visible = open;
+      if (!open) continue;
+      for (const p of peopleOf(s)) {
+        const sp = p.spot;
+        let off = 0;
+        if (sp.roam) {
+          // along the counter and back, stopping at each end
+          const u = clock * 0.11 + p.phase * 7, k = u - Math.floor(u), sm = (v) => { v = Math.max(0, Math.min(1, v)); return v * v * (3 - 2 * v); };
+          off = sp.roam * (k < 0.5 ? sm((k - 0.1) / 0.25) * 2 - 1 : 1 - sm((k - 0.6) / 0.25) * 2) * 0.5;
+        }
+        root.position.set(sp.x + (sp.rx || 0) * off, sp.y, sp.z + (sp.rz || 0) * off);
+        root.rotation.set(0, sp.yaw, 0);
+        root.updateMatrixWorld(true);
+        const P = poseOf(p, clock);
+        p.rig.perch(root, P);
+        crowd.add(p.rig, Math.hypot(sp.x - x, sp.z - z));
+        const held = sp.hold && heldOf(p);
+        if (held) {
+          const R = P.hands[1];
+          held.position.copy(root.localToWorld(_hand.set(R[0], R[1] + 0.04, R[2] + 0.02)));
+          held.rotation.set(0, sp.yaw, 0);
+          held.updateMatrixWorld(true);
+        }
+      }
+    }
+    crowd.end();
+  }
 
   // the player's position (x, y, z), on foot or not
   function update(dt, x, y, z, onFoot) {
@@ -3758,6 +4158,7 @@ function buildWalkIns(group, specs = []) {
         dr.pivot.updateMatrixWorld(true);
       }
     }
+    pose(dt, x, z);
   }
   // The floor or step under (x, z) the player on foot stands on, coming from height y: the highest of a shop's decks
   // (its floor, the steps up to its doors) no more than a step above them, or -Infinity (controllers.js
@@ -3779,19 +4180,32 @@ function buildWalkIns(group, specs = []) {
     return null;
   }
   // Keeps a camera following the player indoors inside: drawn in along the line from them (head height) until every
-  // point of the way is inside one of the shop's rooms, a hand's width from the walls, and kept under the ceiling
-  function keepIndoors(cam, look, at) {
+  // point of the way is inside one of the shop's rooms, a hand's width from the walls, and kept under the ceiling.
+  // How far out it may be is found to the centimetre, not in steps, so it doesn't tick in and out as they walk; it
+  // comes in as far as it must at once (smoothly, as the walls near) and lets back out over a second or so
+  let held = 1;
+  function keepIndoors(cam, look, at, dt = 1 / 60) {
     const hit = roomAt(at.x, at.y, at.z);
-    if (!hit) return false;
+    if (!hit) { held = 1; return false; }
     const rooms = hit.shop.sp.rooms;
-    const inside = (x, z) => rooms.some((r) => inRing(r.ring, x, z) && inRing(r.ring, x + 0.2, z) && inRing(r.ring, x - 0.2, z) && inRing(r.ring, x, z + 0.2) && inRing(r.ring, x, z - 0.2));
+    const inside = (x, z, m) => rooms.some((r) => inRing(r.ring, x, z) && inRing(r.ring, x + m, z) && inRing(r.ring, x - m, z) && inRing(r.ring, x, z + m) && inRing(r.ring, x, z - m));
     const ceilAt = (x, z) => { let c = hit.room.ceil; for (const r of rooms) if (inRing(r.ring, x, z)) c = r.ceil; return c; };
-    let f = 1;
-    const N = 24;
-    for (let i = 1; i <= N; i++) {
-      const t = i / N;
-      if (!inside(at.x + (cam.x - at.x) * t, at.z + (cam.z - at.z) * t)) { f = (i - 1) / N; break; }
-    }
+    // how far out it may be: up to a hand's width from the walls (`soft`), eased toward; never past a couple of
+    // fingers' from them (`hard`), however fast the walls come at it
+    const reach = (m) => {
+      const ok = (t) => inside(at.x + (cam.x - at.x) * t, at.z + (cam.z - at.z) * t, m);
+      for (let i = 1; i <= 24; i++) {
+        if (ok(i / 24)) continue;
+        let lo = (i - 1) / 24, hi = i / 24;
+        for (let j = 0; j < 7; j++) { const mid = (lo + hi) / 2; if (ok(mid)) lo = mid; else hi = mid; }
+        return lo;
+      }
+      return 1;
+    };
+    const soft = reach(0.45), hard = reach(0.08);
+    held += (soft - held) * (1 - Math.exp(-dt * (soft < held ? 7 : 2.5)));
+    held = Math.min(held, hard);
+    let f = held;
     if (f < 1) { cam.x = at.x + (cam.x - at.x) * f; cam.z = at.z + (cam.z - at.z) * f; }
     cam.y = Math.max(hit.room.floor + 0.5, Math.min(cam.y, ceilAt(cam.x, cam.z) - 0.25));
     look.y = Math.min(look.y, hit.room.ceil - 0.3);
@@ -3821,13 +4235,17 @@ function buildWalkIns(group, specs = []) {
     }
     return out;
   }
-  return { update, top, roomAt, keepIndoors, shelters, count: shops.length };
+  // each shop's first door and the middle of its rooms, for the Teleport list's Hangouts (main.js)
+  const entrances = () => shops.map((s) => ({ key: s.sp.key, name: s.sp.name, door: s.doors[0], cx: s.cx, cz: s.cz, arrive: s.sp.arrive }));
+  return { update, top, roomAt, keepIndoors, shelters, entrances, count: shops.length };
 }
 
 function buildMoreLandmarks(group, colliders, seats = [], walkIns = []) {
   const B = shopBuilder(), T = tools(B), built = [];
   B.seats = seats;
   B.walkIns = walkIns;
+  B.knocks = [];
+  B.pave = [];
   for (const [name, make] of MODELS) {
     const made = make(B, T);
     if (!made) continue;
@@ -3841,9 +4259,51 @@ function buildMoreLandmarks(group, colliders, seats = [], walkIns = []) {
     }
     built.push(name);
   }
+  // the paving laid over the lawn round a shop (the Dairy's), in the town's sidewalk material so its flags, joints and
+  // stains run on from the sidewalk's; each triangle turned to face up
+  if (B.pave.length) {
+    const v = B.pave;
+    for (let i = 0; i + 8 < v.length; i += 9) {
+      const ax = v[i + 3] - v[i], az = v[i + 5] - v[i + 2], bx = v[i + 6] - v[i], bz = v[i + 8] - v[i + 2];
+      if (az * bx - ax * bz < 0) for (let k = 0; k < 3; k++) [v[i + 3 + k], v[i + 6 + k]] = [v[i + 6 + k], v[i + 3 + k]];
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(v.length / 3 * 2), 2));
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geo, createSidewalkMaterial());
+    mesh.name = 'ShopPaving';
+    mesh.receiveShadow = true;
+    group.add(mesh);
+  }
   // (their furniture: tables and benches solid to the car; the places to sit went straight into `seats`)
   colliders.push(...B.solids);
   const M = shopMats();
+  // what a car sends flying (the farm stop's stands, pots and chalkboard): each its own mesh, one instance placed at its
+  // foot, solid by itself, thrown and tumbled by knockdowns.js
+  for (const k of B.knocks) {
+    const B2 = shopBuilder(), g = groundHeight(k.x, k.z) + LIFT.slab; // (standing on paving)
+    k.draw(B2, shopKit(B2, tools(B2)));
+    B.seats.push(...B2.seats); // (a picnic table's places to sit; its own solid box is the collider below)
+    const pos = B2.stone.pos;
+    for (let i = 0; i < pos.length; i += 3) { pos[i] -= k.x; pos[i + 1] -= g; pos[i + 2] -= k.z; }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(B2.stone.col, 3));
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    const im = new THREE.InstancedMesh(geo, M.stone, 1);
+    im.setMatrixAt(0, new THREE.Matrix4().makeTranslation(k.x, g, k.z));
+    im.computeBoundingSphere();
+    im.name = 'ShopKnockable';
+    im.castShadow = true;
+    im.receiveShadow = true;
+    group.add(im);
+    const c = { minX: k.x - k.hx, maxX: k.x + k.hx, minZ: k.z - k.hz, maxZ: k.z + k.hz, minY: g - 0.3, maxY: g + k.height };
+    c.knock = { kind: k.kind, x: k.x, z: k.z, g, height: k.height, r: Math.max(k.hx, k.hz), parts: [im, 0], down: false };
+    colliders.push(c);
+  }
   const mesh = (m, mat, name) => {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(m.pos, 3));
@@ -3882,4 +4342,4 @@ function buildMoreLandmarks(group, colliders, seats = [], walkIns = []) {
   return built;
 }
 
-export { buildMoreLandmarks, buildWalkIns };
+export { buildMoreLandmarks, buildWalkIns, ARGUS_STALLS };

@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { Fn, float, floor, hash, instanceIndex, max, mix, normalize, positionLocal, sin, smoothstep, step, uniform, uniformArray, vec3 } from 'three/tsl';
+import { Fn, abs, atan, cos, float, floor, hash, instanceIndex, max, mix, normalize, positionLocal, pow, sin, smoothstep, step, uniform, uniformArray, uv, vec3, vertexStage } from 'three/tsl';
 import { cityUniforms } from './tsl-materials.js';
 
 // Lamp: Ann Arbor's weather as it is now, from the National Weather Service's latest observation at Ann Arbor
@@ -156,15 +156,42 @@ const MAX_DROPS = 9000;
 // rooms walked into (more-landmarks.js walk-ins), where none falls: up to SHELTERS of them, each the inside of up to
 // SIDES lines
 const SHELTERS = 4, SIDES = 8;
+// (an unused line passes everything; an unused room is far overhead)
+const uPlanes = uniformArray(Array.from({ length: SHELTERS * SIDES }, () => new THREE.Vector4(0, 0, 1, 0)), 'vec4');
+const uSpans = uniformArray(Array.from({ length: SHELTERS }, () => new THREE.Vector4(1e6, 1e6, 0, 0)), 'vec4');
+// 1 out of doors, 0 at a point (a node) in one of those rooms: whatever drifts down round the camera (the rain and
+// snow here, falling leaves, falling-leaves.js) is drawn at no size there
+function outdoors(centre) {
+  let under = float(0);
+  for (let r = 0; r < SHELTERS; r++) {
+    const span = uSpans.element(r);
+    let inside = step(span.x, centre.y).mul(step(centre.y, span.y));
+    for (let k = 0; k < SIDES; k++) {
+      const pl = uPlanes.element(r * SIDES + k);
+      inside = inside.mul(step(pl.x.mul(centre.x).add(pl.y.mul(centre.z)), pl.z));
+    }
+    under = max(under, inside);
+  }
+  return float(1).sub(under);
+}
+// the rooms none of it falls in: [{ planes: [[nx, nz, d]], y0, y1 }] (walk-ins' shelters())
+function setShelters(list = []) {
+  for (let r = 0; r < SHELTERS; r++) {
+    const sh = list[r];
+    uSpans.array[r].set(sh ? sh.y0 : 1e6, sh ? sh.y1 : 1e6, 0, 0);
+    for (let k = 0; k < SIDES; k++) {
+      const pl = sh?.planes[k];
+      uPlanes.array[r * SIDES + k].set(pl ? pl[0] : 0, pl ? pl[1] : 0, pl ? pl[2] : 1, 0);
+    }
+  }
+  if (list.length > SHELTERS || list.some((sh) => sh.planes.length > SIDES)) console.warn('weather: more rooms or sides than kept out of the rain');
+}
 function createPrecipitation() {
   const uCam = uniform(new THREE.Vector3());
   const uTime = uniform(0);
   const uFall = uniform(9);
   const uWind = uniform(new THREE.Vector2());
   const uSway = uniform(0);
-  // (an unused line passes everything; an unused room is far overhead)
-  const uPlanes = uniformArray(Array.from({ length: SHELTERS * SIDES }, () => new THREE.Vector4(0, 0, 1, 0)), 'vec4');
-  const uSpans = uniformArray(Array.from({ length: SHELTERS }, () => new THREE.Vector4(1e6, 1e6, 0, 0)), 'vec4');
 
   const geometry = new THREE.InstancedBufferGeometry().copy(new THREE.PlaneGeometry(1, 1));
   geometry.instanceCount = 0;
@@ -178,7 +205,19 @@ function createPrecipitation() {
   // it, so the snow is not a flurry of self-lit white dots over the dark street (night as moon.js reads it)
   const night = smoothstep(0.7, 1.45, cityUniforms.uInteriorGlow);
   material.colorNode = uColor.mul(mix(vec3(1), cityUniforms.uSkyHorizonColor.mul(0.6).add(0.1), night));
-  material.opacityNode = uOpacity;
+  // a snowflake is a soft six-armed star, each its own size and turned its own way and slowly spinning, not a square
+  // (uFlake 1 for snow; rain keeps its plain streak)
+  const uFlake = uniform(0);
+  const spin = vertexStage(hash(float(instanceIndex).add(9.13)).mul(6.283).add(uTime.mul(hash(float(instanceIndex).add(3.7)).sub(0.5).mul(1.6))));
+  const flake = Fn(() => {
+    const c = uv().sub(0.5).mul(2), r = c.length();
+    const a = atan(c.y, c.x).add(spin);
+    const arm = pow(abs(cos(a.mul(3))), 6);
+    const arms = float(1).sub(smoothstep(arm.mul(0.75), arm.mul(0.75).add(0.25), r));
+    const core = float(1).sub(smoothstep(0.05, 0.38, r));
+    return max(arms.mul(0.8), core).mul(float(1).sub(smoothstep(0.85, 1, r)));
+  })();
+  material.opacityNode = uOpacity.mul(mix(float(1), flake, uFlake));
   material.positionNode = Fn(() => {
     const i = float(instanceIndex);
     const base = vec3(hash(i), hash(i.add(17.31)), hash(i.add(41.77))).mul(BOX);
@@ -188,23 +227,14 @@ function createPrecipitation() {
     const rel = p.sub(floor(p.div(BOX)).mul(BOX)).sub(BOX / 2);
     const centre = uCam.add(rel);
     // a drop inside a room is drawn at no size: it isn't there
-    let under = float(0);
-    for (let r = 0; r < SHELTERS; r++) {
-      const span = uSpans.element(r);
-      let inside = step(span.x, centre.y).mul(step(centre.y, span.y));
-      for (let k = 0; k < SIDES; k++) {
-        const pl = uPlanes.element(r * SIDES + k);
-        inside = inside.mul(step(pl.x.mul(centre.x).add(pl.y.mul(centre.z)), pl.z));
-      }
-      under = max(under, inside);
-    }
-    const shown = float(1).sub(under);
+    const shown = outdoors(centre);
     // turned to face the camera about the vertical, leaning with the wind
     const toCam = normalize(vec3(uCam.x.sub(centre.x), 0.0001, uCam.z.sub(centre.z)));
     const right = vec3(toCam.z, 0, toCam.x.negate());
     const lean = vec3(uWind.x, 0, uWind.y).div(uFall.max(1));
     // drops right by the camera shrink away, so none streaks across the view like a pole
-    const near = rel.length().div(9).clamp(0.25, 1).mul(shown);
+    const near = rel.length().div(9).clamp(0.25, 1).mul(shown)
+      .mul(mix(float(1), hash(i.add(5.21)).mul(0.9).add(0.6), uFlake)); // (each flake its own size)
     const y = positionLocal.y.mul(uSize.y).mul(near);
     return centre.add(right.mul(positionLocal.x.mul(uSize.x).mul(near))).add(vec3(0, 1, 0).mul(y)).add(lean.mul(y));
   })();
@@ -223,7 +253,8 @@ function createPrecipitation() {
     geometry.instanceCount = Math.round(MAX_DROPS * (snow ? 0.6 : 1) * Math.min(1, w.amount));
     uFall.value = snow ? 1.2 : kind === 'storm' ? 11 : 9;
     uSway.value = snow ? 0.6 : 0;
-    uSize.value.set(snow ? 0.07 : 0.014, snow ? 0.07 : 0.7);
+    uSize.value.set(snow ? 0.12 : 0.014, snow ? 0.12 : 0.7);
+    uFlake.value = snow ? 1 : 0;
     uColor.value.setHex(snow ? 0xf4f7fa : 0xc8d2dc);
     uOpacity.value = snow ? 0.85 : 0.22;
     const [wx, wz] = w.wind || [0, 0];
@@ -234,19 +265,7 @@ function createPrecipitation() {
     uCam.value.copy(camera.position);
     uTime.value = time;
   };
-  // the rooms it doesn't fall in: [{ planes: [[nx, nz, d]], y0, y1 }] (walk-ins' shelters())
-  const setShelters = (list = []) => {
-    for (let r = 0; r < SHELTERS; r++) {
-      const sh = list[r];
-      uSpans.array[r].set(sh ? sh.y0 : 1e6, sh ? sh.y1 : 1e6, 0, 0);
-      for (let k = 0; k < SIDES; k++) {
-        const pl = sh?.planes[k];
-        uPlanes.array[r * SIDES + k].set(pl ? pl[0] : 0, pl ? pl[1] : 0, pl ? pl[2] : 1, 0);
-      }
-    }
-    if (list.length > SHELTERS || list.some((sh) => sh.planes.length > SIDES)) console.warn('weather: more rooms or sides than kept out of the rain');
-  };
   return { mesh, set, update, setShelters };
 }
 
-export { fetchWeather, weatherPreset, createPrecipitation, FAIR };
+export { fetchWeather, weatherPreset, createPrecipitation, FAIR, outdoors, setShelters };

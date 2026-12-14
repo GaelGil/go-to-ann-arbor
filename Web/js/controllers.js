@@ -1,5 +1,5 @@
 import { BIKE_OFF_DV, carBikeGroup, bikeOnCar } from './car-bikes.js';
-import { carCargoGroup } from './car-cargo.js';
+import { carCargoGroup, stepCarried, carriedLeft } from './car-cargo.js';
 import { carDecorGroup, TREE_OFF_DV } from './holidays.js';
 import { createBoatWake } from './boat-wake.js';
 import * as THREE from 'three/webgpu';
@@ -1076,7 +1076,7 @@ class ThirdPersonControllerManager {
     // a bike on its roof or hitch rack (car-bikes.js)
     if (look.rack) chassisPivot.add(carBikeGroup(look.kind, look.rack, look.bike === false ? null : look.bikeHex));
     // a kayak or a canoe on its roof, or what's on its bed, taken with it parked (car-cargo.js)
-    if (look.cargo && !look.rack && !look.deco) chassisPivot.add(carCargoGroup(look.kind, look.cargo, look.cargoHex));
+    if (look.cargo && !look.rack && !look.deco) chassisPivot.add(carCargoGroup(look.kind, look.cargo, look.cargoHex, look.cargoLost || 0));
     // a little flame from its exhausts on the nitrous, and a pop from them on the overrun (nos-flame.js)
     const nosFlames = nosOf(look) || POPS[look.kind] ? createNosFlames(spec) : null;
     if (nosFlames) chassisPivot.add(nosFlames);
@@ -1875,7 +1875,7 @@ class ThirdPersonControllerManager {
         child.receiveShadow = true;
       }
     });
-    this.carLook = { kind: look.kind, hex: look.hex, style: look.style ?? 0, ...(look.deco ? { deco: look.deco } : {}), ...(look.rack ? { rack: look.rack, bikeHex: look.bikeHex, bike: look.bike !== false } : {}), ...(look.cargo && !look.rack && !look.deco ? { cargo: look.cargo, cargoHex: look.cargoHex } : {}), ...(look.trailer ? { trailer: look.trailer, thex: car.trailer?.thex } : {}), ...(NOS_KINDS.has(look.kind) ? { nos: !!look.nos } : {}) };
+    this.carLook = { kind: look.kind, hex: look.hex, style: look.style ?? 0, ...(look.deco ? { deco: look.deco } : {}), ...(look.rack ? { rack: look.rack, bikeHex: look.bikeHex, bike: look.bike !== false } : {}), ...(look.cargo && !look.rack && !look.deco ? { cargo: look.cargo, cargoHex: look.cargoHex, ...(look.cargoLost ? { cargoLost: look.cargoLost } : {}) } : {}), ...(look.trailer ? { trailer: look.trailer, thex: car.trailer?.thex } : {}), ...(NOS_KINDS.has(look.kind) ? { nos: !!look.nos } : {}) };
     root.position.copy(position);
     root.rotation.y = heading;
     root.updateMatrixWorld(true);
@@ -3014,6 +3014,21 @@ class ThirdPersonControllerManager {
     log(`[crash] into a ${c.wall.look} wall at ${Math.round(hit.closing * 2.237)} mph`);
   }
 
+  // The player's car's cargo riding its moves (car-cargo.js stepCarried): a piece that comes off is thrown on, to land
+  // and lie where it comes down (createLooseCargo), and is gone from the car's look; once it's all gone, so is its cargo
+  carryCargo(c, dt) {
+    const pivot = c.chassisPivot || c.mesh, grp = pivot?.getObjectByName('CarCargo');
+    if (!grp) return;
+    stepCarried(grp, c, dt, (i, n, hex, matrix, vx, vy, vz) => {
+      this.looseCargo?.tossOne(n, hex, matrix, vx, vy, vz, 0.4);
+      const look = this.carLook;
+      if (!look?.cargo) return;
+      look.cargoLost = (look.cargoLost || 0) | (1 << i);
+      log(`[cargo] a ${n} comes off at ${Math.round(Math.abs(c.speed) * 2.237)} mph`);
+      if (!carriedLeft(grp)) { delete look.cargo; delete look.cargoHex; delete look.cargoLost; grp.removeFromParent(); }
+    });
+  }
+
   carImpactKick(car, sin, cos, nx, nz, dv, hx, hz) {
     if (car === this.entities.car) this.feelHit(dv);
     // a tree on its roof goes on as the car was going before the hit, up off it (holidays.js)
@@ -3041,6 +3056,11 @@ class ThirdPersonControllerManager {
         this.carLook.bike = false;
         log('[crash] the bike flies off its rack');
       }
+    }
+    // what's on its bed thrown up by the hit, a boat on its roof torn off by a hard one (car-cargo.js stepCarried)
+    if (car === this.entities.car && this.carLook?.cargo) {
+      const ld = (car.chassisPivot || car.mesh)?.getObjectByName('CarCargo')?.userData.load;
+      if (ld) ld.jolt = Math.max(ld.jolt, dv);
     }
     if (car === this.entities.car && !car.bike && !car.trailer && !car.rig && !car.machine && !car.tumble && dv > TUMBLE_DV * (car.tumbleK || 1)) this.startTumble(car, nx, nz, dv, hx, hz); // (no box for a semi, a rig with its trailer or a machine: car-tumble.js)
     const kick = Math.min(12, dv);
@@ -4350,6 +4370,7 @@ class ThirdPersonControllerManager {
       }
     }
     this.carVertical(c, dt, prevX, prevZ);
+    if (c === this.entities.car && this.carLook?.cargo) this.carryCargo(c, dt);
     if (c.trailer) this.poseTrailer(c, dt);
     // a wheel run through a pothole (potholes.js): the body drops and kicks on that corner, and the hands feel it
     if (this.potholes && !c.airborne && Math.abs(c.speed) > 2) {

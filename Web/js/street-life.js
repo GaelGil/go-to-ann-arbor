@@ -60,4 +60,15 @@ const patiosOpen = (l = LIFE) => patioSeason(l) && l.hour >= 7 && l.hour < 23;
 // Warm enough to eat outside: under the "Now" sky by the report, else by the month
 const mild = (l = LIFE) => (l.tempF != null ? l.tempF >= 55 : l.month >= 5 && l.month <= 9);
 
-export { LIFE, setStreetLife, onStreetLife, patioSeason, patiosOpen, mild };
+// Where the town comes to sit and watch it go by: the shops walked into (more-landmarks.js buildWalkIns), Washtenaw
+// Dairy at Ashley and Madison and the farm stop on W Liberty. Their streets are busier than their neighbourhoods' (r
+// metres round): more people walking past (pedestrian-system.js), more of them with a dog, and more bikes and scooters
+// riding by (traffic.js)
+const HANGOUTS = [{ x: -160, z: 638, r: 110 }, { x: -307, z: 72, r: 110 }];
+const nearHangout = (x, z) => {
+  let most = 0;
+  for (const h of HANGOUTS) most = Math.max(most, 1 - Math.hypot(x - h.x, z - h.z) / h.r);
+  return most;
+};
+
+export { LIFE, setStreetLife, onStreetLife, patioSeason, patiosOpen, mild, HANGOUTS, nearHangout };

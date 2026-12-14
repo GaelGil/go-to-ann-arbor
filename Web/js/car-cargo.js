@@ -173,25 +173,139 @@ function createCarCargo(group, room) {
   };
 }
 
-// One car's, as a group in its frame (the player's, a parked car taken with it on): its roof's bars and what it carries
-function carCargoGroup(kind, cargo, hex) {
+// One car's, as a group in its frame (the player's, a parked car taken with it on): its roof's bars and what it carries,
+// less the pieces in `lost` (a bit for each, in placeOf's order: already thrown off). Each piece's mesh keeps where it
+// has slid to on the bed since (stepCarried), from where it was put
+function carCargoGroup(kind, cargo, hex, lost = 0) {
   const grp = new THREE.Group();
   grp.name = 'CarCargo';
   const p = placeOf(kind, cargo);
   if (!p) return grp;
-  for (const [n, local] of [...p.pieces, ...(p.bars ? [['bars', p.bars]] : [])]) {
+  const s = BODY_SPECS[kind], load = { kind, cargo, hex, pieces: [], prev: null, jolt: 0, af: 0, as: 0, ay: 0 };
+  const top = Math.max(...p.pieces.map(([, m]) => m.elements[13]));
+  p.pieces.forEach(([n, local], i) => {
     const m = new THREE.Mesh(shape(n), mat ??= material());
     if (n === 'kayak' || n === 'canoe') {
       // (the boat's own color, where the instanced ones take it from their instance's)
       m.material = material();
       m.material.color.setHex(hex ?? 0xd9342b);
     }
-    m.applyMatrix4(local);
+    m.matrixAutoUpdate = false;
+    m.matrix.copy(local);
     m.castShadow = m.receiveShadow = true;
+    const gone = !!(lost & (1 << i));
+    m.visible = !gone;
     grp.add(m);
+    const x0 = local.elements[12], y0 = local.elements[13], z0 = local.elements[14];
+    // (how far it can slide forward before it's against the cab, and back before it tips off the end of the bed)
+    const half = n === 'box' ? 0.3 : 1.82;
+    load.pieces.push({ i, n, mesh: m, base: local, x0, z0, strap: cargo <= CANOE, top: y0 >= top - 0.01, gone,
+      fwd: cargo <= CANOE ? 0 : Math.max(0, s.cabin.deck - 0.02 - (z0 + half)), back: n === 'box' ? s.zRear - z0 : -0.9,
+      dx: 0, dy: 0, dz: 0, vx: 0, vy: 0, vz: 0, yaw: 0, turn: random() < 0.5 ? -1 : 1 });
+  });
+  if (p.bars) {
+    const b = new THREE.Mesh(shape('bars'), mat ??= material());
+    b.applyMatrix4(p.bars);
+    b.castShadow = b.receiveShadow = true;
+    grp.add(b);
   }
+  grp.userData.load = load;
   return grp;
 }
+
+// The player's own car's cargo, one step (`c` the car as it's driven): what's on a pickup's bed isn't tied down, so
+// it rides the car's moves as loose things do. Shoved forward and back and side to side by its braking, its pulling
+// away and its turns harder than it grips the bed cover (sliding up against the cab, or back over the tailgate and off
+// the side), hopping on a bump, a crash or a landing, lifted and dragged back by the wind at highway speed. A boat on
+// the roof is strapped down: only a hard crash or the car going over takes it. A piece that goes off the bed (or over
+// the cab) is `off`'s (its index, its shape, its matrix in the world and its velocity), and lies where it lands.
+const GRIP = 0.65, SLIDE = 0.55; // (pine on a bed cover: as much as it grips before it slides, and as it slides)
+const _w = new THREE.Matrix4(), _t = new THREE.Matrix4(), _r = new THREE.Matrix4();
+function stepCarried(grp, c, dt, off) {
+  const L = grp?.userData.load;
+  if (!L || dt <= 0) return;
+  const sn = Math.sin(c.heading), cs = Math.cos(c.heading), y = c.position.y;
+  const Vx = sn * c.speed + (c.vx || 0), Vz = cs * c.speed + (c.vz || 0);
+  const pv = L.prev;
+  const Vy = pv ? (y - pv.y) / dt : 0;
+  // (nothing learnt from a car put somewhere new: a teleport, getting in)
+  if (!pv || Math.hypot(c.position.x - pv.x, c.position.z - pv.z) > (Math.hypot(Vx, Vz) + Math.hypot(pv.vx, pv.vz)) * dt + 1.5) {
+    L.prev = { x: c.position.x, y, z: c.position.z, vx: Vx, vy: 0, vz: Vz, heave: c.heaveVel || 0 };
+    return;
+  }
+  // the car's change of speed this step, in its own frame (forward, to its right, up): the load feels it backwards
+  let ax = (Vx - pv.vx) / dt, az = (Vz - pv.vz) / dt, ay = c.airborne && !c.tumble ? -9.8 : (Vy - pv.vy) / dt;
+  ay = Math.max(-9.8, Math.min(200, ay));
+  // (eased over a tenth of a second, as the springs pass it on: a crash's whole shove still gets through)
+  const ease = Math.min(1, dt / 0.1);
+  L.af += (ax * sn + az * cs - L.af) * ease;
+  L.as += (ax * cs - az * sn - L.as) * ease;
+  L.ay += (ay - L.ay) * ease;
+  const af = L.af, as = L.as;
+  ay = L.ay;
+  const press = Math.max(0, 9.8 + ay); // (how hard the bed holds it down: nothing in the air)
+  const bump = Math.max(0, (c.heaveVel || 0) - pv.heave);
+  const fast = Math.max(0, c.speed - 27); // (past 60 mph the wind gets under it)
+  // over on its side or its roof, everything goes
+  const over = c.tumble && Math.cos(c.airRoll || 0) * Math.cos(c.airPitch || 0) < 0.45;
+  const jolt = L.jolt;
+  L.jolt = 0;
+  for (const P of L.pieces) {
+    if (P.gone) continue;
+    let gone = over;
+    if (P.strap) gone ||= jolt > CARGO_OFF_DV;
+    else {
+      // up off the bed: a bump, a jolt, a hard landing (the bed coming up under it fast) or the wind
+      if (P.dy === 0) {
+        let hop = bump > 0.2 ? bump * (0.5 + random() * 0.8) : 0;
+        if (jolt > 2) hop += jolt * (0.08 + random() * 0.1);
+        if (ay > 40) hop += Math.min(3, ay * 0.012) * (0.4 + random() * 0.8);
+        if (fast > 0 && random() < fast * fast * (P.top ? 0.004 : 0.0012) * (P.n === 'box' ? 2.5 : 1) * dt) { hop += 0.3 + random() * 0.6 + fast * 0.03; P.vz -= 0.2 + fast * 0.03; }
+        if (hop > 0.15) P.vy = hop;
+      }
+      // pushed by the car's change of speed, as far as it slides (held while it grips)
+      let rx = -as, rz = -af - (P.dy > 0 ? 0.0025 : 0.0004) * c.speed * Math.abs(c.speed) * (P.n === 'box' ? 2 : 1);
+      if (P.dy > 0 || P.vy > 0) {
+        P.vy -= (9.8 + ay) * dt;
+      } else {
+        const v = Math.hypot(P.vx, P.vz), r = Math.hypot(rx, rz);
+        // (held where it is while the bed grips it; sliding, slowed by it, never turned round by it)
+        if (v < 0.05 && r < GRIP * press) { rx = rz = 0; P.vx = P.vz = 0; }
+        else {
+          const ux = v >= 0.05 ? P.vx / v : rx / r, uz = v >= 0.05 ? P.vz / v : rz / r, f = SLIDE * press;
+          if (v >= 0.05 && v < f * dt && r < GRIP * press) { rx = rz = 0; P.vx = P.vz = 0; }
+          else { rx -= ux * f; rz -= uz * f; }
+        }
+      }
+      P.vx += rx * dt; P.vz += rz * dt;
+      const k = Math.hypot(P.vx, P.vz);
+      if (k > 30) { P.vx *= 30 / k; P.vz *= 30 / k; }
+      P.dx += P.vx * dt; P.dz += P.vz * dt; P.dy += P.vy * dt;
+      if (P.dy <= 0) { P.dy = 0; P.vy = P.vy < -1.2 ? -P.vy * 0.3 : 0; }
+      // (a long board slewing a little as it slides)
+      P.yaw = Math.max(-0.35, Math.min(0.35, P.yaw + P.turn * (Math.abs(P.vx) + Math.abs(P.vz) * 0.3) * dt * (P.n === 'box' ? 1.2 : 0.25)));
+      // against the cab: stopped there, or thrown up over it if it hit hard
+      if (P.dz > P.fwd) {
+        if (P.vz > 6) { P.vy = Math.max(P.vy, P.vz * 0.45); gone = true; }
+        else { P.dz = P.fwd; P.vz = -P.vz * 0.2; }
+      }
+      // off the back (past where it tips) or a side
+      gone ||= P.dz < P.back || Math.abs(P.x0 + P.dx) > 0.9 || P.dy > 1.2;
+    }
+    const m = P.mesh;
+    m.matrix.copy(_t.makeTranslation(P.dx, P.dy, P.dz)).multiply(P.base).multiply(_r.makeRotationY(P.yaw));
+    if (!gone) continue;
+    P.gone = true;
+    m.visible = false;
+    m.updateWorldMatrix(true, false);
+    _w.copy(m.matrixWorld);
+    // its own way across the bed added to the car's
+    off?.(P.i, P.n, L.hex, _w, Vx + P.vx * cs + P.vz * sn, Vy + P.vy + (over ? 1.5 : 0), Vz - P.vx * sn + P.vz * cs);
+  }
+  L.prev = { x: c.position.x, y, z: c.position.z, vx: Vx, vy: Vy, vz: Vz, heave: c.heaveVel || 0 };
+}
+// how many pieces are still on
+const carriedLeft = (grp) => grp?.userData.load?.pieces.filter((p) => !p.gone).length ?? 0;
 
 // Pieces thrown off cars: each flies tumbling as a ball does, bounces off the ground and slides, settles flat and lies
 // there (the oldest let go past MAX_LOOSE). One that comes down on the river floats; a kayak there is `onFloat`'s
@@ -214,20 +328,22 @@ function createLooseCargo(scene, { onFloat = null } = {}) {
   const p3 = new THREE.Vector3(), s3 = new THREE.Vector3(), Y = new THREE.Vector3(0, 1, 0), fw = new THREE.Vector3();
   let dirty = false;
 
+  // one piece (`n`, a boat's `hex`) at `matrix` in the world, going (vx, vy, vz)
+  function tossOne(n, hex, matrix, vx, vy, vz, spread = 0) {
+    matrix.decompose(p3, q, s3);
+    loose.push({ n, hex, x: p3.x, y: p3.y, z: p3.z, q: q.clone(),
+      vx: vx * (0.85 + random() * 0.3) + (random() - 0.5) * spread, vy: vy * (0.8 + random() * 0.4), vz: vz * (0.85 + random() * 0.3) + (random() - 0.5) * spread,
+      ax: random() - 0.5, ay: (random() - 0.5) * 0.6, az: random() - 0.5, w: (n === 'kayak' || n === 'canoe' ? 2 : 5) + random() * 4,
+      still: false, float: false, bounces: 0 });
+    while (loose.length > MAX_LOOSE) loose.shift();
+    dirty = true;
+  }
+
   // car `kind`'s `cargo` (its boat `hex`) off it, drawn at `carMatrix`, going (vx, vy, vz)
   function toss(kind, cargo, hex, carMatrix, vx, vy, vz) {
     const p = placeOf(kind, cargo);
     if (!p) return 0;
-    for (const [n, local] of p.pieces) {
-      m4.multiplyMatrices(carMatrix, local).decompose(p3, q, s3);
-      const spread = n === 'board' || n === 'box' ? 1.6 : 0.6;
-      loose.push({ n, hex, x: p3.x, y: p3.y, z: p3.z, q: q.clone(),
-        vx: vx * (0.85 + random() * 0.3) + (random() - 0.5) * spread, vy: vy * (0.8 + random() * 0.4), vz: vz * (0.85 + random() * 0.3) + (random() - 0.5) * spread,
-        ax: random() - 0.5, ay: (random() - 0.5) * 0.6, az: random() - 0.5, w: (n === 'kayak' || n === 'canoe' ? 2 : 5) + random() * 4,
-        still: false, float: false, bounces: 0 });
-    }
-    while (loose.length > MAX_LOOSE) loose.shift();
-    dirty = true;
+    for (const [n, local] of p.pieces) tossOne(n, hex, m4.multiplyMatrices(carMatrix, local), vx, vy, vz, n === 'board' || n === 'box' ? 1.6 : 0.6);
     return p.pieces.length;
   }
 
@@ -296,7 +412,7 @@ function createLooseCargo(scene, { onFloat = null } = {}) {
 
   function reset() { loose.length = 0; dirty = true; draw(); }
 
-  return { toss, update, reset, loose };
+  return { toss, tossOne, update, reset, loose };
 }
 
-export { CARGO_OFF_DV, cargoOf, cargoHexOf, createCarCargo, createLooseCargo, carCargoGroup };
+export { CARGO_OFF_DV, cargoOf, cargoHexOf, createCarCargo, createLooseCargo, carCargoGroup, stepCarried, carriedLeft };

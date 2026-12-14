@@ -17,6 +17,7 @@ import { cityUniforms } from './tsl-materials.js';
 import { litterAt, leavesFalling } from './trees.js';
 import { groundHeight } from './terrain.js';
 import { TIER } from './device-tier.js';
+import { outdoors } from './weather.js';
 
 const BOX = 36; // m, round the camera
 const MAX_LEAVES = TIER.name === 'phone' ? 0 : 900;
@@ -86,7 +87,8 @@ function createFallingLeaves() {
   const p = base.add(drift).sub(uCam);
   const rel = p.sub(floor(p.div(uBox)).mul(uBox)).sub(uBox.mul(0.5));
   // none right in front of the lens
-  const near = smoothstep(0.35, 0.7, length(rel));
+  // (and none inside a shop walked into: weather.js outdoors)
+  const near = smoothstep(0.35, 0.7, length(rel)).mul(outdoors(uCam.add(rel)));
 
   // the leaf flat (x across, z along it, y up), cupped across and bent along, then turned
   const lx = positionLocal.x, lz = positionLocal.y;

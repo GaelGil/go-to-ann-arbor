@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { groundHeight } from './terrain.js';
+import { blockAt, TOWN_BOUNDS } from './city-config.js';
 import { random } from '../lamp-game.js';
 
 // Trees, lamp posts, signal poles and sign posts a car can knock over (main.js gives each its collider). Whether a hit
@@ -8,7 +9,8 @@ import { random } from '../lamp-game.js';
 // way the car was going, about its foot, speeding up as it goes as a falling pole does, and lands with a bounce; it
 // lies there from then on, in the way where it lies (main.js onLie). The car loses some of its speed in the hit. A
 // fire hydrant is made to break off its flange at a bump: it's thrown ahead of the car, tumbling, bounces along the ground and comes to rest;
-// a mailbox (a collection box, or a house's on its post), a trash can, a curb cart (curb-carts.js) or a park bench is thrown the same way. A ball diamond's fence panel
+// a mailbox (a collection box, or a house's on its post), a trash can, a curb cart (curb-carts.js), a park bench or a
+// downtown parking meter or pay station (parking-meters.js) is thrown the same way. A ball diamond's fence panel
 // (ball-diamonds.js) is pushed over flat, the low ones easily, the tall backstop's at a brisker speed. A wooden utility
 // pole takes a car at about 30 mph, and brings its wires down with it (utility-poles.js). In the parks a flagpole, a
 // drinking fountain or a bike rack is tipped over, a grill snapped off its post and thrown, and a picnic shelter that
@@ -23,7 +25,10 @@ const GIVE = { sign: 3.5, lamp: 9, signal: 12, hydrant: 2.2, mailbox: 3, postbox
   // a public pool's chain-link fence (pools.js), at about 25 mph
   poolfence: 11.2,
   // a gas pump (gas-stations.js), sheared off its island at about 19 mph
-  pump: 8.5 };
+  pump: 8.5,
+  // downtown's parking meters (parking-meters.js): a single meter's head on its pipe post snaps off at a bump, a pay
+  // station's cabinet tears off its anchor bolts at about 10 mph
+  meter: 2, paystation: 4.5 };
 // What's thrown rather than tipped: its centre of mass above its foot, how far that stays off the ground lying down,
 // how fast it tumbles for its speed and how much of the car's speed it takes
 const THROWN = {
@@ -43,16 +48,29 @@ const THROWN = {
   // a park grill's box off the top of its iron post
   grill: { lift: 0.55, rest: 0.25, spin: 0.9, take: 0.25 },
   // a gas pump sheared off its island: a heavy cabinet, so it topples and slides more than it flies, ending on its side
-  pump: { lift: 0.8, rest: 0.3, spin: 0.45, take: 0.45, lie: true }
+  pump: { lift: 0.8, rest: 0.3, spin: 0.45, take: 0.45, lie: true },
+  // a single meter snapped off at its post's foot: the head high on a light pipe, so it goes end over end, coming to
+  // rest on its side, the head holding the post a little off the ground
+  meter: { lift: 0.85, rest: 0.1, spin: 1.3, take: 0.1, lie: true, fling: 0.6, curb: true },
+  // a pay station off its bolts: a heavy steel cabinet with a solar panel on top, tumbling over once or twice and
+  // sliding, ending on its back or its side
+  paystation: { lift: 0.8, rest: 0.2, spin: 0.7, take: 0.35, lie: true, fling: 0.45, curb: true }
 };
 // How far over (radians) one tipped comes to rest, where not lying flat: a shelter only sags, on its other posts
 const REST = { shelter: 0.3, yardfence: 1.5, chainlink: 1.5, poolfence: 1.5 };
+// The ground a thrown thing lands on: the sidewalk's top on a curbed block for what's thrown off one (`curb`), else the ground
+const floorOf = (kind, x, z) => {
+  const g = groundHeight(x, z);
+  if (!THROWN[kind]?.curb) return g;
+  const b = blockAt(x, z);
+  return g + (b && !b.median && !(b.park > 0.6) ? TOWN_BOUNDS.sidewalkHeight : 0);
+};
 const treeGive = (trunk) => 8.5 * Math.pow(Math.max(0.06, trunk) / 0.2, 1.5);
 
 // What's thrown can be hit again once it's come to rest, where it lies
-const AGAIN = new Set(['cart', 'trash', 'mailbox', 'postbox', 'pump']);
+const AGAIN = new Set(['cart', 'trash', 'mailbox', 'postbox', 'pump', 'meter', 'paystation']);
 // ...and then gives far sooner than it did bolted down: a pump lying loose is a cabinet pushed along the ground
-const LOOSE = { pump: 2.5 };
+const LOOSE = { pump: 2.5, meter: 1, paystation: 2 };
 
 function createKnockdowns({ onFall = null, onLand = null, onRest = null, onLie = null } = {}) {
   const falling = [];
@@ -149,10 +167,12 @@ function createKnockdowns({ onFall = null, onLand = null, onRest = null, onLie =
     item.base = again ? item.last.slice() : new Float32Array(16);
     if (!again) { item.parts[0].getMatrixAt(item.parts[1], m); m.toArray(item.base, 0); }
     const ox = again ? item.fly.x : item.x, oy = again ? item.fly.y : m.elements[13] + T.lift, oz = again ? item.fly.z : item.z;
-    const along = speed * (0.95 + random() * 0.3), side = (random() - 0.5) * speed * 0.25;
+    // (`fling`: how far it carries for the car's speed, a heavy cabinet less than a light can)
+    const fl = T.fling ?? 1;
+    const along = speed * (0.95 + random() * 0.3) * fl, side = (random() - 0.5) * speed * 0.25 * fl;
     item.fly = {
       ox, oy, oz, x: ox, y: oy, z: oz,
-      vx: item.dx * along - item.dz * side, vy: 2.5 + speed * 0.32 + random() * 1.5, vz: item.dz * along + item.dx * side,
+      vx: item.dx * along - item.dz * side, vy: (2.5 + speed * 0.32 + random() * 1.5) * Math.sqrt(fl), vz: item.dz * along + item.dx * side,
       q: new THREE.Quaternion(), ax: item.dz, ay: (random() - 0.5) * 0.6, az: -item.dx,
       w: (6 + speed * 0.9) * T.spin, bounces: 0, rest: T.rest
     };
@@ -179,7 +199,7 @@ function createKnockdowns({ onFall = null, onLand = null, onRest = null, onLie =
       f.x += f.vx * dt; f.y += f.vy * dt; f.z += f.vz * dt;
       spinAxis.set(f.ax, f.ay, f.az).normalize();
       f.q.premultiply(spinQ.setFromAxisAngle(spinAxis, f.w * dt));
-      const floor = groundHeight(f.x, f.z) + f.rest;
+      const floor = floorOf(it.kind, f.x, f.z) + f.rest;
       if (f.y < floor) {
         f.y = floor;
         if (f.vy < -1.2) {
@@ -207,7 +227,7 @@ function createKnockdowns({ onFall = null, onLand = null, onRest = null, onLie =
             flying.splice(n, 1);
             if (AGAIN.has(it.kind) && it.box) {
               // lying where it stopped: solid there again, to be sent flying once more
-              it.x = f.x; it.z = f.z; it.g = groundHeight(f.x, f.z); it.down = false; it.loose = true;
+              it.x = f.x; it.z = f.z; it.g = floorOf(it.kind, f.x, f.z); it.down = false; it.loose = true;
               const c = it.box, r = it.r || 0.36;
               delete c.obb; // (its box where it stood no longer)
               c.minX = f.x - r; c.maxX = f.x + r; c.minZ = f.z - r; c.maxZ = f.z + r;

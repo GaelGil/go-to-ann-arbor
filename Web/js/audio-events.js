@@ -592,6 +592,48 @@ function clang(ctx, seed) {
   }, 0.6, ANIMAL_RATE);
 }
 
+// A parking meter or pay station knocked off its base by a car (parking-meters.js): a small steel housing struck, a
+// bright clank ringing briefly in its higher modes, then the coins inside spilling and tinkling on the pavement, each a
+// few quick pings as it bounces and settles (`coins` false: a meter hit again where it lies, already emptied)
+function meterClang(ctx, seed, coins) {
+  const random = randomSource(seed);
+  const rate = ANIMAL_RATE;
+  const modes = [[310, 0.22, 0.7], [487, 0.3, 1], [742, 0.24, 0.8], [1130, 0.18, 0.6], [1690, 0.13, 0.45], [2470, 0.09, 0.32],
+    [3560, 0.06, 0.2], [5100, 0.04, 0.12]].map(([f, d, g]) => ({ w: TAU * f * (0.95 + random() * 0.1), d: d * (0.85 + random() * 0.3), g, p: random() * TAU }));
+  // each coin: when it lands, its two ringing partials, how many times it bounces
+  const pings = [];
+  if (coins) {
+    const n = 14 + Math.floor(random() * 8);
+    for (let i = 0; i < n; i++) {
+      let at = 0.12 + random() * 0.55, hard = 0.5 + random() * 0.5;
+      const f = 3600 + random() * 4200, f2 = f * (1.48 + random() * 0.12);
+      const bounces = 1 + Math.floor(random() * 4);
+      for (let b = 0; b < bounces; b++) {
+        pings.push({ at, w: TAU * f, w2: TAU * f2, g: hard, d: 0.035 + random() * 0.05, p: random() * TAU });
+        at += 0.05 + random() * 0.12 * (1 - b * 0.2);
+        hard *= 0.45;
+      }
+    }
+  }
+  const co = 1 - Math.exp(-TAU * 900 / rate);
+  let thump = 0;
+  return makeBuffer(ctx, coins ? 1.5 : 0.9, (t) => {
+    const noise = random() * 2 - 1;
+    thump += (noise - thump) * co;
+    let ring = 0;
+    for (const m of modes) ring += Math.sin(m.w * t + m.p) * Math.exp(-t / m.d) * m.g;
+    const hit = Math.exp(-t / 0.012);
+    let tink = 0;
+    for (const c of pings) {
+      const u = t - c.at;
+      if (u < 0 || u > c.d * 6) continue;
+      const env = Math.exp(-u / c.d) * Math.min(1, u * 4000);
+      tink += (Math.sin(c.w * u + c.p) + 0.6 * Math.sin(c.w2 * u)) * env * c.g;
+    }
+    return ring * (1 - Math.exp(-t * 2500)) + thump * hit * 3 + noise * hit * 0.4 + tink * 0.28;
+  }, 0.6, rate);
+}
+
 // A playground swing's chain creaking on its hook at the top bar as the seat turns at the end of its arc
 // (playgrounds.js): stick-slip, a train of little slips whose rate glides up or down and wobbles, each ringing two
 // small resonances of the hook and the links, with a little grit of rubbing
@@ -823,6 +865,7 @@ export function createEventResources(ctx, resources) {
   lazy(out, 'arc', () => [arcPop(ctx, 2501), arcPop(ctx, 2502), arcPop(ctx, 2503)]);
   lazy(out, 'vent', () => ventHiss(ctx, 2601));
   lazy(out, 'fence', () => [fenceCrack(ctx, 2701), fenceCrack(ctx, 2702)]);
+  lazy(out, 'meter', () => ({ full: [meterClang(ctx, 2801, true), meterClang(ctx, 2802, true)], empty: [meterClang(ctx, 2811, false), meterClang(ctx, 2812, false)] }));
   const animals = {
     chatter: () => [chatter(ctx, 1301), chatter(ctx, 1302)],
     quack: () => [quack(ctx, 1401), quack(ctx, 1402)],
@@ -851,7 +894,7 @@ export function playEvent(ctx, resources, kind, output, options = {}) {
   const intensity = clamp(finite(options.intensity, 1));
   const levels = { pop: 0.5, footstep: 0.22, talk: 0.065, shout: 0.2, horn: 0.23, trainhorn: 0.5, signal: 0.13, crash: 0.35, splash: 0.5, paddle: 0.42, plunge: 0.9, door: 0.45, buschime: 0.22, thud: 0.5,
     chatter: 0.22, quack: 0.3, honk: 0.4, hiss: 0.22, wingbeat: 0.3, hawk: 0.32, clang: 0.55, creak: 0.3, whup: 0.6, flick: 0.42, backup: 0.5, snort: 0.4,
-    coo: 0.22, caw: 0.36, chirp: 0.16, scrape: 0.42, arc: 0.6, vent: 0.38, fence: 0.5 };
+    coo: 0.22, caw: 0.36, chirp: 0.16, scrape: 0.42, arc: 0.6, vent: 0.38, fence: 0.5, meter: 0.5 };
   if (!Object.hasOwn(levels, kind) || intensity === 0) return { endTime: start, dispose() {} };
   const gain = ctx.createGain();
   gain.gain.value = intensity * levels[kind];
@@ -982,6 +1025,10 @@ export function playEvent(ctx, resources, kind, output, options = {}) {
   } else if (kind === 'arc') {
     const set = resources.arc;
     play(set[Math.floor(random() * set.length)], start, 0.92 + random() * 0.16);
+  } else if (kind === 'meter') {
+    // intensity above 0.5: knocked off with its coins spilling; at or below, the empty one landing or hit again
+    const set = intensity > 0.5 ? resources.meter.full : resources.meter.empty;
+    play(set[Math.floor(random() * set.length)], start, 0.94 + random() * 0.12);
   } else if (kind === 'vent') {
     play(resources.vent, start, 0.95 + random() * 0.1);
   } else if (kind === 'fence') {

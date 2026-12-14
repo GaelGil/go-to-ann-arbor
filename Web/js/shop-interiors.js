@@ -730,4 +730,4 @@ export function createShopInteriors(group) {
   };
 }
 
-export { SHOP };
+export { SHOP, poseOf };

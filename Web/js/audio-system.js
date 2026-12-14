@@ -77,7 +77,7 @@ function fitResources(context, resources) {
 // the Cube's clang when a car hits it (the-cube.js), heard across Regents Plaza
 // and a playground swing's chain creaking on its hook (playgrounds.js), heard across the playground
 // (and the screech of steel on the road, a power line's arc, a sheared pump's vapour and a fence going over)
-const STEEL_REACH = { clang: [5, 140], creak: [1.5, 30], backup: [14, 160], scrape: [5, 110], arc: [8, 220], vent: [3, 50], fence: [3, 70] };
+const STEEL_REACH = { clang: [5, 140], creak: [1.5, 30], backup: [14, 160], scrape: [5, 110], arc: [8, 220], vent: [3, 50], fence: [3, 70], meter: [3, 80] };
 // the player's own car's pops on the overrun: a crack heard down the street, not only beside the pipes
 const OWN_REACH = { pop: [3, 60] };
 const ANIMAL_REACH = { chatter: [1.5, 30], quack: [3, 70], honk: [6, 150], hiss: [1.2, 18], wingbeat: [2, 40], hawk: [40, 420], snort: [4, 90], coo: [1.2, 22], caw: [6, 160], chirp: [1, 28] };

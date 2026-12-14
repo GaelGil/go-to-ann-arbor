@@ -11,7 +11,8 @@ export function createSeats({ benches = [], seats = [], bleachers = [], boxOf = 
     const ax = Math.cos(b.yaw), az = -Math.sin(b.yaw), box = boxOf(b);
     for (const u of [-0.55, 0, 0.55]) list.push({ x: b.x + ax * u, z: b.z + az * u, y: null, yaw: b.yaw, kind: 'bench', box });
   }
-  for (const s of seats) list.push({ x: s.x, z: s.z, y: s.y, yaw: s.yaw, kind: s.kind, box: boxOf(s) });
+  // (`busy`: someone of the town's is sat there now, a customer in a shop walked into, more-landmarks.js)
+  for (const s of seats) list.push({ x: s.x, z: s.z, y: s.y, yaw: s.yaw, kind: s.kind, box: boxOf(s), busy: s.busy });
   for (const s of bleachers) list.push({ x: s.x, z: s.z, y: s.y, yaw: s.yaw, kind: 'bleacher', box: null });
 
   const cells = new Map();
@@ -33,7 +34,7 @@ export function createSeats({ benches = [], seats = [], bleachers = [], boxOf = 
       const c = cells.get(key(cx, cz));
       if (!c) continue;
       for (const s of c) {
-        if (s.box?.knock?.down || s.taken) continue;
+        if (s.box?.knock?.down || s.taken || s.busy?.()) continue;
         if (y != null && s.y != null && Math.abs(s.y - 0.47 - y) > 1.1) continue;
         const d = Math.hypot(s.x - x, s.z - z);
         if (d >= reach) continue;

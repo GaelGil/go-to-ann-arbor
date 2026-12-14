@@ -1852,4 +1852,6 @@ body.hud-minimized .hud-bottom-left:has(#wanted-stars.show) > :not(#wanted-stars
 .tk-bars { flex: none; width: 120px; height: 24px; }
 .tk-bars svg { width: 100%; height: 100%; fill: #1d2433; }
 .notice.citation.show { pointer-events: auto; cursor: pointer; }
+/* (at the right edge, over the speed card, rather than across the middle where the car is) */
+@media (min-width: 701px) { .notice.citation { left: auto; right: var(--edge); transform: rotate(-0.6deg); width: min(40vw, 440px); } }
 @media (max-width: 700px) { .notice.citation { font-size: 12px; } .tk { padding: 9px 11px; } .tk-fill { font-size: 12px; } .tk-bars { width: 80px; } }

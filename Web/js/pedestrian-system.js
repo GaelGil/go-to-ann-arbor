@@ -7,7 +7,7 @@ import { b2bTop } from './b2b-trail.js';
 import { createPedestrianRoutes } from './pedestrian-routes.js';
 import { PersonCrowd, PersonRig, PEDESTRIAN_DIVE_DURATION, PERSON_STYLE } from './pedestrians.js';
 import { groundHeight, groundUnderStreets, walkTop } from './terrain.js';
-import { LIFE, patiosOpen, mild } from './street-life.js';
+import { LIFE, patiosOpen, mild, nearHangout } from './street-life.js';
 import { createUmbrellas, createDogs } from './crowd-props.js';
 
 // Local pedestrian population: connected walks, curb queues, conversations, keeping out of each other's way and player
@@ -53,6 +53,9 @@ function placeCrowd(e) {
   }
   const diag = Math.hypot(mx - DIAG.x, mz - DIAG.z);
   if (diag < 260) w = Math.max(w, 1 - (diag / 260) * 0.35);
+  // (and round the hangouts, street-life.js: as busy as State Street outside them)
+  const hang = nearHangout(mx, mz);
+  if (hang > 0) w = Math.max(w, 0.35 + 0.6 * Math.min(1, hang * 1.6));
   return (e.crowd = w);
 }
 
@@ -315,7 +318,8 @@ function createPedestrianSystem(network, { player, player2 = null, nearEdges, ne
     if (p.trail && !p.seat && Math.random() < ((h >= 6 && h < 9) || (h >= 16 && h < 19.5) ? (b2b ? 0.5 : 0.35) : b2b ? 0.25 : 0.15)) p.speed = 2.6 + Math.random() * 0.8;
     if (dogs && !p.seat && p.speed < 2 && dogs.available) {
       const dogHour = (h >= 6.5 && h < 9.5) || (h >= 16.5 && h < 20.5) ? 1 : h >= 9.5 && h < 16.5 ? 0.4 : 0.1;
-      const where = p.trail ? (p.route?.chain && trailBase(p.route) && p.route.park ? (b2b ? 0.3 : 0.2) : 0.06) : home ? 0.16 : 0.03;
+      const where = Math.max(p.trail ? (p.route?.chain && trailBase(p.route) && p.route.park ? (b2b ? 0.3 : 0.2) : 0.06) : home ? 0.16 : 0.03,
+        0.35 * Math.min(1, nearHangout(x, z) * 2));
       if (Math.random() < where * dogHour * (LIFE.rain || LIFE.snow ? 0.5 : 1)) {
         p.dog = dogs.take(Math.random());
         if (p.dog) p.speed = Math.min(p.speed, 1.12 + Math.random() * 0.18);

@@ -200,26 +200,17 @@ export function shopWallRow(a, b, record = null, polygon = null, front = null) {
   }
   const row = state.nextRow++;
   const data = shopBayMap.image.data;
-  // a shopping centre's or strip mall's front onto its lot: which bays are shopfronts (the rest plain block, the texel's
-  // a 255): a named business's and the bays beside it as ever; on a strip of shops (no deeper than BIG_BOX) every
-  // bay, the ones nobody named being shops the map doesn't know; on a big box or an anchor store only the bays by a
-  // sign, and those between two signs a few bays apart, or the middle two where it has no sign. Each run of
-  // shopfront gets a canopy, its signs hung on the canopy's fascia (shop-canopies.js, shop-signs.js)
+  // a shopping centre's or strip mall's front onto its lot: every bay along it a shopfront (the rest of the wall
+  // plain block, the texel's a 255), the ones nobody named being shops the map doesn't know. A building the map
+  // names one business in that's deeper than BIG_BOX is that business's big store (a Kroger, a Target): its front is
+  // all its own, its glass the length of it. One deeper than BIG_BOX that the map names nobody in is a big box we
+  // know nothing of: a shopfront only at the middle two bays. (Depth alone doesn't make an anchor: the map often draws
+  // a whole shopping centre, Westgate's long row and its corner stores, as one building tens of metres deep.)
+  // Each run of shopfront gets a canopy, its signs hung on the canopy's fascia (shop-canopies.js, shop-signs.js)
+  const anchor = front && front.depth > BIG_BOX && front.signs === 1 ? front.anchor : -1;
   if (front) {
-    const shop = new Array(cols).fill(false);
-    const named = [];
-    for (let c = 0; c < cols; c++) if (owner[c] >= 0) named.push(c);
-    const deep = front.depth > BIG_BOX;
-    for (let c = 0; c < cols; c++) {
-      if (!deep) { shop[c] = true; continue; }
-      for (const n of named) {
-        const reach = state.types[owner[n]] === SHOP.grocery && state.variants[owner[n]] ? 2 : 1;
-        if (Math.abs(n - c) <= reach) shop[c] = true;
-      }
-      const before = named.filter((n) => n < c), after = named.filter((n) => n > c);
-      if (before.length && after.length && after[0] - before[before.length - 1] <= 5) shop[c] = true;
-    }
-    if (!named.length && deep) for (let c = Math.max(0, (cols >> 1) - 1); c <= Math.min(cols - 1, cols >> 1); c++) shop[c] = true;
+    const shop = new Array(cols).fill(!(front.depth > BIG_BOX && !front.signs));
+    if (!shop[0]) for (let c = Math.max(0, (cols >> 1) - 1); c <= Math.min(cols - 1, cols >> 1); c++) shop[c] = true;
     // (a: 255 plain block; 64 a shopfront under the canopy, the wall's own block above it)
     for (let c = 0; c < cols; c++) data[(row * SHOP_BAY_COLS + c) * 4 + 3] = shop[c] ? 64 : 255;
     for (let c = 0; c < cols;) {
@@ -239,6 +230,7 @@ export function shopWallRow(a, b, record = null, polygon = null, front = null) {
     let i = owner[c], own = 32;
     if (i < 0) {
       own = 0;
+      if (anchor >= 0) i = anchor;
       // nobody's: the business a bay away (a supermarket's reaches two)
       for (let r = 1; r <= 2 && i < 0; r++) {
         for (const o of [c - r, c + r]) {
@@ -319,7 +311,7 @@ const inside = (polygon, x, z) => {
   return n;
 };
 export function stripFronts(record) {
-  const walls = [];
+  const walls = [], named = new Set();
   const list = (GEO.signs && GEO.signs.list) || [];
   for (const polygon of record.polygons) {
     const ring = polygon.outer;
@@ -348,7 +340,7 @@ export function stripFronts(record) {
               if (!state.types[k]) continue;
               const rx = list[k * 7] - a.x, rz = list[k * 7 + 1] - a.z, s = rx * ux + rz * uz, d = rx * nx + rz * nz;
               const deg = (list[k * 7 + 2] * Math.PI) / 180;
-              if (s >= 0 && s <= L && Math.abs(d - 0.18) <= 0.7 && Math.sin(deg) * nx + Math.cos(deg) * nz >= 0.9) signs++;
+              if (s >= 0 && s <= L && Math.abs(d - 0.18) <= 0.7 && Math.sin(deg) * nx + Math.cos(deg) * nz >= 0.9) { signs++; named.add(k); }
             }
           }
         }
@@ -372,7 +364,9 @@ export function stripFronts(record) {
   }
   const fronts = new Map();
   // (and every wall a sign hangs on: a strip's front onto a lot the map draws as no lot, or onto the street)
-  for (const w of walls) if (w.signs || (w.lot && dirs.some(([x, z]) => x * w.nx + z * w.nz > 0.5))) fronts.set(w.key, { depth: w.depth });
+  // (`signs`: how many named businesses the building has signs for; `anchor`: the one, when it has just one)
+  const anchor = named.size === 1 ? [...named][0] : -1;
+  for (const w of walls) if (w.signs || (w.lot && dirs.some(([x, z]) => x * w.nx + z * w.nz > 0.5))) fronts.set(w.key, { depth: w.depth, signs: named.size, anchor });
   return fronts.size ? fronts : null;
 }
 
