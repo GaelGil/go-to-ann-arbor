@@ -15,6 +15,7 @@ function material() {
   mat = new THREE.MeshBasicNodeMaterial({ transparent: true, side: THREE.DoubleSide, depthWrite: false });
   mat.blending = THREE.AdditiveBlending;
   mat.toneMapped = false;
+  mat.fog = false; // (added light: fogged, its whole quad would glow with the fog's colour)
   // uv.y along it, 0 at the pipe; uv.x across it, 0.5 down its middle
   const along = uv().y, across = uv().x.sub(0.5).abs().mul(2);
   // narrowing toward its point, with a soft edge
@@ -56,6 +57,7 @@ function popMaterial() {
   popMat = new THREE.MeshBasicNodeMaterial({ transparent: true, side: THREE.DoubleSide, depthWrite: false });
   popMat.blending = THREE.AdditiveBlending;
   popMat.toneMapped = false;
+  popMat.fog = false;
   const along = uv().y, across = uv().x.sub(0.5).abs().mul(2);
   const halfW = float(1).sub(along.mul(0.7));
   const body = smoothstep(halfW, halfW.mul(0.2), across);

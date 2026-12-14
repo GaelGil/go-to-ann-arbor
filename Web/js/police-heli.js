@@ -73,6 +73,7 @@ function createPoliceHeli(scene) {
   const shaftMat = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide });
   shaftMat.blending = THREE.AdditiveBlending;
   shaftMat.toneMapped = false;
+  shaftMat.fog = false; // (added light: fogged, its whole quad would be lit with the fog's colour, a square in the sky)
   // (uv.y 1 at the light, 0 at the ground)
   // (as bright down its whole length as by the lamp, and brighter again where it meets the pool, so the beam reads as
   // one line from the helicopter to the lit ground rather than a glow round the helicopter)
@@ -87,6 +88,7 @@ function createPoliceHeli(scene) {
   const poolMat = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false });
   poolMat.blending = THREE.AdditiveBlending;
   poolMat.toneMapped = false;
+  poolMat.fog = false; // (added light: fogged, its whole quad would be lit with the fog's colour, a square in the sky)
   const pr = length(uv().sub(0.5)).mul(2); // 0 at its middle, 1 at its edge
   const edge = exp(pr.sub(0.9).div(0.08).pow(2).negate());
   poolMat.colorNode = vec3(1.0, 0.96, 0.88).mul(edge.mul(0.12).add(float(0.11).mul(float(1).sub(smoothstep(0.75, 1.0, pr)))));
@@ -102,6 +104,7 @@ function createPoliceHeli(scene) {
   const glareMat = new THREE.SpriteNodeMaterial({ transparent: true, depthWrite: false, depthTest: true });
   glareMat.blending = THREE.AdditiveBlending;
   glareMat.toneMapped = false;
+  glareMat.fog = false; // (added light: fogged, its whole quad would be lit with the fog's colour, a square in the sky)
   const gr = length(uv().sub(0.5)).mul(2);
   const core = exp(gr.div(0.06).pow(2).negate()).mul(3);
   const halo = exp(gr.div(0.12).negate()).mul(0.45);
