@@ -3124,8 +3124,8 @@ function washtenawDairy(B, T) {
 // well past the shop's front, the glass greenhouse room built over the old patio, a lean-to on slim black frames against the brick, with its own green
 // awning and plants inside.
 // Produce and flower tables on the apron, a chalkboard, yellow parking blocks. Up on the roof behind the sign stand
-// the painted plywood cut-outs of a black and white cow and a pink pig, side by side, both facing Second St, on wooden
-// props. (As the reference photos show it, and the person's own photo for the cow and the pig.)
+// the painted plywood cut-outs of a black and white cow, a pink pig and a white hen, side by side, all facing Second St, on
+// wooden props. (As the reference photos show it, and the person's own photo for the cow and the pig.)
 const AR_YELLOW = [0.86, 0.68, 0.2];
 const AR_GREEN = [0.13, 0.26, 0.18];
 const AR_RED = [0.62, 0.1, 0.08];
@@ -3229,6 +3229,22 @@ function argusLiberty(B, T) {
     [blob(0.8, 0.82, 0.035, 0.035, 0, 8), BLACK],
     [[[0.64, 0.99], [0.75, 1.03], [0.63, 1.09]], PIG_DARK],
     ...[-0.62, -0.31, 0.35, 0.62].map((x) => [[[x - 0.075, 0], [x + 0.075, 0], [x + 0.075, 0.07], [x - 0.075, 0.07]], [0.45, 0.32, 0.32]])
+  ]);
+  // and the white hen to the left of them (seen from the front: east of the cow), red comb and wattle, yellow beak and
+  // legs, her tail up behind
+  const HEN = [[-0.08, 0.2], [-0.04, 0.19], [-0.05, 0], [0.03, 0], [0.02, 0.18], [0.1, 0.18], [0.11, 0], [0.19, 0], [0.18, 0.2],
+    [0.32, 0.3], [0.4, 0.45], [0.42, 0.62], [0.45, 0.72], [0.56, 0.74], [0.6, 0.77], [0.52, 0.8], [0.5, 0.86], [0.48, 0.92],
+    [0.45, 0.98], [0.42, 0.93], [0.39, 0.99], [0.36, 0.93], [0.33, 0.96], [0.31, 0.88], [0.3, 0.8], [0.24, 0.66], [0.05, 0.6],
+    [-0.18, 0.62], [-0.3, 0.75], [-0.38, 0.92], [-0.46, 0.84], [-0.47, 0.62], [-0.4, 0.42], [-0.25, 0.26]];
+  const COMB = [0.82, 0.1, 0.08], BEAK = [0.93, 0.7, 0.15];
+  cutout(5.5, -0.6, SIGN - 0.08, HEN, [0.96, 0.95, 0.9], [
+    [[[0.31, 0.88], [0.33, 0.96], [0.36, 0.93], [0.39, 0.99], [0.42, 0.93], [0.45, 0.98], [0.48, 0.92], [0.46, 0.87]], COMB],
+    [blob(0.49, 0.69, 0.03, 0.045, 1, 8), COMB],
+    [[[0.5, 0.75], [0.56, 0.74], [0.6, 0.77], [0.52, 0.8]], BEAK],
+    [blob(0.42, 0.83, 0.018, 0.018, 0, 8), BLACK],
+    [blob(-0.06, 0.42, 0.2, 0.09, 3), [0.84, 0.83, 0.78]],
+    [[[-0.04, 0], [0.02, 0], [0.02, 0.18], [-0.04, 0.18]], BEAK],
+    [[[0.12, 0], [0.18, 0], [0.18, 0.18], [0.12, 0.18]], BEAK]
   ]);
   // lamps over the front parapet (no lettering on the walls: the person asked for none)
   for (const u of [1.0, 3.0, 5.0]) K.gooseneck(F, u, SIGN - 0.05, AR_BLACK, 0.6, false);
