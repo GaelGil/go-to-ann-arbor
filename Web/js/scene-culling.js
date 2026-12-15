@@ -64,6 +64,89 @@ function isStaticMesh(o) {
   return o.isMesh && !o.isSkinnedMesh && o.visible && o.frustumCulled !== false && !o.morphTargetInfluences;
 }
 
+// A few highly detailed street props are clustered very tightly
+// downtown. Keep the authoritative matrices for knockdowns, blackouts
+// and shadow copies. Draw just two batches per type, near and far.
+export function detailRange(mesh, far, distance) {
+  mesh.userData.detailRange = { far, distance };
+  if (mesh.castShadow) mesh.userData.shadowStandIn = far;
+}
+
+function detailBatches(source) {
+  const { far, distance } = source.userData.detailRange;
+  const reach = source.userData.cullDistance * TIER.farCut;
+  // Static instance data (e.g. the sampled heights at the legs
+  // of a bench) must follow the matrix, even as its batch changes.
+  // Preserve the authoritative buffers before compacting the near
+  // geometry in place. The far geometry has the same material.
+  const fields = Object.entries(source.geometry.attributes)
+    .filter(([, attr]) => attr.isInstancedBufferAttribute);
+  const batch = (geometry, suffix) => {
+    for (const [key, attr] of fields) geometry.setAttribute(key, attr.clone());
+    const m = new THREE.InstancedMesh(geometry, source.material, source.count);
+    copyObjectState(m, source);
+    delete m.userData.detailRange;
+    delete m.userData.shadowStandIn;
+    m.name += suffix;
+    m.frustumCulled = false;
+    // Compile both shapes in warm-up without drawing the entire
+    // city's worth of identical copies at the origin.
+    m.count = 1;
+    m.instanceMatrix.array.set(source.instanceMatrix.array.subarray(0, 16));
+    m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    if (source.instanceColor) m.instanceColor = source.instanceColor.clone().setUsage(THREE.DynamicDrawUsage);
+    source.parent.add(m);
+    m.updateMatrixWorld(true);
+    return m;
+  };
+  const close = batch(source.geometry, '');
+  const distant = batch(far, 'Far');
+  source.removeFromParent();
+  let mx = Infinity, mz = Infinity, my = Infinity, poses = -1, shades = -1;
+  const local = new THREE.Vector3();
+  const inverse = source.matrixWorld.clone().invert();
+  function upload(m) {
+    m.visible = m.count > 0;
+    if (!m.visible) return;
+    function changed(attr) {
+      attr.clearUpdateRanges();
+      attr.addUpdateRange(0, m.count * attr.itemSize);
+      attr.needsUpdate = true;
+    }
+    changed(m.instanceMatrix);
+    if (m.instanceColor) changed(m.instanceColor);
+    for (const [key] of fields) changed(m.geometry.attributes[key]);
+  }
+  function show(eye) {
+    const a = source.instanceMatrix, c = source.instanceColor;
+    const { x, y, z } = local.copy(eye).applyMatrix4(inverse);
+    if (poses === a.version && shades === c?.version &&
+      (x - mx) ** 2 + (y - my) ** 2 + (z - mz) ** 2 < 16) return;
+    mx = x; my = y; mz = z;
+    poses = a.version; shades = c?.version;
+    close.count = distant.count = 0;
+    const src = a.array;
+    for (let i = 0, j = 0; i < source.count; i++, j += 16) {
+      const dx = src[j + 12] - x, dy = src[j + 13] - y, dz = src[j + 14] - z;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 > reach * reach) continue;
+      const m = d2 < distance * distance ? close : distant;
+      const dst = m.instanceMatrix.array;
+      const offset = m.count * 16;
+      for (let k = 0; k < 16; k++) dst[offset + k] = src[j + k];
+      if (c) for (let k = 0; k < 3; k++) m.instanceColor.array[m.count * 3 + k] = c.array[i * 3 + k];
+      for (const [key, attr] of fields) {
+        const out = m.geometry.attributes[key].array, width = attr.itemSize;
+        for (let k = 0; k < width; k++) out[m.count * width + k] = attr.array[i * width + k];
+      }
+      m.count++;
+    }
+    upload(close);
+    upload(distant);
+  }
+  return show;
+}
+
 function copyObjectState(dst, src) {
   dst.name = src.name;
   dst.castShadow = src.castShadow;
@@ -145,9 +228,9 @@ function chunkInstancedMesh(mesh, cell) {
 
 // A caster can stand in as bare positions only if its material neither moves its vertices nor cuts holes in it (in
 // its shadow: a shopfront's glass left out where a room shows behind it casts a whole wall's, userData.wholeShadow)
-function proxyableMaterial(mat) {
+function proxyableMaterial(mat, standIn) {
   return !!mat && !Array.isArray(mat) && !mat.transparent && !(mat.alphaTest > 0) && !mat.alphaMap &&
-    !mat.positionNode && !mat.castShadowPositionNode && !mat.castShadowNode && !mat.alphaTestNode &&
+    (!mat.positionNode || (mat.userData.rigidShadow && standIn?.isBufferGeometry)) && !mat.castShadowPositionNode && !mat.castShadowNode && !mat.alphaTestNode &&
     (!(mat.maskNode || mat.maskShadowNode) || mat.userData.wholeShadow) && !mat.depthNode && !mat.displacementMap;
 }
 
@@ -253,6 +336,7 @@ function setupSceneCulling(scene, roots, shadow = null) {
   // 1. Small props & pre-chunked decals: chunked & distance culled
   const chunkable = [];
   const largeMeshes = [];
+  const detailed = [];
   const pushCulled = (mesh, sphere, cullDist) => {
     const maxDist = cullDist + sphere.radius;
     // Lamp: on the Xbox, a chunk of small props (its 1200 m square) by the distance to the nearest of its copies' box,
@@ -292,6 +376,7 @@ function setupSceneCulling(scene, roots, shadow = null) {
       // (one whose count changes as it plays is left whole; one filled once to fewer than it was made for says so,
       // userData.fixedCount, and is cut up by the copies it has)
       if (o.count !== o.instanceMatrix.count && !o.userData.fixedCount) return;
+      if (o.userData.detailRange) { detailed.push(o); return; }
       if (!o.boundingSphere) o.computeBoundingSphere();
       const chunked = o.count >= 32 && (o.userData.cullDistance || o.count * triangleCount(o.geometry) >= 40000) && o.boundingSphere.radius >= 1200;
       if (chunked) { chunkable.push(o); return; }
@@ -350,7 +435,7 @@ function setupSceneCulling(scene, roots, shadow = null) {
     const sources = [];
     for (const root of roots) {
       root.traverse((o) => {
-        if (!o.castShadow || !isStaticMesh(o) || !proxyableMaterial(o.material)) return;
+        if (!o.castShadow || !isStaticMesh(o) || !proxyableMaterial(o.material, o.userData.shadowStandIn)) return;
         if (o.userData.streamed) return; // ground drawn only near the player comes and goes (terrain.js)
         if (o.isInstancedMesh && o.count !== o.instanceMatrix.count && !o.userData.fixedCount) return;
         // Opt-ins (userData.shadowStandIn: true, or a coarser BufferGeometry to cast with): pre-chunked casters
@@ -459,6 +544,8 @@ function setupSceneCulling(scene, roots, shadow = null) {
     for (const cam of cams) cam.layers.enable(SHADOW_PROXY_LAYER);
   }
 
+  for (const source of detailed) culled.push({ show: detailBatches(source) });
+
   // Preserve the shadow stand-ins above before splitting their visible geometry.
   // Split large static objects into 600 m cells and cull cells beyond STATIC_FAR_CULL. (A caster is left whole only
   // where there are shadows to keep; without them its castShadow costs nothing and it is cut up like the rest.)
@@ -510,6 +597,7 @@ function showShadowStandIns(shadow) {
 function updateSceneCulling(cameraPosition) {
   const { x, y, z } = cameraPosition;
   for (const c of state.culled) {
+    if (c.show) { c.show(cameraPosition); continue; }
     const dx = c.x - x;
     const dy = c.y - y;
     const dz = c.z - z;

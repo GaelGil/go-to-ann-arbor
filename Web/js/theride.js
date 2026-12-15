@@ -1,8 +1,9 @@
 import * as THREE from 'three/webgpu';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { drawStops } from './stop-sign.js';
 import { asset, log } from '../lamp-game.js';
 import { groundHeight } from './terrain.js';
-import { blockAt } from './city-config.js';
+import { blockAt, nearestRoads } from './city-config.js';
+import { stopIndex, linesAt } from './stop-routes.js';
 import { nativeFeed, decodeVehiclePositions, toWorld } from './live-feeds.js';
 
 // Lamp: TheRide, Ann Arbor's buses, on their real routes and timetable. data/theride.json.gz (build-theride.py, from
@@ -59,7 +60,7 @@ function tidy(name) {
   return name.replace(/%%/g, ' ').replace(/\s*\+\s*/g, ' & ').replace(/\s+/g, ' ').replace(/\s*\([^)]*$/, '').trim();
 }
 function cleanStopName(raw) {
-  let name = raw.replace(/\s*\(\d+\)\s*$/, '').trim();
+  let name = raw.replace(/\s*\(\d+\)\s*$/, '').trim().replace(/^[NSEW]\s*-\s+/, '');
   if (STOP_NAMES[name]) return STOP_NAMES[name];
   name = tidy(name.replace(/(^|\s)[NSEW]B\s+/g, '$1')).replace(/\bAv\b/g, 'Ave');
   return STOP_NAMES[name] || name;
@@ -448,26 +449,18 @@ function createSchedule(data, network) {
   }
 
   // ---- What comes next at a stop ----------------------------------------------------------------------------------
-  // Each stop's calls (trip, its place in the trip), found once the stop is first asked about. A trip's last stop is
-  // left out: the bus ends there and takes no one on.
-  const callsCache = new Map();
-  function callsAt(stop) {
-    let calls = callsCache.get(stop);
-    if (calls) return calls;
-    calls = [];
-    for (const t of data.trips) {
-      for (let j = 5; j + 5 < t.length; j += 3) if (t[j] === stop) calls.push({ trip: t, j });
-    }
-    callsCache.set(stop, calls);
-    return calls;
-  }
+  const { calls, service } = stopIndex(data, label);
   // The next buses from `stop` at `ms` (today's trips and yesterday's past midnight): for each route and headsign the
   // soonest, by its timetable shifted by the live delay; `secs` until it comes (0 while it stands there), soonest first
   function departures(stop, ms, max = 2) {
     const now = localTime(ms);
     const { today, yesterday } = servicesAround(now);
     const best = new Map();
-    for (const { trip, j } of callsAt(stop)) {
+    const a = calls[stop];
+    if (!a) return [];
+    for (let k = 0; k < a.length; k += 2) {
+      const trip = data.trips[a[k]], j = a[k + 1];
+      if (j + 3 >= trip.length) continue; // no boarding at the end of a trip
       const delay = delayOf(trip);
       const arr = trip[j + 1] + delay, dep = trip[j + 2] + delay;
       let at = Infinity;
@@ -483,13 +476,45 @@ function createSchedule(data, network) {
   }
   const stopName = (stop) => cleanStopName(data.stops[stop]?.[0] || '');
 
-  return { activeTrips, secondsInto, placeAt, label, applyLive, delayOf, liveStamp, departures, stopName, stops: data.stops };
+  return { activeTrips, secondsInto, placeAt, label, applyLive, delayOf, liveStamp, departures, stopName, service, stops: data.stops };
 }
 
 // ---- The stop signs ---------------------------------------------------------------------------------------------------
-// A plain bus-stop sign at each stop in the map: a green plate on a grey pole at the back of the curb, set beside the road
-// nearest the stop and facing the traffic that stops there
-function placeStopSigns(stops, network) {
+// The flag faces approaching buses and the guide faces the sidewalk.
+// A stop at a junction or on a bend sometimes projects beyond both
+// trimmed lane segments. Fall back to the untrimmed mapped curb and
+// the next stops in the timetable. Reject the other side of a street.
+function bendStop(i, x, z, direction, clear) {
+  let score = 17, best;
+  for (const { road } of nearestRoads(x, z, 20)) {
+    const half = road.w * .5;
+    for (let k = 1; k < road.pts.length; ++k) {
+      const a = road.pts[k - 1], b = road.pts[k], len = Math.hypot(b.x - a.x, b.z - a.z);
+      if (len < .25) continue;
+      const tx = (b.x - a.x) / len, tz = (b.z - a.z) / len;
+      const s = (x - a.x) * tx + (z - a.z) * tz;
+      if (s < -6 || s > len + 6) continue;
+      const lat = (z - a.z) * tx - (x - a.x) * tz;
+      if (Math.abs(lat) > half + 8) continue;
+      const facing = tx * Math.sin(direction) + tz * Math.cos(direction);
+      const side = Math.abs(lat) < .7 ? Math.sign(facing) || 1 : Math.sign(lat);
+      const dx = side * tx, dz = side * tz;
+      const u = Math.max(0, Math.min(s, len));
+      const curb = { x: a.x + tx * u - dz * half, z: a.z + tz * u + dx * half, nx: -dz, nz: dx };
+      for (const back of [.79, 1.8, 3.8]) for (let j = 0; j <= 20; j++) {
+        const d = Math.ceil(j / 2) * (j % 2 ? -1 : 1);
+        const px = curb.x + d * dx - back * dz, pz = curb.z + d * dz + back * dx;
+        const distance = Math.hypot(px - x, pz - z) + (1 - side * facing) * 2.4 + back * .34;
+        if (distance >= score || !clear(px, pz)) continue;
+        score = distance;
+        best = { x: px, z: pz, yaw: Math.atan2(dx, dz), i, curb };
+      }
+    }
+  }
+  return best;
+}
+
+function placeStopSigns(stops, network, sched) {
   const { edges } = network;
   const placed = [];
   // every road by 50 m cell, each in every cell within its width (and 2 m) of it, to tell whether a spot is on one
@@ -535,7 +560,7 @@ function placeStopSigns(stops, network) {
   const near = [], seen = new Map(), order = new Map(edges.map((e, k) => [e, k])), NONE = [];
   const ring = Math.ceil(edges.reduce((m, e) => Math.max(m, e.half || 0), 0) + 14) > CELL ? 2 : 1;
   const SLIDES = [0];
-  for (let d = 2; d <= 30; d += 2) SLIDES.push(-d, d);
+  for (let d = 2; d <= 10; d += 2) SLIDES.push(-d, d);
   for (let i = 0; i < stops.length; i++) {
     const [, x, z] = stops[i];
     let best = null, bd = Infinity;
@@ -569,14 +594,29 @@ function placeStopSigns(stops, network) {
           if (t < 0 || t > e.len) continue;
           const px = e.sx + e.dx * t + e.rx * off, pz = e.sz + e.dz * t + e.rz * off;
           if (strict ? !clear(px, pz) : onRoad(px, pz)) continue;
-          placed.push({ x: px, z: pz, yaw: Math.atan2(e.dx, e.dz), i });
+          const curb = { x: e.sx + e.dx * s + e.rx * e.half, z: e.sz + e.dz * s + e.rz * e.half, nx: e.rx, nz: e.rz };
+          placed.push({ x: px, z: pz, yaw: Math.atan2(e.dx, e.dz), i, curb });
           done = true;
           break;
         }
         if (done) break;
       }
-    } else if (clear(x, z)) {
-      placed.push({ x, z, yaw: 0, i });
+      if (done) continue;
+    }
+    const bend = bendStop(i, x, z, sched.service(i).yaw, clear);
+    if (bend) placed.push(bend);
+    else if (clear(x, z)) placed.push({ x, z, i });
+    else {
+      // End loops on campus and cul-de-sacs can have a stop in the
+      // turning circle, beyond both the graph and the mapped curb.
+      const yaw = sched.service(i).yaw;
+      search: for (let r = 1; r <= 14; r++) for (let j = 0; j < 16; j++) {
+        const a = yaw + (j % 2 ? 1 : -1) * Math.ceil(j / 2) * Math.PI / 8;
+        const px = x - r * Math.cos(a), pz = z + r * Math.sin(a);
+        if (!clear(px, pz)) continue;
+        placed.push({ x: px, z: pz, i, yaw: a });
+        break search;
+      }
     }
   }
 
@@ -584,84 +624,50 @@ function placeStopSigns(stops, network) {
   return placed;
 }
 
-// Lamp: every timetable's stop signs as one mesh (pole and plate one geometry on one texture), holding only the signs
-// near the players: `add(stops, network)` places a timetable's signs, `near(points, reach)` keeps those within reach
-// of any of the points (x, z), refilled now and then by traffic.js. Nothing is drawn where no stop is near.
+// Preserve each stop for timetable queries. Several platform codes can
+// refer to the same pole. Combine their services on one flag instead
+// of drawing overlapping signs, and keep both sides of the road apart.
 function createStopSigns(group) {
-  const c = document.createElement('canvas');
-  c.width = 128;
-  c.height = 200;
-  const g = c.getContext('2d');
-  // Lamp: a plain city bus-stop plate (no transit agency's logo or colors): green, a bus, "BUS STOP"; below it a
-  // strip of the pole's grey
-  g.fillStyle = '#8c9196';
-  g.fillRect(0, 192, 128, 8);
-  g.fillStyle = '#ffffff';
-  g.fillRect(0, 0, 128, 192);
-  g.fillStyle = '#1f6b45';
-  g.fillRect(6, 6, 116, 180);
-  g.fillStyle = '#ffffff';
-  g.textAlign = 'center';
-  g.textBaseline = 'middle';
-  // a bus seen from the side
-  g.fillRect(24, 40, 80, 46);
-  g.fillStyle = '#1f6b45';
-  for (let i = 0; i < 4; i++) g.fillRect(30 + i * 18, 47, 14, 16);
-  g.beginPath();
-  g.arc(42, 88, 8, 0, Math.PI * 2);
-  g.arc(86, 88, 8, 0, Math.PI * 2);
-  g.fill();
-  g.fillStyle = '#ffffff';
-  g.font = '800 24px Inter, Arial, sans-serif';
-  g.fillText('BUS', 64, 128);
-  g.fillText('STOP', 64, 156);
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
-
-  const plateGeo = new THREE.PlaneGeometry(0.46, 0.69);
-  plateGeo.translate(0.27, 2.45, 0);
-  const plateUv = plateGeo.attributes.uv;
-  for (let i = 0; i < plateUv.count; i++) plateUv.setY(i, 0.04 + plateUv.getY(i) * 0.96); // the plate's part
-  const poleGeo = new THREE.CylinderGeometry(0.035, 0.035, 2.9, 6);
-  poleGeo.translate(0, 1.45, 0);
-  const poleUv = poleGeo.attributes.uv;
-  for (let i = 0; i < poleUv.count; i++) poleUv.setXY(i, 0.5, 0.02); // the grey strip
-  const geo = mergeGeometries([plateGeo, poleGeo]);
-  const mat = new THREE.MeshStandardNodeMaterial({ map: tex, roughness: 0.55, metalness: 0.15, side: THREE.DoubleSide });
-
-  const all = []; // { x, z, m: the sign's 16 matrix numbers, sched, stop: its stop in that timetable }
-  let mesh = null;
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1);
-  const up = new THREE.Vector3(0, 1, 0);
-  function add(stops, network, sched = null) {
-    for (const st of placeStopSigns(stops, network)) {
-      // the plate stands out over the sidewalk from the pole, its face to the traffic coming (against the edge's way)
-      q.setFromAxisAngle(up, st.yaw + Math.PI);
-      p.set(st.x, groundHeight(st.x, st.z), st.z);
-      all.push({ x: st.x, z: st.z, m: m.compose(p, q, one).toArray(new Float32Array(16)), sched, stop: st.i });
+  const all = [], sites = [], curbs = [], visible = [];
+  const m = new THREE.Matrix4();
+  let draw;
+  function add(stops, network, sched) {
+    for (const st of placeStopSigns(stops, network, sched)) {
+      const { x, z, i, curb } = st;
+      const service = sched.service(i);
+      const yaw = (st.yaw ?? service.yaw) + Math.PI;
+      const nx = Math.cos(yaw), nz = -Math.sin(yaw);
+      if (curb) curbs.push(curb);
+      let site = sites.find(s => (s.x - x) ** 2 + (s.z - z) ** 2 < 3.2 ** 2 && s.nx * nx + s.nz * nz > .86);
+      if (!site) {
+        m.makeRotationY(yaw);
+        m.setPosition(x, groundHeight(x, z), z);
+        site = { x, z, nx, nz, name: sched.stopName(i), m: m.toArray(new Float32Array(16)), signs: [] };
+        sites.push(site);
+      }
+      const sign = { x: site.x, z: site.z, m: site.m, sched, stop: i, service };
+      site.signs.push(sign);
+      site.lines = linesAt(site.signs);
+      site.um = site.lines[0]?.um ?? sched.um;
+      site.next = site.signs.length === 1 && service.next != null && service.next !== i
+        ? sched.stopName(service.next) : '';
+      site.calls = site.lines.reduce((n, l) => n + l.calls, 0);
+      all.push(sign);
     }
-    if (mesh) { group.remove(mesh); mesh.dispose(); }
-    mesh = new THREE.InstancedMesh(geo, mat, Math.max(1, all.length));
-    mesh.name = 'BusStopSigns';
-    mesh.castShadow = true;
-    mesh.count = 0;
-    mesh.visible = false;
-    group.add(mesh);
   }
   function near(points, reach) {
-    if (!mesh) return;
-    const r2 = reach * reach, arr = mesh.instanceMatrix.array;
-    let n = 0;
-    for (const st of all) {
-      if (!points.some((pt) => (pt.x - st.x) ** 2 + (pt.z - st.z) ** 2 < r2)) continue;
-      arr.set(st.m, n * 16);
-      n++;
+    visible.length = 0;
+    for (const st of sites) {
+      let d2 = Infinity;
+      for (const pt of points) d2 = Math.min(d2, (pt.x - st.x) ** 2 + (pt.z - st.z) ** 2);
+      if (d2 >= reach * reach) continue;
+      if (!st.placed) continue;
+      st.d2 = d2;
+      visible.push(st);
     }
-    if (n === 0 && mesh.count === 0) return;
-    mesh.count = n;
-    mesh.visible = n > 0;
-    if (n) { mesh.instanceMatrix.needsUpdate = true; mesh.computeBoundingSphere(); }
+    if (!visible.length && !draw) return;
+    draw ||= drawStops(group, sites.length);
+    draw(visible.sort((a, b) => a.d2 - b.d2));
   }
   // the signs within `reach` of (x, z), nearest first (main.js: the next buses from the stop the player stands at)
   function at(x, z, reach) {
@@ -672,7 +678,7 @@ function createStopSigns(group) {
     }
     return out.sort((a, b) => a.d2 - b.d2);
   }
-  return { add, near, at, get count() { return all.length; } };
+  return { add, near, at, get count() { return sites.filter(s => s.placed).length; }, curbs, sites };
 }
 
 // Asks the app around the page for TheRide's live positions and moves the schedule's trips to them; how many buses

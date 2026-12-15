@@ -1,12 +1,16 @@
 import * as THREE from 'three/webgpu';
 import { TIER, XBOX } from './device-tier.js';
 import { blockAt, districtAt, LANDMARKS } from './city-config.js';
+import { blockLift } from './wheel-support.js';
+import { seatFooting } from './seats.js';
+import { LIFT } from './ground-lifts.js';
+import { paved } from './houses.js';
 import { GEO } from './city-geodata.js';
 import { onB2B } from './b2b-route.js';
 import { b2bTop } from './b2b-trail.js';
 import { createPedestrianRoutes } from './pedestrian-routes.js';
 import { PersonCrowd, PersonRig, PEDESTRIAN_DIVE_DURATION, PERSON_STYLE } from './pedestrians.js';
-import { groundHeight, groundUnderStreets, walkTop } from './terrain.js';
+import { groundHeight, groundUnderStreets, walkTop, footbridgeTop } from './terrain.js';
 import { LIFE, patiosOpen, mild, nearHangout } from './street-life.js';
 import { createUmbrellas, createDogs } from './crowd-props.js';
 
@@ -96,10 +100,9 @@ function trailCrowd(t) {
 }
 // (what's laid on the ground there: a curbed block's sidewalk height, else the ground's own)
 const floorAt = (x, z) => {
-  const b = blockAt(x, z);
   // (Lamp: and up on the Border to Border Trail's surface where it's laid: b2b-trail.js)
   // (Lamp: under a street's bridge, on the ground under it, never up on the deck over their heads: terrain.js)
-  return Math.max(groundUnderStreets(x, z) + (b && !(b.park > 0.6 && !b.median) ? 0.22 : 0.03), b2bTop(x, z));
+  return Math.max(groundUnderStreets(x, z) + (blockLift(x, z, paved) || 0.03), b2bTop(x, z));
 };
 
 // Lamp: the places to sit (seats.js, from main.js once they're gathered): diners at the patio tables in season, open
@@ -114,8 +117,8 @@ function mealHour(h) {
   if (h >= 14 && h < 17) return 0.45;
   return 0.25;
 }
-const SIT_POSE = (hipY) => ({ hip: [0, hipY, -0.04], shoulder: [0, hipY + 0.52, -0.1], hand: [0.16, hipY + 0.13, 0.3],
-  foot: [0.13, 0.07, Math.min(0.5, 0.2 + hipY * 0.62)], standing: false });
+const SIT_POSE = (hipY, footOffsets) => ({ hip: [0, hipY, -0.04], shoulder: [0, hipY + 0.52, -0.1], hand: [0.16, hipY + 0.13, 0.3],
+  foot: [0.13, 0.07, Math.min(0.5, 0.2 + hipY * 0.62)], footOffsets, standing: false });
 
 function createPedestrianSystem(network, { player, player2 = null, nearEdges, nearSignals, mayCross, mayJaywalk, walkOn, walkPhase, jayCrossingAt, visible, nearView }) {
   let clock = 0;
@@ -143,9 +146,9 @@ function createPedestrianSystem(network, { player, player2 = null, nearEdges, ne
   const pedCrowd = new PersonCrowd(NUM_PEDS);
   // Lamp: umbrellas in the rain (near people only) and dogs on the leash (none on the Xbox, where animals are left out)
   const UMBRELLA_RANGE = 70, DOG_RANGE = 90;
-  const umbrellas = createUmbrellas(Math.max(8, Math.min(160, Math.round(NUM_PEDS * 0.4))));
+  const umbrellas = createUmbrellas(Math.max(8, Math.min(160, Math.round(NUM_PEDS * 0.4))), !LEAN && !XBOX);
   const MAX_DOGS = XBOX ? 0 : LEAN ? 4 : 12;
-  const dogs = MAX_DOGS ? createDogs(MAX_DOGS) : null;
+  const dogs = MAX_DOGS ? createDogs(MAX_DOGS, LEAN) : null;
   const SIT_CAP = Math.min(LEAN ? 40 : 90, Math.round(NUM_PEDS * 0.3));
   const handPos = new THREE.Vector3(), leashHand = new THREE.Vector3();
   const sitRoot = new THREE.Object3D();
@@ -339,6 +342,7 @@ function createPedestrianSystem(network, { player, player2 = null, nearEdges, ne
       if (tr.node) return;
       const qx = seat.x - tr.ax, qz = seat.z - tr.az, t = qx * tr.ux + qz * tr.uz;
       if (t < 0.5 || t > tr.len - 0.5) return;
+      if (seat.approach && !seat.approach(tr.ax + tr.ux * t, tr.az + tr.uz * t)) return;
       const off = qx * tr.uz - qz * tr.ux;
       if (Math.abs(off) < bestD) { bestD = Math.abs(off); best = { track: tr, t, off }; }
     };
@@ -366,12 +370,12 @@ function createPedestrianSystem(network, { player, player2 = null, nearEdges, ne
       const seat = nearSeats[Math.floor(Math.random() * nearSeats.length)];
       if (!seatFree(seat)) continue;
       // (a bench by the trail picked as often as it's sat on, against the town's other benches)
-      if (seat.y == null && benchTop > 0 && Math.random() > (seat.sitRate || 0) / benchTop) continue;
+      if ((seat.y == null || seat.covered) && benchTop > 0 && Math.random() > (seat.sitRate || 0) / benchTop) continue;
       const dx = seat.x - focusX, dz = seat.z - focusZ, d2 = dx * dx + dz * dz;
       if (d2 < rMinSq || d2 > rMaxSq || (protectView && nearView(seat.x, seat.z, 2, PED_SPAWN_DISTANCE))) continue;
       if (player.active && (seat.x - player.x) ** 2 + (seat.z - player.z) ** 2 < 100) continue;
       // company: a chair at a table someone's already at is likelier taken than one at an empty table
-      if (seat.y != null && Math.random() < 0.5 && !SIT_SPOTS.within(seat.x, seat.z, 1.6, seatScratch2).some((s) => s !== seat && s.taken)) continue;
+      if (seat.y != null && !seat.covered && Math.random() < 0.5 && !SIT_SPOTS.within(seat.x, seat.z, 1.6, seatScratch2).some((s) => s !== seat && s.taken)) continue;
       const home = homeFor(seat);
       if (home === null) continue;
       if (p.conversation) endConversation(p.conversation);
@@ -1383,17 +1387,20 @@ function createPedestrianSystem(network, { player, player2 = null, nearEdges, ne
 
   // Walking surface around a pedestrian: sidewalks are 0.22 m above the road, and crosswalk tracks start and end
   // with 2 m of sidewalk (the rig steps down and up the curbs)
-  const SIDEWALK_Y = 0.22;
+  const SIDEWALK_Y = LIFT.slab;
   const CROSSWALK_Y = 0.012;
   function pedGround(p, x, z) {
     if (p.trail) {
       // (Lamp: a path the map has along a bridge, its sidewalk drawn as a way of its own (E Stadium Blvd's), up on the
       // deck's sidewalk; one passing under a bridge stays on the ground: walkTop)
       if (p.ux !== undefined) { const top = walkTop(x, z, p.ux, p.uz); if (top > groundHeight(x, z) + 0.5) return top + SIDEWALK_Y; }
-      return floorAt(x, z); // (a park path: on the ground there, or a block's sidewalk where it crosses one)
+      return Math.max(floorAt(x, z), footbridgeTop(x, z, p.ux, p.uz));
     }
     // Lamp: on the ground there, or on a bridge's deck they're walking along (terrain.js)
     const ground = p.ux !== undefined ? walkTop(x, z, p.ux, p.uz) : groundHeight(x, z);
+    // The painted walk may meet a real curb before or after its
+    // route's nominal endpoint. Plant the near feet on each side.
+    if (p.nearFeet) return ground + (blockLift(x, z, paved) || CROSSWALK_Y);
     if (!p.node) return ground + SIDEWALK_Y;
     const t = (x - p.ax) * p.ux + (z - p.az) * p.uz;
     return ground + (t > 2 && t < p.len - 2 ? CROSSWALK_Y : SIDEWALK_Y);
@@ -1503,7 +1510,7 @@ function createPedestrianSystem(network, { player, player2 = null, nearEdges, ne
       }
     }
     const dx = p.x - focusX, dz = p.z - focusZ, distSq = dx * dx + dz * dz;
-    if (p.dog) { dogOwner = p; dogs.step(p.dog, dt, p.x, p.z, p.ux, p.uz, dogGround, draw && distSq < DOG_RANGE * DOG_RANGE, null); }
+    if (p.dog) { dogOwner = p; dogs.step(p.dog, dt, p.x, p.z, p.ux, p.uz, dogGround, draw && distSq < DOG_RANGE * DOG_RANGE, null, 1, Math.sqrt(distSq)); }
     if (!draw) return;
     pedCrowd.add(rig, Math.sqrt(distSq));
   }
@@ -1514,10 +1521,11 @@ function createPedestrianSystem(network, { player, player2 = null, nearEdges, ne
     if (!draw) return;
     const seat = p.seat;
     if (!p.posed) {
-      const footY = seat.y == null ? floorAt(seat.x, seat.z) : seat.y - 0.44;
+      const footY = seat.baseY ?? (seat.y == null ? floorAt(seat.x, seat.z) : seat.y - 0.44);
+      const hipY = seat.y == null ? .47 : seat.y - footY;
       sitRoot.position.set(seat.x, footY, seat.z);
       sitRoot.rotation.set(0, seat.yaw, 0);
-      p.rig.perch(sitRoot, SIT_POSE(seat.y == null ? 0.47 : seat.y - footY));
+      p.rig.perch(sitRoot, SIT_POSE(hipY, seatFooting(seat, hipY, floorAt, p.rig.s)));
       p.posed = true;
     }
     const dx = p.x - focusX, dz = p.z - focusZ;
@@ -1565,13 +1573,18 @@ function createPedestrianSystem(network, { player, player2 = null, nearEdges, ne
     const hold = LIFE.rain && p.umbrella && p.speed < 2.4 && !diving && distSq < UMBRELLA_RANGE * UMBRELLA_RANGE ? 1 : 0;
     p.hold = clamp(p.hold + clamp(hold - p.hold, -dt * 2, dt * 2), 0, 1);
     p.rig.hold = p.hold;
+    // The trail's short lead goes in the right hand, except when
+    // the walker already has an umbrella in it.
+    const right = p.trail && p.route?.b2b && !(LIFE.rain && p.umbrella);
+    p.rig.leash = p.dog && !diving ? (right ? -1 : 1) : 0;
+    p.nearFeet = distSq < 32 * 32 || (player2?.active && (p.x - player2.x) ** 2 + (p.z - player2.z) ** 2 < 32 * 32);
     p.rig.update(dt, p.x, p.z, heading, pedGround, p, 0, draw, diving ? diveTime : -1);
     if (p.dog) {
       dogOwner = p;
-      const near = draw && distSq < DOG_RANGE * DOG_RANGE;
-      // (on the Border to Border Trail, on a short leash on the walker's right: the trail's edge, out of the way)
-      const right = p.trail && p.route?.b2b;
-      dogs.step(p.dog, dt, p.x, p.z, p.ux * p.dir, p.uz * p.dir, dogGround, near, near ? p.rig.handAt(right ? 1 : 0, leashHand) : null, right ? -1 : 1);
+      const d2 = player2?.active ? Math.min(distSq, (p.x - player2.x) ** 2 + (p.z - player2.z) ** 2) : distSq;
+      const near = draw && d2 < DOG_RANGE * DOG_RANGE;
+      dogs.step(p.dog, dt, p.x, p.z, p.ux * p.dir, p.uz * p.dir, dogGround, near,
+        near ? p.rig.handAt(right ? 1 : 0, leashHand) : null, right ? -1 : 1, Math.sqrt(d2));
     }
     if (!draw) return;
     if (p.hold > 0.6) umbrellas.add(p.rig.handAt(1, handPos), p.x, p.z, hash(p.rig.seed, 14));
@@ -1629,8 +1642,11 @@ function createPedestrianSystem(network, { player, player2 = null, nearEdges, ne
         benchTop = 0;
         for (const st of SIT_SPOTS.within(focusX, focusZ, PLACE_MAX, seatScratch)) {
           if (st.kind === 'bleacher' || st.box?.knock?.down) continue;
-          const isPatio = st.y != null; // (a park bench's height is the ground's under it: y null)
-          if (!isPatio) {
+          const isPatio = st.y != null && !st.covered;
+          if (st.covered) {
+            // The people waiting for a bus keep their seat through a shower.
+            st.sitRate = LIFE.hour >= 6 && LIFE.hour < 22 ? (LIFE.rain || LIFE.snow ? .43 : .25) : .04;
+          } else if (!isPatio) {
             st.b2b ??= onB2B(st.x, st.z, 6);
             st.sitRate = st.b2b ? trailBenches : benches;
           }

@@ -163,7 +163,7 @@ function buildShopSigns(group) {
     const a = (deg * Math.PI) / 180;
     let nx = Math.sin(a), nz = Math.cos(a); // outward
     let ux = nz, uz = -nx; // along the wall, left to right as seen from the street
-    // (on a slope the shopfront stands on its building's ground, not the sidewalk's below the sign: the board goes with it)
+    // On a slope the sign follows its own bay's door and glass (shop-types.js).
     // (on a shopping centre's canopy, its fascia: shop-canopies.js, as high as the shopfront under it stands)
     const g = place && place.fascia != null && place.ground != null ? place.ground
       : place && place.ground != null ? Math.max(place.ground, groundHeight(x, z)) : groundHeight(x, z);

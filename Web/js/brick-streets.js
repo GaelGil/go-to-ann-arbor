@@ -11,6 +11,8 @@ import { texture, uv, attribute, vec2, vec3, float, floor, fract, sin, dot, mix,
   dFdx, dFdy, cameraPosition, positionWorld } from 'three/tsl';
 import { drawOver } from './terrain.js';
 import { cityUniforms, roadPuddleField, roadWetMasks } from './tsl-materials.js';
+import { localReflections, groundSky } from './street-reflections.js';
+import { markWetPaving } from './wet-reflections.js';
 import { ROAD_LAYER_PULL } from './ground-lifts.js';
 import { GEO } from './city-geodata.js';
 import { BRICK_STREETS, CONCRETE_STREETS } from './brick-streets-data.js';
@@ -188,7 +190,10 @@ const hash = (p, k) => fract(sin(dot(p, vec2(127.1 + k, 311.7 - k * 0.37))).mul(
 // across a join with the asphalt): water darkens it, by `dark` [damp, pool, film] as its own material does, and glosses
 // it from its dry roughness down to the asphalt's, and the pools mirror the street as the asphalt's do
 function wetPaving(mat, dryColor, dryRough, dark) {
-  const wet = roadWetMasks(roadPuddleField(positionWorld.x, positionWorld.z));
+  if (localReflections) mat.aoNode = groundSky(cityUniforms, positionWorld);
+  const field = roadPuddleField(positionWorld.x, positionWorld.z);
+  const wet = roadWetMasks(field);
+  markWetPaving(mat, wet, field, cityUniforms.uSnow);
   const damp = wet.x, puddle = wet.y, film = wet.z;
   const viewDir = normalize(cameraPosition.sub(positionWorld));
   const fresnel = pow(float(1).sub(clamp(viewDir.y, 0, 1)), 5).mul(0.98).add(0.02);

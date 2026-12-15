@@ -19,17 +19,19 @@ import {
   smoothstep,
   length,
   fwidth,
-  instanceIndex
+  texture
 } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { LoftGeometry } from 'three/addons/geometries/LoftGeometry.js';
 import { part, mirrorSection, roundedBox } from './vehicles.js';
+import { dropletTile } from './surface-tile.js';
+import { localReflections } from './street-reflections.js';
 import { CAR_PARTS, buildBodyLoft, carBodyHalfWidthAt } from './cars.js';
 
-// A 40-ft low-floor MTA bus lofted with the car body machinery: rounded plan-view corners, a raked windshield, a
+// A 40-ft low-floor bus lofted with the car body machinery: rounded plan-view corners, a raked windshield, a
 // tight roof radius and arches over the wheels; bumpers, the folded front bike rack, stalk mirrors and the roof AC &
-// battery pods are separate pieces of the same mesh (partId). Windows, doors, livery & lamps are painted by
-// createLoftedBusMaterial(); destination signs are textured panels (buildBusSignGeometry).
+// battery pods are separate pieces of the same mesh (partId). The shell
+// leaves the windows and doorways open for the fittings in bus-cabin.js.
 const BUS_PARTS = {
   BODY: 0,
   TRIM: 1,
@@ -39,6 +41,7 @@ const BUS_PARTS = {
 
 const BUS_SPEC = {
   name: 'bus',
+  openFloor: true, // bus-cabin.js lays a low aisle between the wheel wells
   headlight: [0.89, 0.78], // midpoint of each swept Xcelsior LED headlamp cluster
   zFront: 5.9,
   zRear: -6.22,
@@ -305,18 +308,7 @@ function createBusWheelMaterial() {
 
 let _busLoftedMat = null;
 
-/**
- * Creates the TSL procedural material for MTA New Flyer Xcelsior XD40/XE40 buses:
- * - Black wraparound front windshield & destination-sign mask with 5 amber roof brow marker LEDs, wipers & MTA badge
- * - Swept Xcelsior LED projector headlamp clusters, front/rear NY plates, 4-lamp vertical circular rear LED columns,
- *   stamped upper-rear air intake louvers & rear ad frame
- * - Framed side window band with upper transom bar, interior passenger seats, yellow vertical grab stanchions & ceiling
- *   lighting (illuminated at night), plus glazed dual-leaf curb-side front & rear doors
- * - Per-instance livery variety (zero extra draw calls via `busState.w` or `instanceIndex`):
- *   0/default: Current MTA NYC Transit Blue/Gold livery (deep royal blue, yellow-gold rear cap, gold/cyan upper swoop & speed lines)
- *   1: MTA +Select Bus Service+ (SBS) livery (vivid turquoise/cyan lower body & front fascia, royal blue upper, gold swoop)
- *   2: Classic MTA White & Blue Stripe livery (pearl white body, vivid blue belt stripe & cyan ribbon)
- */
+// Shared by buses on their route, parked or driven.
 function createLoftedBusMaterial() {
   if (_busLoftedMat) return _busLoftedMat;
   const s = BUS_SPEC;
@@ -353,7 +345,6 @@ function createLoftedBusMaterial() {
     const half = float(0.5).div(inv);
     return clamp(min(d.add(h), half).sub(max(d.sub(h), half.negate())).mul(inv), 0.0, 1.0);
   };
-  const detailFade = (w) => smoothstep(0.055, 0.014, w);
   const fineFade = (w) => smoothstep(0.028, 0.007, w);
 
   // Box / rounded-box distances with the reciprocal footprint across their nearest edge (the dominant axis), given
@@ -376,35 +367,14 @@ function createLoftedBusMaterial() {
     };
   };
 
-  // Decode per-instance variant once in the vertex stage: state.w - 1 when provided by traffic.js (> 0.5), else instanceIndex
-  const rawIdx = mix(float(instanceIndex), max(float(0.0), state.w.sub(1.0)), step(0.5, state.w));
-  const slot4 = fract(rawIdx.mul(0.25)).mul(4.0);
-  const vVariant = varying(
-    vertexStage(
-      vec2(
-        step(0.5, slot4).mul(step(slot4, 1.5)), // x = isSBS (slot 1, 25%)
-        step(2.5, slot4) // y = isLegacy (slot 3, 25%); slots 0 & 2 (50%) = Current MTA Blue/Gold
-      )
-    )
-  );
-  const isSBS = vVariant.x;
-  const isLegacy = vVariant.y;
-
   const front = smoothstep(0.15, 0.42, n.z).mul(smoothstep(s.zFront - 0.98, s.zFront - 0.9, p.z)).mul(isBody);
   const rear = smoothstep(0.15, 0.42, n.z.negate()).mul(smoothstep(s.zRear + 0.98, s.zRear + 0.9, p.z)).mul(isBody);
   const side = smoothstep(0.45, 0.72, abs(n.x)).mul(isSkin);
   const curb = step(p.x, 0.0);
 
-  // 1. Front mask: unified black Xcelsior windshield + destination sign surround, split windshield glass & wipers
+  // Screen gaskets, destination sign surround and marker lights.
   const frontMaskEdge = rBoxEdge(p.x, p.y.sub(1.97), 1.22, 0.8, 0.15, invX, invY);
   const frontMask = cov(frontMaskEdge.d, frontMaskEdge.inv).mul(front);
-  const frontGlassOuter = boxMask(p.x, p.y.sub(1.8), 1.15, 0.56, invX, invY).mul(frontMask);
-  const centerDivider = one.sub(band(p.x, 0.015, invX));
-  const inWiperY = smoothstep(1.23, 1.25, p.y).mul(smoothstep(1.97, 1.95, p.y));
-  const wiperTilt = p.y.sub(1.24).mul(0.36);
-  const wipers = max(band(p.x.sub(0.38).add(wiperTilt), 0.015, invX), band(p.x.add(0.14).sub(wiperTilt), 0.015, invX))
-    .mul(inWiperY);
-  const frontGlass = frontGlassOuter.mul(centerDivider).mul(one.sub(wipers.mul(0.85)));
   const signBand = boxMask(p.x, p.y.sub(2.56), 1.02, 0.16, invX, invY).mul(front);
 
   // 5 amber roof brow marker LEDs folded into 2 distance checks
@@ -454,29 +424,18 @@ function createLoftedBusMaterial() {
   const winMid = (wy0 + wy1) / 2;
   const winHalf = (wy1 - wy0) / 2;
   const sideWin = rBoxEdge(p.z.add(0.78), p.y.sub(winMid), 4.92, winHalf, 0.065, invZ, invY);
-  const sideBand = cov(sideWin.d, sideWin.inv).mul(side);
   const sideSeal = covAt(0.044, sideWin.d, sideWin.inv).mul(side);
-  // Mullions and stanchions repeat every 1 / 0.76 m along z: filter in that repeat's units
-  const invZRepeat = invZ.div(0.76);
-  const mullion = one.sub(band(fract(p.z.mul(0.76).add(0.18)).sub(0.5), 0.038, invZRepeat));
-  const transomBar = one.sub(band(p.y.sub(2.08), 0.015, invY).mul(0.88));
-  const sideSignCutout = one.sub(boxMask(p.z.sub(3.74), p.y.sub(2.26), 0.56, 0.11, invZ, invY).mul(curb));
   const drvWin = boxEdge(p.z.sub(4.92), p.y.sub(winMid + 0.02), 0.52, winHalf, invZ, invY);
   const driverSeal = covAt(0.044, drvWin.d, drvWin.inv).mul(side).mul(one.sub(curb));
-  const driverWin = cov(drvWin.d, drvWin.inv)
-    .mul(covUp(0.02, abs(p.z.sub(4.92)), invZ))
-    .mul(side)
-    .mul(one.sub(curb));
-
-  // Both curb-side doors evaluated via closest door center (zc = 4.89 or -1.54, half-width = 0.525)
   const dzDoor = min(abs(p.z.sub(4.89)), abs(p.z.add(1.54)));
   const doorSide = side.mul(curb);
-  const doorFrame = boxMask(dzDoor, p.y.sub(1.42), 0.525, 1.02, invZ, invY).mul(doorSide);
-  const doorGlass = boxMask(abs(dzDoor.sub(0.25)), p.y.sub(1.48), 0.19, 0.86, invZ, invY)
-    .mul(one.sub(band(p.y.sub(1.18), 0.015, invY).mul(0.85)))
-    .mul(doorSide);
-  const sideGlassPanes = sideBand.mul(mullion).mul(transomBar).mul(sideSignCutout).mul(one.sub(doorFrame));
-  const glass = clamp(max(frontGlass, max(max(sideGlassPanes, driverWin), doorGlass)), 0.0, 1.0);
+  const doorFrame = boxMask(dzDoor, p.y.sub(1.42), 0.568, 1.061, invZ, invY).mul(doorSide);
+  // Apertures for real panes and movable doors. Cut the entire box
+  // through the skin, keeping the wheel wells and roof fairing intact.
+  const windshield = p.z.greaterThan(5.47).and(ax.lessThan(1.15)).and(p.y.sub(1.8).abs().lessThan(.56));
+  const sideLight = sideWin.d.lessThan(0).or(drvWin.d.lessThan(0).and(p.x.greaterThan(0)));
+  const door = p.x.lessThan(0).and(dzDoor.lessThan(.528)).and(p.y.sub(1.42).abs().lessThan(1.02));
+  const opening = windshield.or(ax.greaterThan(1.15).and(sideLight.or(door)));
   const seal = clamp(max(max(frontMask, rearSignBox), max(max(sideSeal, driverSeal), max(signBand, doorFrame))), 0.0, 1.0);
 
   // Black rubber wheel-arch fender flares (folded front/rear via az = abs(p.z) into 1 length() call, extending straight down to the 0.35 sill)
@@ -489,65 +448,9 @@ function createLoftedBusMaterial() {
     .mul(covUp(0.35, p.y, invY))
     .mul(side);
 
-  // 4. Three Authentic MTA Liveries (Current Blue/Gold, Select Bus Service Cyan/Blue, Legacy White/Blue)
-  const shadeY = smoothstep(0.34, 1.25, p.y).mul(0.16).add(0.84);
-  const mtaRoyalBlue = color(0x16358a);
-  const mtaSkyBlue = color(0x1a88e0);
-  const sbsCyan = color(0x1fb8d0);
-  const mtaGold = color(0xf0b21a);
-  const mtaWhite = color(0xedf1f6);
-
-  // Upper-front gold & sky-blue swoop arc (from z = 0.8..4.55 above the windows); filtered across its slope
-  const uArc = p.z.sub(2.65).div(1.95);
-  const arcTopY = float(2.86).sub(uArc.mul(uArc).mul(0.38));
-  const invArc = float(1.0).div(fwY.add(abs(uArc).mul(0.39).mul(fwZ)));
-  const inUpperArcZ = smoothstep(0.65, 0.85, p.z).mul(smoothstep(4.65, 4.45, p.z)).mul(covUp(2.42, p.y, invY)).mul(side);
-  const upperGoldArc = band(p.y.sub(arcTopY).add(0.0375), 0.0375, invArc).mul(inUpperArcZ);
-  const upperSkyFill = covAt(-0.075, p.y.sub(arcTopY), invArc).mul(inUpperArcZ);
-
-  // Lower-mid gold & sky-blue diagonal ribbon (rising cleanly between the rear door z = -1.02 and front speed lines z = 0.8)
-  const diagY = p.y.sub(p.z.add(0.9).mul(0.28));
-  const invDiag = float(1.0).div(fwY.add(fwZ.mul(0.28)));
-  const inMidDiag = smoothstep(0.38, 0.42, p.y)
-    .mul(smoothstep(1.22, 1.18, p.y))
-    .mul(smoothstep(-1.06, -1.02, p.z))
-    .mul(side)
-    .mul(one.sub(doorFrame));
-  const midGoldBand = band(diagY.sub(0.8), 0.11, invDiag).mul(inMidDiag);
-  const midSkyBand = band(diagY.sub(0.6), 0.09, invDiag).mul(inMidDiag);
-
-  // Front lower speed-line stripes (sky blue) & rear corner speed-line stripes (gold) — faded to average once the
-  // footprint across the stripes (mostly vertical) exceeds them
-  const frontWave = smoothstep(0.36, 0.56, fract(p.y.add(float(5.5).sub(p.z).mul(0.11)).mul(13.0)));
-  const frontSpeedLines = mix(float(0.55), frontWave, detailFade(fwY.add(fwZ.mul(0.11))))
-    .mul(smoothstep(0.8, 2.4, p.z))
-    .mul(smoothstep(5.55, 5.35, p.z))
-    .mul(smoothstep(0.4, 0.43, p.y))
-    .mul(smoothstep(1.2, 1.16, p.y))
-    .mul(side)
-    .mul(one.sub(isSBS));
-  const rearWave = smoothstep(0.38, 0.58, fract(p.y.sub(p.z.sub(s.zRear).mul(0.26)).mul(10.5)));
-  const rearSpeedLines = mix(float(0.52), rearWave, detailFade(fwY.add(fwZ.mul(0.26))))
-    .mul(smoothstep(-3.3, -4.3, p.z))
-    .mul(smoothstep(0.4, 0.43, p.y))
-    .mul(smoothstep(2.4, 2.2, p.y))
-    .mul(side);
-
-  // Assemble Current (2016+) & SBS livery
-  const lowerBelt = covAt(1.2, p.y, invY).mul(max(side, front));
-  let modernLivery = mix(mtaRoyalBlue, sbsCyan, isSBS.mul(lowerBelt));
-  modernLivery = mix(modernLivery, mix(mtaSkyBlue, sbsCyan, isSBS), max(upperSkyFill, max(midSkyBand, frontSpeedLines)));
-  modernLivery = mix(modernLivery, mtaGold, max(max(upperGoldArc, midGoldBand), rearSpeedLines));
-  modernLivery = mix(modernLivery, color(0xeaa818), rear);
-
-  // Assemble Classic / Legacy White & Blue Stripe livery
-  const blueStripe = band(p.y.sub(1.04), 0.145, invY);
-  const cyanRibbon = band(p.y.sub(0.8325), 0.0125, invY);
-  const legacyLivery = mix(mix(mtaWhite, color(0x0055b3), blueStripe), color(0x00a4e4), cyanRibbon);
-
+  const shadeY = smoothstep(.34, 1.26, p.y).mul(.239).add(.761);
   const skirt = covAt(0.415, p.y, invY);
-  // Lamp: plain city-bus colors, no transit agency's livery: white, a pale gray top half and a dark green band above
-  // the black skirt (the New York liveries above are no longer drawn)
+  // Porcelain white and green on city buses.
   const shell = max(side, max(front, rear));
   const upperHalf = one.sub(covAt(1.2, p.y, invY)).mul(shell);
   let rideLivery = mix(color(0xf1f3f5), color(0xd6dade), upperHalf);
@@ -559,19 +462,6 @@ function createLoftedBusMaterial() {
   umLivery = mix(umLivery, color(0xffcb05), band(p.y.sub(0.58), 0.12, invY).mul(max(side, rear)));
   const livery = mix(mix(rideLivery, umLivery, isUM), color(0x181c22), skirt).mul(shadeY);
 
-  // Front MTA circular badge, SBS front lettering band, wheelchair icon & front/rear NY license plates
-  const dMta = length(vec2(p.x, p.y.sub(0.95)));
-  const mtaOuter = covAt(0.102, dMta, invXY).mul(front);
-  const mtaBlueCut = smoothstep(-0.015, -0.035, p.x.add(p.y.sub(0.95).mul(0.22))).add(
-    mix(float(0.48), smoothstep(0.42, 0.62, fract(p.x.add(p.y.mul(0.25)).mul(16.0))), fineFade(fwX))
-      .mul(band(p.y.sub(0.95), 0.042, invY))
-      .mul(smoothstep(-0.03, -0.01, p.x))
-  );
-  const mtaDisc = mtaOuter.mul(one.sub(clamp(mtaBlueCut, 0.0, 1.0).mul(0.88)));
-  const sbsFrontBand = boxMask(p.x, p.y.sub(0.78), 0.48, 0.032, invX, invY)
-    .mul(mix(float(0.65), smoothstep(0.28, 0.45, fract(p.x.mul(14.0))), fineFade(fwX)))
-    .mul(front)
-    .mul(isSBS);
   const wheelchairBadge = boxMask(p.z.sub(5.52), p.y.sub(0.98), 0.065, 0.075, invZ, invY).mul(doorSide);
   const rearPlateEdge = boxEdge(p.x, p.y.sub(0.76), 0.155, 0.07, invX, invY);
   const rearPlate = cov(rearPlateEdge.d, rearPlateEdge.inv).mul(rear);
@@ -598,19 +488,6 @@ function createLoftedBusMaterial() {
   const reverse = rearLens.mul(step(p.y, 0.8));
   const sideMarkers = covAt(0.025, length(vec2(az.sub(s.wheelZ + 0.68), p.y.sub(1.02))), invZY).mul(side);
 
-  // 6. Tinted window glass with interior passenger seats, yellow vertical grab stanchions & ceiling light strip
-  const skyGrad = clamp(p.y.sub(1.22).mul(0.85), 0.0, 1.0);
-  const seatBack = smoothstep(1.64, 1.54, p.y)
-    .mul(smoothstep(0.1, 0.2, abs(fract(p.z.mul(1.15)).sub(0.5))))
-    .mul(smoothstep(3.85, 3.75, p.z));
-  const grabRail = band(fract(p.z.mul(0.76).add(0.5)).sub(0.5), 0.026, invZRepeat).mul(smoothstep(2.3, 2.26, p.y));
-  const frontInterior = smoothstep(1.62, 1.3, p.y).mul(smoothstep(0.15, 0.35, ax)).mul(front);
-  const ceilingStrip = smoothstep(2.12, 2.32, p.y).mul(smoothstep(4.45, 4.35, p.z));
-  const baseGlass = mix(color(0x0f1c2b), color(0x1f3852), skyGrad);
-  const withSeats = mix(baseGlass, color(0x0a1524), max(seatBack.mul(0.68), frontInterior.mul(0.45)));
-  const withRails = mix(withSeats, color(0xb8921c), grabRail.mul(side).mul(0.5));
-  const glassTint = mix(withRails, color(0x324d66), ceilingStrip.mul(0.28));
-
   // Composite body surface
   let body = mix(livery, color(0x12161b), max(seal, max(archFlareMask, max(rearSeam, rearPlateRecess))));
   body = mix(body, color(0x181c22).mul(slats), sideRearGrille);
@@ -626,30 +503,36 @@ function createLoftedBusMaterial() {
   body = mix(body, color(0xd86e18), turnRear);
   body = mix(body, color(0xe8eef4), reverse);
   body = mix(body, mix(color(0xeef1f4), color(0x182648), plateText.mul(0.65)), plate); // Lamp: a Michigan plate
-  body = mix(body, glassTint, glass);
-
+  // Fine panel breaks and a road spray gradient on the lower skirts.
+  // The same tile across a whole fleet always travels with the body.
+  const archDust = smoothstep(.69, .58, dArch).mul(side);
+  if (localReflections) {
+    const coords = vec2(mix(p.x, p.z, side), p.y);
+    const spots = texture(dropletTile(), coords.mul(vec2(.577, .127)));
+    const grain = texture(dropletTile(), coords.mul(1.77));
+    const dust = smoothstep(1.42, .355, p.y.add(spots.g.sub(.5).mul(.347))).mul(.61).add(archDust.mul(.52)).mul(isBody);
+    const dirt = grain.r.mul(.335).add(grain.g.mul(.138)).add(spots.b.mul(.112));
+    body = mix(body, color(0x725f50), dirt.mul(dust)).mul(grain.b.sub(.5).mul(.047).add(1));
+  }
   const col = mix(mix(body, color(0x191d22), isTrim), color(0xd0d5dc), isPod);
 
   const mat = new THREE.MeshStandardNodeMaterial();
+  mat.maskNode = opening.and(isBody.greaterThan(.5)).not();
   mat.colorNode = col;
   mat.roughnessNode = mix(
     mix(
-      mix(float(0.16), float(0.06), max(glass, max(headLamp, rearLens))),
+      mix(mix(.321, .178, cityUniforms.uRoadWetness), .08, max(headLamp, rearLens)),
       float(0.68),
-      max(isTrim, max(archFlareMask, seal.mul(one.sub(glass))))
+      max(isTrim, max(archFlareMask, seal))
     ),
     float(0.36),
     isPod
   );
-  mat.metalnessNode = mix(mix(float(0.24), float(0.82), glass), float(0.06), max(isTrim, isPod));
+  mat.metalnessNode = mix(.197, .06, max(isTrim, isPod));
 
   const brake = state.x;
   const blink = max(state.y.mul(step(0.0, p.x)), state.z.mul(step(p.x, 0.0)));
   const night = smoothstep(0.55, 1.15, cityUniforms.uInteriorGlow);
-  const cabinGlow = glass
-    .mul(side)
-    .mul(ceilingStrip.mul(0.55).add(float(0.18)).sub(seatBack.mul(0.12)).add(grabRail.mul(0.15)))
-    .mul(night);
   // Headlamps & DRL blades are visibly lit at all times of day (crossing bloom slightly in daylight, full beam at night)
   const headEmit = pod
     .mul(mix(float(0.25), float(0.42), night))
@@ -657,7 +540,6 @@ function createLoftedBusMaterial() {
     .add(headLamp.mul(mix(float(2.45), float(3.2), night)));
   mat.emissiveNode = color(0xe8f4ff)
     .mul(headEmit)
-    .add(color(0xfff0d4).mul(cabinGlow))
     .add(color(0xff9210).mul(max(browMarker, sideMarkers).mul(mix(float(0.65), float(1.15), night))))
     .add(color(0xff9a14).mul(max(turnFront, turnRear).mul(blink).mul(2.2)))
     .add(color(0xff0c14).mul(tailLamp.mul(brake.mul(1.6).add(0.75)).add(highBrake.mul(brake.mul(1.8))).add(rearIdLamps.mul(night))));

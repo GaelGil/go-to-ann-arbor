@@ -48,3 +48,29 @@ export function engineRPM(state, speed, throttle, ratios, idle, bus = false) {
   const slip = throttle * (bus ? 600 : 1500) * Math.max(0.12, 1 - speed / 16);
   return clamp(Math.max(idle, speed * ratios[Math.min(state.gear, ratios.length - 1)]) + slip, idle, bus ? 2900 : 6200);
 }
+
+// Instruments use the same ratios and shift points as the engine.
+// One state per driver, including when two players share the screen.
+export function instrumentCluster() {
+  const box = newGearState();
+  const reading = { gear: 'N', rpm: 800, index: 0 };
+  let last = 0, previous = 0, load = 0, first = true;
+  return (car, kind, clock) => {
+    if (!first && clock - last < .1) return reading;
+    const speed = Math.max(Math.abs(car.speed), car.spinSpeed || 0);
+    const accel = (speed - previous) / Math.max(.05, clock - last);
+    last = clock;
+    previous = speed;
+    const want = clamp(accel / 5 + Math.min(1, speed / 2) * (.12 + .28 * Math.min(1, speed / 30) ** 2), 0, 1);
+    load += (want - load) * .6;
+    const ratios = carRatios(kind);
+    shiftGear(box, speed, load, clock, first, ratios);
+    first = false;
+    const rpm = engineRPM(box, speed, load, ratios, 780);
+    const forward = car.speed >= 0 || car.spinSpeed > .5;
+    reading.index = speed < .5 ? 0 : !forward ? 1 : 3 + box.gear;
+    reading.gear = speed < .5 ? 'N' : !forward ? 'R' : 'D' + (box.gear + 1);
+    reading.rpm = Math.round(rpm / 50) * 50;
+    return reading;
+  };
+}

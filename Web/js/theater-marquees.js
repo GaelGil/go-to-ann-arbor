@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { Fn, smoothstep, mix, float, texture, attribute } from 'three/tsl';
+import { Fn, smoothstep, mix, float, texture, attribute, uniform } from 'three/tsl';
 import { GEO } from './city-geodata.js';
 import { REAL_BUILDINGS } from './building-geodata.js';
 import { groundHeight } from './terrain.js';
@@ -188,7 +188,7 @@ function michiganBlade(w, h, night) {
 // a face's material: its day look, and its night look glowing up as the lights come on (lo by day, hi at night)
 function faceMaterial(day, night = day, lo = 0.12, hi = 1.3, cut = false) {
   const mat = new THREE.MeshStandardNodeMaterial({ map: day, roughness: 0.5, transparent: cut, alphaTest: cut ? 0.5 : 0 });
-  mat.emissiveNode = Fn(() => texture(night).rgb.mul(mix(float(lo), float(hi), smoothstep(0.35, 1.3, cityUniforms.uInteriorGlow))))();
+  mat.emissiveNode = texture(night).rgb.mul(mix(uniform(lo), uniform(hi), smoothstep(0.35, 1.3, cityUniforms.uInteriorGlow)));
   return mat;
 }
 

@@ -2,9 +2,10 @@ import * as THREE from 'three/webgpu';
 import { Fn, float, vec2, vec3, vec4, attribute, varying, positionGeometry, positionWorld, cameraPosition, Discard, uniform, normalWorld, floor, fract, mod, abs, min, max,
   clamp, mix, step, smoothstep, dot, sin, pow, exp, normalize, reflect, fwidth, If } from 'three/tsl';
 import { log } from '../lamp-game.js';
-import { groundHeight } from './terrain.js';
 import { TIER } from './device-tier.js';
 import { cityUniforms } from './tsl-materials.js';
+import { shopLighting } from './shop-light.js';
+import { localReflections, shopGlass } from './street-reflections.js';
 import { polygonContains, polygonBoxOverlaps } from './building-collision.js';
 import { SHOP_TYPES, SHOP_CUISINES, SHOP, shopBays, shopOutlines, shopHour, shopOpenShares, bayDoorLeft, markBayRoom, shopLookOf } from './shop-types.js';
 import { shopKit, kitVariants, STYLES, FLOORS, WALLS, H0, D0, HT } from './shop-kits.js';
@@ -29,7 +30,8 @@ const REACH = 64; // rooms are drawn within this of the camera
 const GLASS = 46; // the glass is left out within this (it comes back in a dither over the 10 m before it)
 const FLOOR_Y = 0.23; // the floor above the ground the building stands on (the sidewalk's height at the door)
 const MIN_DEPTH = 4, MAX_DEPTH = 8, MIN_HALF = 2.4;
-const MIN_SHORT = 3.5; // a room cut short by another room or another building is kept down to this
+const MIN_SHORT = 3.5; // shortest room with an aisle for people
+const DISPLAY_DEPTH = 2.65; // a shallow window display in the remaining space
 const PHONE = TIER.name === 'phone';
 const BUDGET = TIER.name === 'full' ? { rooms: 72, people: 64, each: 6 } : TIER.name === 'light' ? { rooms: 56, people: 44, each: 5 } : { rooms: 36, people: 20, each: 3 };
 const STRIDE = 20; // floats a room: five vec4s (roomA..roomE below)
@@ -42,6 +44,7 @@ function prepare() {
   const bays = shopBays().slice().sort((a, b) => (b.own ? 1 : 0) - (a.own ? 1 : 0));
   const rooms = [], byRecord = new Map(), skipped = { narrow: 0, low: 0, shallow: 0, corner: 0, neighbour: 0 };
   const shortened = { corner: 0, neighbour: 0 };
+  const displays = [];
   const corners = (r, depth) => {
     const hw = r.halfW, d0 = -0.05, d1 = depth + 0.1;
     return [[-hw, d0], [hw, d0], [hw, d1], [-hw, d1]].map(([a, d]) => [r.x + r.ux * a + r.nx * d, r.z + r.uz * a + r.nz * d]);
@@ -82,15 +85,6 @@ function prepare() {
     const d0 = 0.15, d1 = depth + 0.05, mid = (d0 + d1) / 2;
     return list.some((poly) => polygonBoxOverlaps(poly, r.x + r.nx * mid, r.z + r.nz * mid, r.halfW - 0.12, (d1 - d0) / 2, r.ux, -r.uz));
   };
-  // The ground in front of a shop's own glass, the higher end of its bay: the storefront is drawn from the ground under
-  // it (tsl-materials.js), so the room behind sits on the same grade. A building's own ground is its highest anywhere
-  // round its outline, and on a hill (W Liberty's Evergreen Downtown) that put the room and its diners a storey up,
-  // over the shop's own windows
-  const frontGround = (bay, halfW, rec) => {
-    if (rec.ground == null) return 0;
-    const a = groundHeight(bay.x - bay.ux * halfW, bay.z - bay.uz * halfW), b = groundHeight(bay.x + bay.ux * halfW, bay.z + bay.uz * halfW);
-    return Math.min(rec.ground, Math.max(a, b) + 0.08);
-  };
   for (const bay of bays) {
     markBayRoom(bay, false);
     const rec = bay.record, name = SHOP_TYPES[bay.type];
@@ -102,7 +96,7 @@ function prepare() {
     const height = Math.min(HT, rec.height - 0.45);
     if (height < 2.5) { skipped.low++; continue; }
     const r = { bay, type: bay.type, name, kit, x: bay.x, z: bay.z, ux: bay.ux, uz: bay.uz, nx: bay.uz, nz: -bay.ux, halfW, height,
-      y: frontGround(bay, halfW, rec) + FLOOR_Y, wallRow: bay.row, col: bay.col };
+      y: (rec.ground ?? 0) - (bay.drop ?? 0) + FLOOR_Y, wallRow: bay.row, col: bay.col };
     // as deep as the building is behind it, across the whole bay
     let depth = 0;
     const inside = (a, d) => polygonContains(bay.polygon, r.x + r.ux * a + r.nx * d, r.z + r.uz * a + r.nz * d);
@@ -111,12 +105,20 @@ function prepare() {
       depth = d;
     }
     depth = Math.min(MAX_DEPTH, depth - 0.3);
-    if (depth < MIN_DEPTH) { skipped.shallow++; continue; }
+    if (depth < MIN_DEPTH) {
+      if (depth >= DISPLAY_DEPTH) displays.push({ r, depth, why: 'shallow' });
+      skipped.shallow++;
+      continue;
+    }
     // not into another building: its own outline was tested above, but a neighbour's may overlap it
     const near = others(r, rec);
     if (near.length && crossed(r, depth, near)) {
       while (depth >= MIN_SHORT && crossed(r, depth, near)) depth -= 0.25;
-      if (depth < MIN_SHORT) { skipped.neighbour++; continue; }
+      if (depth < MIN_SHORT) {
+        displays.push({ r, depth, why: 'neighbour' });
+        skipped.neighbour++;
+        continue;
+      }
       shortened.neighbour++;
     }
     // not into a room round the corner: this one is cut short, and then the one it runs into
@@ -132,7 +134,7 @@ function prepare() {
         if (overlaps(box, corners(o, d))) { cut.length = 0; cut.push(null); break; }
         cut.push([o, d]);
       }
-      if (cut[0] === null) { skipped.corner++; continue; }
+      if (cut[0] === null) { displays.push({ r, depth, why: 'corner' }); skipped.corner++; continue; }
       for (const [o, d] of cut) { o.depth = d; o.box = corners(o, d); shortened.corner++; }
       shortened.corner++;
     }
@@ -142,6 +144,27 @@ function prepare() {
     byRecord.set(rec, mates);
     rooms.push(r);
     markBayRoom(bay, true);
+  }
+  // Fit displays only after all full rooms are in place. Never shorten a
+  // neighbour or displace its patrons to make a display fit. Adjacent
+  // buildings can overlap slightly in the survey, even at a shop door.
+  if (localReflections) for (const { r, depth, why } of displays) {
+    const near = others(r, r.bay.record);
+    const adjacent = rooms.filter(o => r.wallRow !== o.wallRow && Math.abs(r.x - o.x) < 24 && Math.abs(r.z - o.z) < 24);
+    let d = Math.min(depth, MIN_SHORT - 0.05);
+    while (d >= DISPLAY_DEPTH) {
+      const box = corners(r, d);
+      if (!crossed(r, d, near) && !adjacent.some(o => overlaps(box, o.box))) {
+        r.depth = d;
+        r.box = box;
+        rooms.push(r);
+        markBayRoom(r.bay, true);
+        skipped[why]--;
+        break;
+      }
+      if (d === DISPLAY_DEPTH) break;
+      d = Math.max(DISPLAY_DEPTH, d - 0.25);
+    }
   }
   // each room's own choices: its door's side (the kit's door is on the left), its colors, the walls it shares
   const key = (row, col) => row * 64 + col, at = new Map(rooms.map((r) => [key(r.wallRow, r.col), r]));
@@ -154,7 +177,8 @@ function prepare() {
     r.light = style.light ?? look.light; r.day = style.day ?? look.day; r.night = style.night ?? look.night;
     r.floorKind = FLOORS[bay.variant && r.name === 'salon' ? 'checker' : style.floor];
     r.wallKind = WALLS[style.wall];
-    const same = (c) => { const o = at.get(key(r.wallRow, c)); return o && o.bay.sign === bay.sign ? o : null; };
+    // An open side also needs a continuous floor and back wall.
+    const same = (c) => { const o = at.get(key(r.wallRow, c)); return o && o.bay.sign === bay.sign && o.y === r.y && o.depth === r.depth ? o : null; };
     const before = same(bay.col - 1), after = same(bay.col + 1); // (to the left and right, seen from the street)
     // (the wall between them left out only while the room next door is drawn too: refresh)
     r.leftMate = r.mirror > 0 ? before : after;
@@ -208,8 +232,9 @@ const uNight = uniform(0); // 0 by day, 1 after dark
 const hash21 = (p) => fract(sin(dot(p, vec2(127.1, 311.7))).mul(43758.5453));
 const unpack = (v) => pow(vec3(floor(v.div(65536)), floor(mod(v, 65536).div(256)), mod(v, 256)).div(255), vec3(2.2));
 
-function createRoomMaterial() {
+function createRoomMaterial(field) {
   const mat = new THREE.MeshBasicNodeMaterial({ side: THREE.DoubleSide });
+  if (field) mat.addEventListener('dispose', field.dispose);
   // (drawn a hair in front of what shares its plane: a neighbour's wall built along the room's side wall, the same
   // plane to the centimetre, flickered through it, its windows and all. A constant bias only, and the side walls set
   // 3 cm in: a slope-scaled one pulled the ceiling's and side walls' front edges, seen edge-on from the sidewalk,
@@ -223,10 +248,13 @@ function createRoomMaterial() {
   const halfW = B.z, depth = B.w, height = Cc.x;
   const slot = aux.z;
   const is = (n) => step(abs(slot.sub(n)), 0.25);
+  // A shallow display has no aisle. Fit its depth as a whole, keeping
+  // front and back counters separate even where their anchors converge.
+  const fitted = p.z.add(aux.y.mul(depth.sub(D0)));
   const local = vec3(
     p.x.add(aux.x.mul(halfW.sub(H0))).add(is(5).sub(is(6)).mul(0.03)),
     p.y.sub(max(float(HT).sub(height), 0).mul(clamp(p.y.sub(2.0).div(HT - 2.0), 0, 1))),
-    p.z.add(aux.y.mul(depth.sub(D0))));
+    mix(p.z.mul(depth.div(D0)), fitted, step(MIN_SHORT, depth)));
   const hidden = max(is(5).mul(Cc.z), is(6).mul(Cc.w));
   const U = vec3(B.x, 0, B.y), N = vec3(B.y, 0, B.x.negate());
   mat.positionNode = mix(A.xyz.add(U.mul(local.x.mul(A.w))).add(vec3(0, 1, 0).mul(local.y)).add(N.mul(local.z)), A.xyz, hidden);
@@ -244,7 +272,9 @@ function createRoomMaterial() {
   const vColor = varying(attribute('color', 'vec3'), 'vShopColor');
   const vAux = varying(vec4(slot, aux.w, halfW, depth), 'vShopAux');
   const vState = varying(vec4(Cc.x, Cc.y, Ee.x, Ee.y), 'vShopState'); // height, open, its light by day and by night
-  const vKinds = varying(vec2(Ee.z, Ee.w), 'vShopKinds');
+  // The floor number is 0..4, leaving room for the light tile in the
+  // same attribute. The holiday decorations take their room's tile too.
+  const vKinds = varying(vec2(mod(Ee.z, 8), Ee.w), 'vShopKinds');
 
   mat.colorNode = Fn(() => {
     const s = vAux.x, glow = vAux.y, hw = vAux.z, dp = vAux.w;
@@ -313,7 +343,7 @@ function createRoomMaterial() {
     // light: from the ceiling's lamps (tops brighter than sides, undersides dark), darker into the corners and under
     // things, and the day falling in from the window
     const up = n.y.mul(0.5).add(0.5);
-    const shade = mix(float(0.6), float(1.0), up).mul(float(1).sub(abs(n.x).mul(0.1))).mul(mix(1.0, 0.86, clamp(z.div(dp), 0, 1)));
+    const shade = mix(float(0.46), float(1.0), up).mul(float(1).sub(abs(n.x).mul(0.1))).mul(mix(1.0, 0.82, clamp(z.div(dp), 0, 1)));
     const wallDist = min(hw.sub(abs(x)), dp.sub(z));
     const ao = float(1).toVar();
     ao.assign(mix(ao, mix(0.68, 1.0, smoothstep(0.0, 0.8, wallDist)), max(floorIs, ceilIs)));
@@ -321,17 +351,24 @@ function createRoomMaterial() {
       .mul(mix(0.78, 1.0, smoothstep(0.0, 0.7, mix(dp.sub(z), hw.sub(abs(x)), backIs)))), wallIs));
     ao.assign(mix(ao, mix(0.7, 1.0, smoothstep(0.0, 0.42, y)), max(fs(0), fs(3))));
     const open = vState.y;
-    const level = mix(vState.z, vState.w, uNight).mul(mix(mix(0.1, 0.04, uNight), 1.0, open));
+    const level = mix(vState.z, vState.w, uNight);
     const day = float(1).sub(uNight);
-    const daylight = cityUniforms.uSkyHorizonColor.mul(day).mul(exp(z.div(-2.6)))
-      .mul(max(n.z.negate(), 0).mul(0.5).add(up.mul(0.3)).add(0.3)).mul(0.62);
-    const raw = albedo.mul(vLight.mul(level).mul(shade).add(daylight)).mul(ao);
-    // (after dark a pale room would be a white-hot box in the street: its brightest eased down)
-    const lit = raw.div(raw.mul(uNight.mul(0.32)).add(1));
+    const inWindow = exp(z.div(-2.5));
+    const daylight = cityUniforms.uSkyHorizonColor.mul(day).mul(inWindow)
+      .mul(max(n.z.negate(), 0).mul(0.6).add(up.mul(0.3)).add(0.2)).mul(0.69);
+    const lamp = field ? field.sample(p, floor(Ee.z.div(8)), n) : shade.mul(0.5);
+    const indirect = shade.mul(mix(0.26, 0.41, uNight));
+    const pool = lamp.mul(mix(0.68, 1.1, uNight));
+    const on = indirect.add(pool).mul(level);
+    // Closed shops keep a little light in the display and much less
+    // at the back. Store hours still govern the fixtures and the staff.
+    const off = inWindow.mul(0.11).add(0.045).mul(shade);
+    const raw = albedo.mul(vLight.mul(mix(off, on, open)).add(daylight)).mul(ao);
+    const lit = raw.div(raw.mul(0.39).add(1));
     // what shines by itself: a lamp while the shop is open (2: all night)
     const always = step(1.75, glow);
     const gain = mix(clamp(glow, 1, 1.6), float(0.85), always);
-    const shine = albedo.mul(gain).mul(mix(1.15, 0.95, uNight)).mul(mix(0.04, 1.0, max(open, always)));
+    const shine = albedo.mul(gain).mul(mix(1.9, 1.55, uNight)).mul(mix(0.013, 1.0, max(open, always)));
     return vec4(mix(lit, shine, clamp(glow, 0, 1)), 1);
   })();
   return mat;
@@ -351,6 +388,7 @@ function createPaneMaterial() {
   const result = Fn(() => {
     const view = normalize(cameraPosition.sub(vWorld));
     const n = normalize(vOut);
+    if (localReflections) return shopGlass(cityUniforms, vWorld, n, view, vUV.x.div(1.82), vUV.y.add(0.18));
     const fres = pow(float(1).sub(abs(dot(view, n))).clamp(0, 1), 2.2);
     const r = reflect(view.negate(), n);
     const sky = mix(cityUniforms.uSkyHorizonColor, cityUniforms.uSkyTopColor, clamp(r.y.mul(1.6), 0, 1));
@@ -469,7 +507,8 @@ export function createShopInteriors(group) {
   if (PHONE) { cityUniforms.uShopGlass.value = 0; return idle; }
   const { rooms, grid } = prepare();
   if (!rooms.length) { cityUniforms.uShopGlass.value = 0; return idle; }
-  const roomMaterial = createRoomMaterial();
+  const field = localReflections ? shopLighting() : null;
+  const roomMaterial = createRoomMaterial(field);
   const kinds = new Map(); // name -> { mesh, buffer, array, count, cap }
   // (`holiday`: decorations, shop-holiday.js)
   function kindOf(name, holiday = false) {
@@ -491,7 +530,8 @@ export function createShopInteriors(group) {
     mesh.castShadow = mesh.receiveShadow = false;
     mesh.matrixAutoUpdate = false;
     group.add(mesh);
-    k = { mesh, g, buffer, array, count: 0, cap, kit };
+    const tile = field && !holiday ? field.add(kit.geometry) : 0;
+    k = { mesh, g, buffer, array, count: 0, cap, kit, tile };
     kinds.set(name, k);
     return k;
   }
@@ -637,7 +677,7 @@ export function createShopInteriors(group) {
       a[o + 4] = r.ux; a[o + 5] = r.uz; a[o + 6] = r.halfW; a[o + 7] = r.depth;
       a[o + 8] = r.height; a[o + 9] = open; a[o + 10] = r.hideLeft; a[o + 11] = r.hideRight;
       a[o + 12] = r.wall; a[o + 13] = r.floor; a[o + 14] = r.accent; a[o + 15] = r.light;
-      a[o + 16] = 1.7 * r.day; a[o + 17] = 1.15 * r.night; a[o + 18] = r.floorKind; a[o + 19] = r.wallKind;
+      a[o + 16] = r.day; a[o + 17] = r.night; a[o + 18] = r.floorKind + 8 * k.tile; a[o + 19] = r.wallKind;
       if (festive() || menorahNight()) for (const name of decorOf(r, k)) {
         const d = kindOf(name, true);
         if (d.count < d.cap) d.array.set(a.subarray(o, o + STRIDE), d.count++ * STRIDE);
@@ -645,7 +685,7 @@ export function createShopInteriors(group) {
       const q = nPanes++ * 8;
       paneArray[q] = r.x; paneArray[q + 1] = r.y - 0.05; paneArray[q + 2] = r.z; paneArray[q + 3] = r.bay.width;
       paneArray[q + 4] = r.ux; paneArray[q + 5] = r.uz; paneArray[q + 6] = Math.min(2.8, r.height - 0.15); paneArray[q + 7] = 0;
-      if (open && nPeople < BUDGET.people) {
+      if (open && r.depth >= MIN_SHORT && nPeople < BUDGET.people) {
         const spots = peopleFor(r, k, hour, weekend, BUDGET.people - nPeople);
         for (const sp of spots) {
           const id = r.bay.row * 100000 + r.bay.col * 1000 + sp.i;

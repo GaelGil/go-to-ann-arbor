@@ -10,6 +10,7 @@
 import * as THREE from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { BOATS, hullShape, seatsGeometry, gunwaleGeometry } from './boat-docks.js';
+import { riverTube, TUBE_SEAT } from './river-tube.js';
 
 const flat = (g) => { g.deleteAttribute('uv'); return g.index ? g.toNonIndexed() : g; };
 const TAU = Math.PI * 2;
@@ -129,14 +130,11 @@ export function buildOpenBoat(kind) {
 
 // a river tube: a fat black ring with its valve, the rider down in the hole with their legs over the front
 function buildTube(group, shadowed) {
-  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.5, 0.19, 16, 48).rotateX(Math.PI / 2).translate(0, 0.07, 0),
-    new THREE.MeshStandardNodeMaterial({ color: 0x18191b, roughness: 0.55 }));
-  const valve = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.014, 0.06, 8).rotateZ(Math.PI / 2).translate(-0.7, 0.07, 0.12),
-    new THREE.MeshStandardNodeMaterial({ color: 0x8a8d90, roughness: 0.35, metalness: 0.7 }));
-  group.add(ring, valve);
+  const { ring, recolor } = riverTube();
+  group.add(ring);
   shadowed();
-  const boat = { group, hull: ring, kind: 'tube', root: group, seat: new THREE.Vector3(0, 0.02, -0.18), chair: false, pov: { z: -0.08, y: 0.98 },
-    recolor: (hex) => ring.material.color.setHex(hex ?? 0x18191b) };
+  const boat = { group, hull: ring, kind: 'tube', root: group, seat: TUBE_SEAT, chair: false,
+    pov: { z: -.14, y: 1 }, recolor };
   boat.stroke = (k, dt, throttle, turn, effort, sprint, ripple) => tubeStroke(k, dt, throttle, turn, ripple);
   return boat;
 }
@@ -282,7 +280,7 @@ function tubeStroke(k, dt, throttle, turn, ripple) {
       y = 0.12 + 0.12 * Math.sin(Math.PI * f);
     }
     // resting on the tube
-    k.hands[i].set(s * (0.48 + 0.16 * amp), 0.24 + (y - 0.24) * amp, -0.12 + (z + 0.12) * amp);
+    k.hands[i].set(s * (.48 + .25 * amp), .27 + (y - .27) * amp, -.15 + (z + .15) * amp);
     wet += w * amp / 2;
     if (amp > 0.5 && (d > 0 ? was > 0.9 && u < 0.1 : was >= 0.5 && u < 0.5)) { ripple(s * 0.62, 0.15, 0.45); k.strokes++; k.strokeSide = s; }
   }

@@ -15,10 +15,48 @@ import {
   length,
   screenUV,
   screenSize,
-  int
+  textureSize,
+  fract,
+  abs
 } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
-import { boxBlur } from 'three/addons/tsl/display/boxBlur.js';
+
+// Filter the half-size GTAO texture directly. Passing the node itself to
+// boxBlur implicitly copies it to a full-size RGBA target first. Its noise
+// repeats every five texels, so integrate exactly that area per pixel.
+// In one dimension the weights at phase f are [1-f,1,1,1,1,f]. Combine
+// adjacent pairs with linear sampling for a 3x3 filter.
+function ambientVisibility(ao, depth) {
+  const map = ao.getTextureNode();
+  return Fn(() => {
+    const size = vec2(textureSize(map, 0)).toVar();
+    const phase = fract(screenUV.mul(size).sub(0.5)).toVar();
+    const base = screenUV.sub(phase.div(size));
+    const left = vec2(2).sub(phase), right = phase.add(1);
+    const offset = [vec2(1).div(left).sub(2), vec2(0.5), phase.div(right).add(2)];
+    const weight = [left, vec2(2), right];
+    const z = depth ? depth.sample(screenUV).level(0).r.toVar() : null;
+    let visible = float(0), total = float(0);
+    for (let y = 0; y < 3; y++) for (let x = 0; x < 3; x++) {
+      const at = base.add(vec2(offset[x].x, offset[y].y).div(size));
+      let w = weight[x].x.mul(weight[y].y);
+      if (z) {
+        // Depth is reversed. A relative test separates a foreground edge
+        // from the sky behind it without flattening the ground at a rake.
+        const dz = abs(depth.sample(at).level(0).r.sub(z));
+        const limit = max(z, 0.000001);
+        w = w.mul(smoothstep(limit.mul(0.048), limit.mul(0.18), dz).oneMinus()).toVar();
+      }
+      // This render target has no mipmaps. Keep sample() last because
+      // PassTextureNode.clone() would drop the custom UV on a level() call.
+      visible = visible.add(map.sample(at).r.mul(w));
+      total = total.add(w);
+    }
+    // No compatible neighbour (e.g. a thin wire) means no occlusion.
+    return z ? mix(1, visible.add(0.01).div(total.add(0.01)), smoothstep(0, 0.000001, z))
+      : visible.mul(1 / 25);
+  })();
+}
 
 // Scene-linear color grading and lens bloom, composed in the existing final render pass.
 
@@ -26,10 +64,10 @@ import { boxBlur } from 'three/addons/tsl/display/boxBlur.js';
 // Keep exposure restrained for ACES; stronger bloom stays selective so midtones retain their contrast.
 // Lamp: brighter than the original (the person found the game too dark), most of all after dark
 const LOOKS = {
-  golden:   { exposure: 1.42, contrast: 1.05, saturation: 1.08, balance: [1.045, 1.00, 0.955], bloom: 0.24, threshold: 1.30 },
-  midday:   { exposure: 1.2, contrast: 1.06, saturation: 0.97, balance: [1.015, 1.00, 0.985], bloom: 0.18, threshold: 1.45 },
-  twilight: { exposure: 1.85, contrast: 1.03, saturation: 1.08, balance: [1.025, 0.995, 1.015], bloom: 0.28, threshold: 1.20 },
-  midnight: { exposure: 2.1, contrast: 1.02, saturation: 1.06, balance: [0.985, 1.00, 1.035], bloom: 0.30, threshold: 1.15 }
+  golden:   { exposure: 1.35, contrast: 1.05, saturation: 1.02, balance: [1.055, 1.00, 0.95], bloom: 0.19, threshold: 1.42 },
+  midday:   { exposure: 1.02, contrast: 1.05, saturation: 0.96, balance: [1.02, 1.00, 0.98], bloom: 0.13, threshold: 1.60 },
+  twilight: { exposure: 1.90, contrast: 1.02, saturation: 1.02, balance: [1.015, 1.00, 1.045], bloom: 0.23, threshold: 1.30 },
+  midnight: { exposure: 2.15, contrast: 1.01, saturation: 1.01, balance: [0.985, 1.00, 1.035], bloom: 0.24, threshold: 1.25 }
 };
 
 function createPostProcessing(renderer, sceneColor, reflections, options = {}) {
@@ -43,12 +81,10 @@ function createPostProcessing(renderer, sceneColor, reflections, options = {}) {
   const saturation = uniform(1.0);
   const balance = uniform(new THREE.Vector3(1, 1, 1));
   const lit = max(sceneColor.rgb.add(reflections.rgb), vec3(0)).mul(exposure).mul(balance);
-  // Lamp: ambient occlusion (main.js, `options.ao`: GTAO at half size): its 5x5 noise averaged out over 5x5 of its
-  // texels, then laid on at three quarters, less on what's brightly lit (the sun's light isn't the sky's, which is
-  // what the occlusion takes away), before the glow so the glow follows it
+  // Attenuate skylight before bloom, leaving sunlit surfaces brighter.
   let exposed = lit;
   if (options.ao) {
-    const occlusion = boxBlur(options.ao, { size: int(2) }).r;
+    const occlusion = ambientVisibility(options.ao, options.depth);
     const litLuma = dot(lit, vec3(0.2126, 0.7152, 0.0722));
     exposed = lit.mul(mix(float(1), occlusion, float(0.75).mul(float(1).sub(smoothstep(0.5, 2.5, litLuma).mul(0.6)))));
   }
@@ -66,11 +102,15 @@ function createPostProcessing(renderer, sceneColor, reflections, options = {}) {
   }
 
   const outputNode = Fn(() => {
-    const color = (bloomPass ? exposed.add(bloomPass.rgb) : exposed).toVar();
+    // Trace only in the final pass. The bloom prefilter sees the original
+    // light sources, so their wet reflections don't bloom a second time.
+    const wet = options.wetStreet;
+    const surface = wet ? mix(exposed, wet.rgb.mul(exposure).mul(balance), wet.a) : exposed;
+    const color = (bloomPass ? surface.add(bloomPass.rgb) : surface).toVar();
     const luma = dot(color, vec3(0.2126, 0.7152, 0.0722)).toVar();
 
     // Gentle cool shadow / warm highlight separation; multiply rather than lifting the black level.
-    const shadows = mix(vec3(0.985, 1.0, 1.015), vec3(1), smoothstep(0.02, 0.60, luma));
+    const shadows = mix(vec3(0.98, 1.01, 1.045), vec3(1), smoothstep(0.015, 0.34, luma));
     const highlights = mix(vec3(1), vec3(1.035, 1.005, 0.965), smoothstep(0.60, 3.0, luma));
     color.mulAssign(shadows.mul(highlights));
 
@@ -80,6 +120,12 @@ function createPostProcessing(renderer, sceneColor, reflections, options = {}) {
     const chroma = max(max(color.r, color.g), color.b).sub(min(min(color.r, color.g), color.b));
     const vibrance = float(0.10).mul(float(1).sub(chroma.div(max(max(max(color.r, color.g), color.b), 0.0001))));
     color.assign(max(mix(vec3(gray), color, saturation.add(vibrance)), vec3(0)));
+
+    // Ease sunlit paint, stone and snow into ACES together, retaining their
+    // colour as the brightest channel rolls off. Leave the toe and middle grey
+    // alone. Highlights still light the bloom pass at their original energy.
+    const excess = max(max(color.r, color.g), color.b).sub(0.65).max(0);
+    color.mulAssign(excess.mul(0.25).add(1).reciprocal());
 
     // Normalize by the corner radius so the lens falloff remains subtle in portrait and landscape.
     const aspect = screenSize.x.div(screenSize.y);

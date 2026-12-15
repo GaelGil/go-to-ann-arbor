@@ -1,7 +1,10 @@
 import * as THREE from 'three/webgpu';
 import { WALL_KINDS } from './tsl-materials.js';
 import { polygonContains } from './building-collision.js';
+import { entryGrade, lowerFloors } from './entry-grade.js';
 import { shopWallRow, wallKey } from './shop-types.js';
+
+const whole = [{ end: 1, depth: 0 }];
 
 function partyWallHeight(record, a, b, neighbours) {
   const dx = b.x - a.x, dz = b.y - a.y, length = Math.hypot(dx, dz);
@@ -22,13 +25,13 @@ function partyWallHeight(record, a, b, neighbours) {
 }
 
 // One merged facade/roof mesh per 1 km cell. Explicit wall coordinates keep window bays metre-sized on any angle.
-function createBuildingFootprints(material, records, getNeighbours) {
+function createBuildingFootprints(material, records, getNeighbours, groundHeight) {
   const cells = new Map();
   records.forEach((record, index) => {
     if (!(record.height > 0)) return;
     const key = Math.floor(record.cx / 1000) + ',' + Math.floor(record.cz / 1000);
     let cell = cells.get(key);
-    if (!cell) cells.set(key, (cell = { positions: [], normals: [], indices: [], boxes: [], walls: [], ground: [], maxH: 0, records: [] }));
+    if (!cell) cells.set(key, (cell = { positions: [], normals: [], indices: [], boxes: [], walls: [], ground: [], entries: [], maxH: 0, records: [] }));
     cell.records.push(record);
     // Lamp: the building stands on `record.ground` (terrain.js); its storeys count from there, while `base` reaches
     // down below `record.minGround` on hillsides
@@ -36,7 +39,8 @@ function createBuildingFootprints(material, records, getNeighbours) {
     const height = record.height, base = Math.min(minG, g) - 0.4, top = g + height + 0.22, spanY = top - base;
     if (height > cell.maxH) cell.maxH = height;
     const seed = Math.floor(record.seed ?? index * 29) % 1000 + 0.1 + 0.8 * (record.tone ?? 0.5);
-    const neighbours = getNeighbours && height <= 60 ? getNeighbours(record) : [];
+    const neighbours = getNeighbours(record);
+    const canShareWall = height <= 60 && !material.facadeFrame && neighbours.length;
 
     for (const polygon of record.polygons) {
       const rings = [polygon.outer, ...(polygon.holes || [])].map((ring, i) => {
@@ -52,8 +56,7 @@ function createBuildingFootprints(material, records, getNeighbours) {
           const a = ring[j], b = ring[(j + 1) % ring.length];
           const dx = b.x - a.x, dz = b.y - a.y, width = Math.hypot(dx, dz);
           if (width === 0) continue;
-          const offset = cell.positions.length / 3;
-          const adjacentHeight = !i && neighbours.length ? partyWallHeight(record, a, b, neighbours) : 0;
+          const adjacentHeight = !i && canShareWall ? partyWallHeight(record, a, b, neighbours) : 0;
           // Lamp: a shop wall carries its shopfront's look (createStorefront) under the next kind: display windows and
           // frame color, (windows * 16 + frame) / 128
           const look = record.shopLook || 0;
@@ -67,27 +70,51 @@ function createBuildingFootprints(material, records, getNeighbours) {
           const kind = i ? WALL_KINDS.rear : adjacentHeight ? WALL_KINDS.lotLine
             : shopWall ? WALL_KINDS.shop + ((look >> 5 & 3) * 16 + (look >> 7 & 15)) / 128 - signRow : WALL_KINDS.front;
           const exposedHeight = adjacentHeight ? Math.max(0, top - adjacentHeight) : height;
+          const foyer = kind === WALL_KINDS.front ? entryGrade(a.x, a.y, -dz / width, dx / width,
+            width, g, top, material.facadePier ?? 0, material.facadeWindowWidth, neighbours, groundHeight) : null;
+          const centre = foyer ? Math.round(32767 * foyer.u / width) * (foyer.double ? -1 : 1) : 0;
+          const level = foyer ? Math.round(32767 * foyer.level / 32) : 0;
           // Match the positive-world-axis tangent used by the shared interior-map view ray.
           const reverse = (Math.abs(dz) >= Math.abs(dx) ? dz : dx) < 0;
-          cell.positions.push(a.x, base, a.y, b.x, base, b.y, a.x, top, a.y, b.x, top, b.y);
-          for (let k = 0; k < 4; k++) {
-            cell.normals.push(-dz / width, 0, dx / width);
-            // Footprint walls use the box's unused depth for the exposed height above adjoining roofs.
-            cell.boxes.push(width, height, exposedHeight, seed);
-            cell.walls.push(reverse ? 1 - k % 2 : k % 2, k < 2 ? spanY : 0, kind);
-            cell.ground.push(g);
+          const courses = kind === WALL_KINDS.front && record.facade !== 15
+            ? lowerFloors(a.x, a.y, -dz / width, dx / width, width, g, base, material, groundHeight) : null;
+          let start = 0;
+          for (const { end, depth } of courses ?? whole) {
+            const offset = cell.positions.length / 3;
+            for (let k = 0; k < 4; k++) {
+              const s = k % 2 ? end : start;
+              cell.positions.push(a.x + dx * s, k < 2 ? base : top, a.y + dz * s);
+              cell.normals.push(-dz / width, 0, dx / width);
+              // Box height counts full courses, including downhill ones.
+              // Its depth measures exposure above an adjoining roof.
+              cell.boxes.push(width, height + depth, exposedHeight, seed);
+              cell.walls.push(reverse ? 1 - s : s, k < 2 ? spanY : 0, kind);
+              cell.ground.push(g);
+              cell.entries.push(centre, level);
+            }
+            cell.indices.push(offset, offset + 1, offset + 2, offset + 2, offset + 1, offset + 3);
+            start = end;
           }
-          cell.indices.push(offset, offset + 1, offset + 2, offset + 2, offset + 1, offset + 3);
         }
       });
+      // Turn the rolled roofing with the long side of the building,
+      // including on the diagonal blocks and the punched-out courtyards.
+      let cs = 1, sn = 0, longest = 0;
+      for (let j = 0; j < rings[0].length; j++) {
+        const a = rings[0][j], b = rings[0][(j + 1) % rings[0].length];
+        const d = a.distanceTo(b);
+        if (d > longest) { longest = d; cs = (b.x - a.x) / d; sn = (b.y - a.y) / d; }
+      }
       const triangles = THREE.ShapeUtils.triangulateShape(rings[0], rings.slice(1));
       const points = rings.flat(), offset = cell.positions.length / 3;
       for (const p of points) {
         cell.positions.push(p.x, top, p.y);
         cell.normals.push(0, 1, 0);
         cell.boxes.push(1, height, height, seed);
-        cell.walls.push(0, 0, WALL_KINDS.front);
+        const x = p.x - record.cx, z = p.y - record.cz;
+        cell.walls.push(x * cs + z * sn, z * cs - x * sn, WALL_KINDS.front);
         cell.ground.push(g);
+        cell.entries.push(0, 0);
       }
       for (const [a, b, c] of triangles) cell.indices.push(offset + a, offset + c, offset + b);
     }
@@ -104,6 +131,9 @@ function createBuildingFootprints(material, records, getNeighbours) {
     geometry.setAttribute('box', new THREE.Float32BufferAttribute(cell.boxes, 4));
     geometry.setAttribute('facadeWall', new THREE.Float32BufferAttribute(cell.walls, 3));
     geometry.setAttribute('ground', new THREE.Float32BufferAttribute(cell.ground, 1));
+    // Normalized distance along the wall (negative for a pair of doors,
+    // zero if none), then signed threshold in units of 32 metres.
+    geometry.setAttribute('entry', new THREE.Int16BufferAttribute(cell.entries, 2, true));
     geometry.setIndex(cell.indices);
     geometry.computeBoundingSphere();
     const mesh = new THREE.Mesh(geometry, material);

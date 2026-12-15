@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
-import { attribute, float, vec3, floor, fract, abs, sin, exp, fwidth, mix, smoothstep, step, time } from 'three/tsl';
+import { attribute, float, vec3, floor, fract, abs, sin, exp, fwidth, mix, smoothstep, step, time,
+  varying, positionWorld, cameraPosition, length } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { cityUniforms } from './tsl-materials.js';
 import { BODY_SPECS } from './cars.js';
@@ -52,10 +53,12 @@ globalThis.__menorahWatch = setInterval(lookAtNight, 60e3);
 // it. Vertex `bulb`: meters along, -1..1 across, the string's colors (0 warm white, 1 many, 2 red and green, 3 ice)
 // ---------------------------------------------------------------------------------------------------------------------
 const SPACING = 0.32, HALF = 0.17;
-let stringMaterial = null;
-function lightStringMaterial() {
-  if (stringMaterial) return stringMaterial;
+const stringMaterials = new Map();
+function lightStringMaterial(reach = null) {
+  if (stringMaterials.has(reach)) return stringMaterials.get(reach);
   const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, fog: false });
+  // The front and back add light in either order.
+  m.forceSinglePass = true;
   const b = attribute('bulb', 'vec3');
   const u = b.x.div(SPACING), id = floor(u);
   const dx = fract(u).sub(0.5).mul(SPACING), dy = b.y.mul(HALF), r2 = dx.mul(dx).add(dy.mul(dy));
@@ -68,17 +71,30 @@ function lightStringMaterial() {
   const redGreen = mix(vec3(1.0, 0.08, 0.05), vec3(0.08, 0.85, 0.14), fract(id.mul(0.5)).mul(2));
   const pick = (n) => step(abs(style.sub(n)), float(0.5));
   // the far look: each string's average, where its bulbs are less than a pixel apart
-  const far = smoothstep(0.35, 1.1, fwidth(u));
+  const pixel = fwidth(u);
+  const far = smoothstep(0.32, 0.94, pixel);
   const each = warm.mul(pick(0)).add(many.mul(pick(1))).add(redGreen.mul(pick(2))).add(ice.mul(pick(3)));
   const mean = warm.mul(pick(0)).add(vec3(0.6, 0.42, 0.4).mul(pick(1))).add(vec3(0.56, 0.46, 0.1).mul(pick(2))).add(vec3(0.45, 0.63, 1.0).mul(pick(3)));
   const twinkle = sin(time.mul(1.3).add(h.mul(40))).mul(0.2).add(0.85);
-  const bulbGlow = exp(r2.div(-0.0008)).add(exp(r2.div(-0.0055)).mul(0.16)).mul(twinkle);
-  const farGlow = exp(b.y.mul(b.y).mul(-3.0)).mul(0.22);
+  // Integrate the hot centre across a pixel before it shrinks to a point.
+  // A constant peak on a subpixel Gaussian strobes as we drive past.
+  const size = pixel.mul(SPACING).min(0.18);
+  const spread = size.mul(size).mul(1 / 6).add(0.0008);
+  const bulbGlow = exp(r2.negate().div(spread)).mul(float(0.0008).div(spread))
+    .add(exp(r2.div(-0.0055)).mul(0.16)).mul(twinkle);
+  const farGlow = exp(b.y.mul(b.y).mul(-3.0)).mul(0.135);
   const night = mix(float(0.45), float(2.4), smoothstep(0.35, 1.3, cityUniforms.uInteriorGlow));
-  m.colorNode = mix(each.mul(bulbGlow), mean.mul(farGlow), far).mul(night);
+  // Only trees use the distance limit. All of their lights are warm white.
+  if (reach) {
+    const d = length(positionWorld.sub(cameraPosition));
+    const fade = varying(smoothstep(reach.mul(0.59), reach, d).oneMinus());
+    m.colorNode = warm.mul(mix(bulbGlow, farGlow, far)).mul(night).mul(fade);
+  } else {
+    m.colorNode = mix(each.mul(bulbGlow), mean.mul(farGlow), far).mul(night);
+  }
   m.name = 'HolidayLights';
   m.visible = on;
-  stringMaterial = m;
+  stringMaterials.set(reach, m);
   return m;
 }
 
@@ -279,7 +295,7 @@ function carDecorGroup(kind, deco) {
 
 onSeason((day) => {
   on = isFestive(day);
-  if (stringMaterial) stringMaterial.visible = on;
+  for (const m of stringMaterials.values()) m.visible = on;
   cityUniforms.uFestive.value = on ? 1 : 0;
   lookAtNight();
 });

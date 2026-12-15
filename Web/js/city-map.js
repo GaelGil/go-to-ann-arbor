@@ -1625,7 +1625,12 @@ class CityMapSystem {
       r.miniSize.w = r.miniCanvas.offsetParent ? r.miniCanvas.clientWidth : 0;
       r.miniSize.h = r.miniCanvas.clientHeight;
     }
-    if (!r.miniSize.w || !r.miniSize.h || document.body.classList.contains('hud-minimized')) return;
+    const ent = r.controllerManager.getActiveEntity();
+    const cockpit = r.controllerManager.viewInside && ent.cockpit;
+    if (!r.miniSize.w || !r.miniSize.h || document.body.classList.contains('hud-minimized')) {
+      if (cockpit) cockpit.radar(null);
+      return;
+    }
     const ctx = r.miniCtx;
     // Radar size in CSS pixels, backed at the device pixel ratio (crisp street names on HiDPI screens)
     const w = r.miniSize.w;
@@ -1639,7 +1644,6 @@ class CityMapSystem {
       r.miniCache = null;
     }
 
-    const ent = r.controllerManager.getActiveEntity();
     const px = ent.position.x;
     const pz = ent.position.z;
     // Ground-level radar shows ~800 m of the city; it zooms out as the camera climbs (helicopter)
@@ -1787,6 +1791,7 @@ class CityMapSystem {
     ctx.restore();
 
     ctx.restore();
+    if (cockpit) cockpit.radar(r.miniCanvas, now);
   }
 
   // =========================================================================

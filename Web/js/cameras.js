@@ -1,4 +1,6 @@
 import * as THREE from 'three/webgpu';
+import { driverView } from './cockpit-layout.js';
+import { coachView } from './bus-layout.js';
 import { TIER, XBOX } from './device-tier.js';
 import { groundHeight, riverbedHeight, stadiumGround, waterLevel, riverDepth } from './terrain.js';
 import { hot, log } from '../lamp-game.js';
@@ -45,6 +47,15 @@ const CAMERA_PRESETS = [
   { id: 'arbRiver',  name: 'Arb & Huron River',     category: 'scenic', fov: 46 },
   { id: 'drone',       name: 'Auto-Director Aerial',     category: 'scenic', fov: 50 }
 ];
+
+// Leave the landmarks and the drone in the camera menu. Cycling from
+// a fixed view returns to the player in either direction.
+const FOLLOW_CAMERAS = CAMERA_PRESETS.filter(p => p.category === 'follow').map(p => p.id);
+function nextFollowCamera(id, step = 1) {
+  const i = FOLLOW_CAMERAS.indexOf(id);
+  const n = FOLLOW_CAMERAS.length;
+  return i < 0 ? 'chase' : FOLLOW_CAMERAS[(i + step + n) % n];
+}
 
 class CameraSystem {
   static makeCamera() {
@@ -488,9 +499,29 @@ class CameraSystem {
     }
     if (!sc || sc.what !== what) {
       sc = this.swingCam = { what, t: 0 };
-      this.setFov(55);
+      this.setFov(what.covered ? 61 : 55);
     }
     sc.t += dt;
+    // The tall glass windbreaks are deliberately thin, so the usual
+    // building test would pass straight through them. Keep the camera
+    // in the open aisle, framing the bench and the departure board.
+    if (sit && what.covered) {
+      const bench = what.box?.obb;
+      const x = bench?.cx ?? ox, z = bench?.cz ?? oz;
+      const across = .46 + .42 * Math.sin(sc.t * .216 + .38);
+      const distance = 3.58 + .065 * Math.sin(sc.t * .38);
+      this._desiredPos.set(x + fx * distance + fz * across, what.baseY + 1.39, z + fz * distance - fx * across);
+      this._desiredLook.set(x + fz * .32, what.baseY + 1.33, z - fx * .32);
+      // Coming from first person or the far side, don't swing through
+      // the roof. Ease in from a normal approach across the sidewalk.
+      const front = (this.currentPos.x - x) * fx + (this.currentPos.z - z) * fz;
+      const ease = front > 1.5 ? 1 - Math.exp(-dt * 4.2) : 1;
+      this.currentPos.lerp(this._desiredPos, ease);
+      this.currentLookAt.lerp(this._desiredLook, ease);
+      this.camera.position.copy(this.currentPos);
+      this.camera.lookAt(this.currentLookAt);
+      return true;
+    }
     // looking about: two slow swings of the head that never quite repeat, and the eyes rising and falling a little
     const a = 0.45 * Math.sin(sc.t * 0.16) + 0.2 * Math.sin(sc.t * 0.41 + 1.3);
     const ca = Math.cos(a), sa = Math.sin(a);
@@ -661,7 +692,17 @@ class CameraSystem {
     this._desiredLook.set(lx, y + 1.2 * (1 - k) + 0.5, lz);
   }
 
+  // Traffic advances after the cameras, which it uses for culling. Latch
+  // the passenger to the very same transform sent to the bus mesh.
+  followBus() {
+    coachView(this.busFrame, true, this.currentPos, this.currentLookAt, this.orbitYawOffset, this.orbitPitchOffset, this._back || 0);
+    this.camera.position.copy(this.currentPos);
+    this.camera.lookAt(this.currentLookAt);
+    this.camera.updateMatrixWorld();
+  }
+
   update(dt, elapsed) {
+    this.busFrame = null;
     const entity = this.controllerManager.getActiveEntity();
     const desiredPos = this._desiredPos;
     const desiredLook = this._desiredLook;
@@ -693,6 +734,13 @@ class CameraSystem {
     const ahead = entity.heading + back;
     // heard from inside (audio-sources.js: no electric car's warning hum from the driver's seat)
     this.controllerManager.viewInside = this.activePresetId === 'pov';
+    // Clear the driver's head while keeping the headliner and side
+    // glass inside the frustum. Restore the street lens on exit.
+    const near = entity.cockpit && this.controllerManager.viewInside && !back ? .142 : .35;
+    if (this.camera.near !== near) {
+      this.camera.near = near;
+      this.camera.updateProjectionMatrix();
+    }
 
     if (this.updateOverride(dt)) return;
     if (this.updateJumpCam(entity, dt)) return;
@@ -746,9 +794,31 @@ class CameraSystem {
       }
 
       case 'pov': {
+        if (entity.cockpit) {
+          entity.chassisPivot.updateWorldMatrix(true, false);
+          driverView(entity.cockpit.layout, entity.chassisPivot.matrixWorld, desiredPos, desiredLook,
+            this.orbitYawOffset, this.orbitPitchOffset, back);
+          break;
+        }
+        if (entity.train && this.controllerManager.railways.cabView(
+          entity.train, desiredPos, desiredLook, this.orbitYawOffset, this.orbitPitchOffset, back
+        )) break;
+        if (entity.special === 'bus' || entity.onBus) {
+          const pivot = entity.chassisPivot;
+          if (pivot) pivot.updateWorldMatrix(true, false);
+          const frame = pivot?.matrixWorld || entity.busFrame;
+          if (frame) {
+            if (entity.onBus) this.busFrame = frame;
+            coachView(frame, !!entity.onBus, desiredPos, desiredLook, this.orbitYawOffset, this.orbitPitchOffset, back);
+            break;
+          }
+        }
         let fwdOffset = 0.35;
         let eyeY = 1.68;
-        if (entity.type === 'car') {
+        if (entity.type === 'person' && entity.sitting) {
+          fwdOffset = .136;
+          eyeY = entity.sitting.hipY + .765 * (entity.rig?.s ?? 1);
+        } else if (entity.type === 'car') {
           fwdOffset = 0.55;
           eyeY = 1.52;
         } else if (entity.type === 'cyclist') {
@@ -940,6 +1010,9 @@ class CameraSystem {
       this.currentLookAt.lerp(desiredLook, k);
     }
 
+    if (entity.train && this.activePresetId === 'chase') {
+      entity.train.roofFollow(this.currentPos, this.currentLookAt, this.orbitYawOffset, back);
+    }
     this.camera.position.copy(this.currentPos);
     this.camera.lookAt(this.currentLookAt);
     this.feel(entity, dt, elapsed);
@@ -992,4 +1065,4 @@ live.accept((next, { changed }) => {
   for (const system of systems) system.setCameraPreset(system.activePresetId);
 });
 
-export { CAMERA_PRESETS, CameraSystem };
+export { CAMERA_PRESETS, FOLLOW_CAMERAS, nextFollowCamera, CameraSystem };

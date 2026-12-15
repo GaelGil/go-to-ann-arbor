@@ -1,6 +1,9 @@
 import * as THREE from 'three/webgpu';
 import { positionWorld, normalWorld, cameraPosition, vertexColor, mx_noise_float, smoothstep, step, mix, max, abs, floor, fract, float, vec3, color, attribute, clamp, texture, uniform } from 'three/tsl';
 import { builder, groundOf, strips, landmarkGlass } from './campus-landmarks.js';
+import { plazaGlass } from './landmark-glass.js';
+import { buildDepot } from './depot.js';
+import { localReflections, shopGlass } from './street-reflections.js';
 import { REAL_BUILDINGS } from './building-geodata.js';
 import { polygonContains } from './building-collision.js';
 import { groundHeight } from './terrain.js';
@@ -32,7 +35,7 @@ import { log } from '../lamp-game.js';
 //   under them (no walls, so you can walk under them).
 // - Ann Arbor District Library downtown: tan brick and precast, bronze window bands between brick piers, a deep fascia,
 //   the Fifth Ave entrance's two-storey glass bay under a thin canopy on posts.
-// - Tower Plaza: the 26-storey brown brick tower, windows in vertical strips, and its rooftop penthouse.
+// - Tower Plaza: the new glass wall, mullions, lobby and entrance canopy.
 // - The Gandy Dancer (1886): the Michigan Central depot in rough fieldstone with red sandstone arches, a red hipped
 //   roof, its round tower and the platform porch along the tracks.
 // - Huron High School (1969, Lane, Riebe, Weiland): three storeys of brown brick under a concrete fascia, its round
@@ -1544,7 +1547,17 @@ function towerPlaza(B, T) {
   B.prism(r, g - 2, Y(5), CONCRETE);
   // the curtain wall: the glass a hair inside the mullions, a spandrel line each floor
   B.prism(insetRing(r, 0.3), Y(5), Y(h - 1.2), [0.2, 0.25, 0.27]);
-  for (const e of edgesOf(r)) T.ebox(e, 0, e.L, Y(5), Y(h - 1.2), -0.06, 0, TP_GLASS, B.glass);
+  // The room grid must follow the real mullions, including along the
+  // walls running in reverse. One sheet per wall over the solid core.
+  const panes = B.plaza = { pos: [], col: [], windows: [] };
+  for (const e of edgesOf(r)) {
+    const along = Math.sign(Math.abs(e.tx) > Math.abs(e.tz) ? e.tx : e.tz);
+    const height = h - 6.2;
+    const P = (x, y) => [e.ax + e.tx * x, Y(5 + y), e.az + e.tz * x];
+    const a = [0, 0], b = [e.L, 0], c = [e.L, height], d = [0, height];
+    B.quad(panes, P(...a), P(...b), P(...c), P(...d), TP_GLASS);
+    for (const [x, y] of [a, b, c, a, c, d]) panes.windows.push(0.75 + x * along, y);
+  }
   for (let y = 5 + 3.05; y < h - 1.5; y += 3.05) T.band(r, Y(y - 0.06), Y(y + 0.06), TP_MULL, 0.04);
   for (const e of edgesOf(r)) {
     for (let u = 0.75; u < e.L - 0.3; u += 1.5) T.ebox(e, u - 0.04, u + 0.04, Y(5), Y(h - 1.2), 0, 0.08, TP_MULL);
@@ -1672,36 +1685,13 @@ function gandyDancer(B, T) {
 // The Amtrak station (1983), just west of the Gandy Dancer: one storey of variegated brown brick, the waiting room's
 // floor-to-ceiling windows toward Depot St, a band of clerestory glass under a black metal roof that cantilevers out
 // on deep eaves, and a long canopy along the platform on the tracks' side.
-const BROWN_BRICK = [[0.42, 0.27, 0.2], [0.36, 0.23, 0.17], [0.47, 0.31, 0.22]];
-const BLACK_METAL = [0.07, 0.075, 0.08];
 const DARK_FRAME = [0.12, 0.12, 0.13];
-function amtrakStation(B, T) {
-  const s = surveyAt(429, -903);
-  if (!s) return null;
-  const r = s.ring, g = groundOf(r) - 0.2, Y = (y) => g + y;
-  B.prism(r, g - 1, Y(0.4), BROWN_BRICK[1]);
-  T.walls(r, Y(0.4), Y(3.4), BROWN_BRICK[0]);
-  // the brick's mix of tones, course by course
-  for (const e of edgesOf(r)) {
-    for (let y = 0.5, k = 0; y < 3.3; y += 0.32, k++) T.ebox(e, 0, e.L, Y(y), Y(y + 0.08), 0, 0.02, BROWN_BRICK[k % 3]);
-    // the clerestory: a band of glass all round where the walls meet the roof
-    T.ebox(e, 0.3, e.L - 0.3, Y(3.4), Y(4.1), -0.15, -0.1, GLASS, B.glass);
-    for (let u = 0.3; u <= e.L - 0.29; u += 1.5) T.ebox(e, u - 0.05, u + 0.05, Y(3.4), Y(4.1), -0.16, -0.06, DARK_FRAME);
-  }
-  // the waiting room's tall windows and the doors, on the street side
-  const front = edgeFacing(r, -0.44, 0.9), mid = front.L / 2;
-  T.ebox(front, mid - 7, mid + 7, Y(0.4), Y(3.3), 0.02, 0.06, GLASS, B.glass);
-  for (let u = mid - 7; u <= mid + 7.01; u += 1.75) T.ebox(front, u - 0.06, u + 0.06, Y(0.4), Y(3.3), 0.02, 0.12, DARK_FRAME);
-  T.ebox(front, mid - 7, mid + 7, Y(3.2), Y(3.35), 0.02, 0.14, DARK_FRAME);
-  // the black roof floating over the clerestory, out over deep eaves, its low hip and the fascia's edge
-  const eave = insetRing(r, -2.2);
-  B.prism(eave, Y(4.1), Y(4.45), BLACK_METAL, BLACK_METAL);
-  T.slope(eave, Y(4.45), 4, Y(5.4), BLACK_METAL);
-  // the platform canopy along the tracks: a black roof on slim posts
-  const back = edgeFacing(r, 0.44, -0.9);
-  T.ebox(back, -14, back.L + 14, Y(3.5), Y(3.75), 2.2, 6.5, BLACK_METAL);
-  for (let u = -12; u <= back.L + 12; u += 6) T.ebox(back, u - 0.1, u + 0.1, g - 0.3, Y(3.5), 5.8, 6, DARK_FRAME);
-  return { s, maxY: Y(5.4) };
+function amtrakStation(B, T, group) {
+  const station = surveyAt(429, -903);
+  if (!station) return null;
+  return buildDepot(group, B, station, surveyAt(394, -934), {
+    cityUniforms, seatAt, inShop, solidBox, wallColliders, polyCollider
+  });
 }
 
 // Huron High School (1969) on Fuller Rd: the survey's one outline of its pods, spine and wings, three storeys of
@@ -2554,11 +2544,28 @@ function clothMaterial() {
   m.colorNode = vertexColor();
   return m;
 }
-// shop windows' glass, that you see into (on the Xbox a dark tint that glows at night)
+// Keep the view through the doors on both sides, including on the Xbox.
 function shopWindowGlass() {
-  const m = new THREE.MeshStandardNodeMaterial({ color: 0xa8bcc4, roughness: 0.04, metalness: 0.55, side: THREE.DoubleSide,
-    transparent: !XBOX, opacity: XBOX ? 1 : 0.2, depthWrite: XBOX });
-  if (XBOX) m.emissiveNode = color(0xffd7a0).mul(mix(float(0.02), float(0.5), smoothstep(0.35, 1.3, cityUniforms.uInteriorGlow)));
+  // Hinged leaves and the actual cut-out panes see the same street
+  // as the painted shopfronts. Let the room show through when
+  // looking straight in, with sky at the grazing angles.
+  if (localReflections && !XBOX) {
+    const m = new THREE.MeshBasicNodeMaterial({ transparent: true, side: THREE.DoubleSide, depthWrite: false });
+    const view = cameraPosition.sub(positionWorld).normalize();
+    const pane = positionWorld.x.mul(normalWorld.z).sub(positionWorld.z.mul(normalWorld.x)).div(1.52);
+    const reflected = shopGlass(cityUniforms, positionWorld, normalWorld, view, pane, attribute('paneRise', 'float'));
+    m.colorNode = reflected.rgb;
+    m.opacityNode = reflected.a.mul(.796);
+    m.forceSinglePass = true;
+    return m;
+  }
+  // One unlit, single pass for the lower tiers. A little sky on the
+  // glass near the frames and only a light tint looking straight in.
+  const m = new THREE.MeshBasicNodeMaterial({ transparent: true, side: THREE.DoubleSide, depthWrite: false });
+  const grazing = normalWorld.dot(cameraPosition.sub(positionWorld).normalize()).abs().clamp().oneMinus().pow(3);
+  m.colorNode = mix(color(0x6a848d), cityUniforms.uSkyHorizonColor, .61);
+  m.opacityNode = grazing.mul(.452).add(.091);
+  m.forceSinglePass = true;
   return m;
 }
 function washMaterial() {
@@ -2577,11 +2584,13 @@ function blockMaterial(rock) {
   const y = positionWorld.y.div(0.2032), row = floor(y);
   const u = along.div(0.4064).add(row.mul(0.5));
   const near = float(1).sub(smoothstep(12, 40, positionWorld.distance(cameraPosition))).mul(step(abs(n.y), 0.5));
-  const joint = max(step(fract(y), rock ? 0.06 : 0.04), step(fract(u), rock ? 0.03 : 0.02)).mul(near);
-  const tone = mx_noise_float(vec3(floor(u), row, 1.5)).mul(rock ? 0.08 : 0.025).mul(near).add(1);
+  // Joint height and width, block variation and mortar contrast.
+  const finish = uniform(rock ? new THREE.Vector4(0.06, 0.03, 0.08, 0.38) : new THREE.Vector4(0.04, 0.02, 0.025, 0.1));
+  const joint = max(step(fract(y), finish.x), step(fract(u), finish.y)).mul(near);
+  const tone = mx_noise_float(vec3(floor(u), row, 1.5)).mul(finish.z).mul(near).add(1);
   const lump = mx_noise_float(vec3(along.mul(8), positionWorld.y.mul(8), 2.5)).mul(0.13)
-    .add(mx_noise_float(vec3(along.mul(26), positionWorld.y.mul(26), 7.5)).mul(0.07)).mul(rock).mul(near).add(1);
-  m.colorNode = vertexColor().mul(tone).mul(lump).mul(float(1).sub(joint.mul(rock ? 0.38 : 0.1)));
+    .add(mx_noise_float(vec3(along.mul(26), positionWorld.y.mul(26), 7.5)).mul(0.07)).mul(uniform(rock)).mul(near).add(1);
+  m.colorNode = vertexColor().mul(tone).mul(lump).mul(joint.mul(finish.w).oneMinus());
   return m;
 }
 
@@ -3989,6 +3998,12 @@ function shopMeshes(B, group, prefix, all = false) {
   const mesh = (m, mat, name, shadow = true) => {
     if (!m.pos.length) return null;
     const geo = new THREE.BufferGeometry();
+    if (m === B.see && localReflections && !XBOX) {
+      // While the pane is still in world space, before the door is hinged.
+      const rise = new Float32Array(m.pos.length / 3);
+      for (let i = 0; i < rise.length; i++) rise[i] = m.pos[3 * i + 1] - groundHeight(m.pos[3 * i], m.pos[3 * i + 2]);
+      geo.setAttribute('paneRise', new THREE.BufferAttribute(rise, 1));
+    }
     geo.setAttribute('position', new THREE.Float32BufferAttribute(m.pos, 3));
     geo.setAttribute('color', new THREE.Float32BufferAttribute(m.col, 3));
     geo.computeVertexNormals();
@@ -4231,7 +4246,7 @@ function buildWalkIns(group, specs = []) {
   // as the lines it lies inside of, { planes: [[nx, nz, d]] (inside where nx x + nz z <= d), y0, y1 }
   function shelters() {
     const out = [];
-    for (const s of shops) for (const r of s.sp.rooms) {
+    for (const s of shops) for (const r of s.sp.awnings || s.sp.rooms) {
       const pts = [];
       for (let i = 0; i < r.ring.length; i += 2) pts.push([r.ring[i], r.ring[i + 1]]);
       pts.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
@@ -4247,7 +4262,9 @@ function buildWalkIns(group, specs = []) {
         if (nx * (cx - a[0]) + nz * (cz - a[1]) > 0) { nx = -nx; nz = -nz; }
         return [nx, nz, nx * a[0] + nz * a[1] + 0.35];
       });
-      out.push({ planes, y0: r.floor - 1, y1: r.ceil + 0.6 });
+      const xs = pts.map(p => p[0]), zs = pts.map(p => p[1]);
+      out.push({ planes, y0: r.floor - 1, y1: r.ceil + 0.6,
+        x0: Math.min(...xs), x1: Math.max(...xs), z0: Math.min(...zs), z1: Math.max(...zs) });
     }
     return out;
   }
@@ -4263,7 +4280,7 @@ function buildMoreLandmarks(group, colliders, seats = [], walkIns = []) {
   B.knocks = [];
   B.pave = [];
   for (const [name, make] of MODELS) {
-    const made = make(B, T);
+    const made = make(B, T, group);
     if (!made) continue;
     for (const { s, maxY, open, colliders: own } of [].concat(made)) {
       // the first strip carries the survey block it replaces (an open shed's strip is only a post's footprint; a model
@@ -4337,6 +4354,12 @@ function buildMoreLandmarks(group, colliders, seats = [], walkIns = []) {
     mesh(B.glass, M.glass, 'MoreLandmarksGlass'),
     mesh(B.brick, M.brick, 'MoreLandmarksBrick'),
     mesh(B.aoGlass, M.aoGlass, 'MoreLandmarksClearGlass'));
+  if (B.plaza) {
+    const tower = mesh(B.plaza, plazaGlass(), 'TowerPlazaGlass');
+    tower.geometry.setAttribute('windowMeters', new THREE.Float32BufferAttribute(B.plaza.windows, 2));
+    tower.castShadow = false;
+    group.add(tower);
+  }
   // Yost's glass, its night lighting in an attribute of its own (no shadow: the frames round it cast that)
   if (B.yost.pos.length) {
     const yg = mesh(B.yost, yostGlass(), 'YostGlass');

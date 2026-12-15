@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { spillwayPlan, buildDam } from './argo-dam.js';
 import { color, normalViewGeometry, positionLocal, time, vec3, mix, smoothstep, positionGeometry, positionWorld, mx_noise_float } from 'three/tsl';
 
 // The Argo Cascades: the old millrace beside Argo Dam, rebuilt in 2012 as a channel of nine drops of about a foot each
@@ -76,8 +77,33 @@ const HEAD = 0;
 // The dam's wall: along the top of the dam from the pond's west shore to the channel's head, then down the channel's
 // side to below the trail's bridge, between the pond's water (to its north, at the pond's level) and the river below.
 const WALL_END = 54;
-const DAM = [[156, -1251]];
-for (let s = HEAD; s <= WALL_END; s += 3) { const g = segAt(s), [x, z] = along(s); DAM.push([x - g.tz * (HALF + 0.2), z + g.tx * (HALF + 0.2)]); }
+const sidePoint = s => {
+  const [x, z] = along(s), { tx, tz } = segAt(s);
+  return [x - tz * (HALF + .2), z + tx * (HALF + .2)];
+};
+const DAM = [[156, -1251], sidePoint(HEAD), sidePoint(WALL_END)];
+export const ARGO = spillwayPlan(DAM);
+
+// Both short mapped trail bridges end in the widened channel. Extend
+// the decks onto their approach paths without extending the excavation
+// under them (terrain.js digs only along the original bridge spans).
+export function cascadeCrossing(points) {
+  if (points.length !== 2) return null;
+  const match = (x, z, u, v) => {
+    const a = Math.hypot(points[0][0] - x, points[0][1] - z) < .25 ? 0 : 1;
+    const b = points[1 - a];
+    return Math.hypot(points[a][0] - x, points[a][1] - z) < .25 && Math.hypot(b[0] - u, b[1] - v) < .25;
+  };
+  if (match(280.7, -1232.9, 283.2, -1238.2)) {
+    return { seat: .315, pts: [[275.1, -1220.05], [280.7, -1232.9], [283.2, -1238.2], [285.3, -1242.3], [287.76, -1250.48]] };
+  }
+  if (match(610.94, -1094.89, 629.69, -1081.1)) {
+    return { b2b: true, seat: .287, pts: [[605.83, -1098.25], [616.58, -1090.74], [624.05, -1085.25],
+      [631.08, -1080.57], [634.68, -1078.57], [637.08, -1077.45]] };
+  }
+  return null;
+}
+
 const damHit = { side: 0, dist: Infinity };
 // how far south of the wall's line (x, z) is (negative to its north), and how far from its ends' span
 function damSide(x, z) {
@@ -86,18 +112,32 @@ function damSide(x, z) {
     const [ax, az] = DAM[i], [bx, bz] = DAM[i + 1], dx = bx - ax, dz = bz - az, l = Math.hypot(dx, dz);
     const t = ((x - ax) * dx + (z - az) * dz) / (l * l), tc = Math.max(0, Math.min(1, t));
     const dist = Math.hypot(x - ax - dx * tc, z - az - dz * tc);
-    if (dist < damHit.dist) { damHit.dist = dist; damHit.side = (-(x - ax) * dz + (z - az) * dx) / l; damHit.off = t < 0 || t > 1; }
+    if (dist < damHit.dist) {
+      // The outside of the elbow belongs to the pond too. Clamping
+      // both segments there used to cut a narrow trough in the water.
+      damHit.dist = dist;
+      damHit.side = Math.sign((z - az) * dx - (x - ax) * dz) * dist;
+      damHit.off = (i === 0 && t < 0) || (i === DAM.length - 2 && t > 1);
+    }
   }
   return damHit;
 }
 const nearDam = (x, z) => x > 150 && x < 300 && z > -1310 && z < -1215;
+export function nearDamWall(x, z, r, downstream = 0) {
+  const pad = r + downstream;
+  if (x < DAM[0][0] - pad || x > DAM.at(-1)[0] + pad || z < DAM[0][1] - pad || z > DAM.at(-1)[1] + pad) return false;
+  const d = damSide(x, z);
+  return d.dist < (d.side > 0 ? pad : r);
+}
 const onWall = (x, z) => { if (!nearDam(x, z)) return false; const d = damSide(x, z); return !d.off && d.side > 0 && d.side < 2.0; };
 // how much (x, z) is the pond's, north of the wall (0-1)
 function pondSide(x, z) {
   if (!nearDam(x, z)) return 0;
   const d = damSide(x, z);
-  if (d.off) return 0;
-  return smooth(0.6, 0.2, d.side) * smooth(45, 30, -d.side);
+  // Let the blend die on the dry west bank, rather than cutting
+  // straight across the water at the end of the wall's projection.
+  if (d.off && x > 162) return 0;
+  return smooth(1.48, .42, d.side) * smooth(45, 30, -d.side) * smooth(150, 156, x);
 }
 function weightOf(h) {
   return smooth(HALF + 3, HALF + 0.5, h.dist) * smooth(HEAD - 10, HEAD - 3, h.s) * smooth(LENGTH + 14, LENGTH + 2, h.s);
@@ -113,7 +153,14 @@ function profile(s) {
 // The water's level at (x, z) given the river's own there: the channel's steps where it is
 function cascadeLevel(x, z, level) {
   if (!inBox(x, z)) return level;
-  const h = locate(x, z), w = weightOf(h);
+  const h = locate(x, z);
+  let w = weightOf(h);
+  // Confine the whole change in level to the concrete. Previously
+  // the channel's bank blend continued a metre out beyond its face.
+  if (nearDam(x, z)) {
+    const d = damSide(x, z);
+    if (!d.off && d.dist < 3.2 && d.side > .15) w *= smooth(1.48, .42, d.side);
+  }
   if (w > 0) level += (profile(h.s) - level) * w;
   const p = pondSide(x, z) * (1 - w); // the channel keeps its own steps
   return p > 0 ? level + (POND - level) * p : level;
@@ -266,6 +313,9 @@ function cascadeBanks(lift, waterLevel, riverbedHeight, water, woods) {
   for (let z = -1290; z < -1030; z += step) for (let x = 194; x < 660; x += step) {
     const { s, dist } = locate(x + step / 2, z + step / 2);
     if (s < HEAD - 5 || s > LENGTH + 5 || dist < 4 || dist > 30) continue;
+    // The face below the dam is bare riprap. Keep the lawn on the
+    // high side and leave the bank material exposed at its toe.
+    if (s < WALL_END - 2 && nearDamWall(x + 1, z + 1, 7) && damSide(x + 1, z + 1).side > 0) continue;
     vertex(x, z); vertex(x, z + step); vertex(x + step, z);
     vertex(x + step, z); vertex(x, z + step); vertex(x + step, z + step);
   }
@@ -279,13 +329,7 @@ function cascadeBanks(lift, waterLevel, riverbedHeight, water, woods) {
 
 // Sedges on the wet margin and smaller tussocks higher up. Use a separate
 // seed so adding plants never moves the existing rocks.
-function plantCascadeBanks(group, { waterLevel, riverbedHeight, onTrail, dormant, wind, bank, lift, otherBanks = [] }) {
-  let seed = 12127;
-  const rand = () => {
-    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
-    return seed / 4294967296;
-  };
-  const turn = Math.PI * 2;
+export function bankClumps(rand, dormant, wind) {
   // A tapered blade turns out from its root, then bows at the tip. Shade
   // the tuft as a whole, with dark bases and pale backlit tips on both faces.
   const tuft = (tall) => {
@@ -333,6 +377,17 @@ function plantCascadeBanks(group, { waterLevel, riverbedHeight, onTrail, dormant
   const gust = time.mul(1.8).sub(positionLocal.xz.dot(wind.dir).mul(0.82)).sin();
   const sway = gust.mul(wind.strength).mul(tip).mul(tip).mul(0.042);
   mat.positionNode = positionLocal.add(vec3(sway.mul(wind.dir.x), 0, sway.mul(wind.dir.y)));
+  return { tuft, mat };
+}
+
+function plantCascadeBanks(group, { waterLevel, riverbedHeight, onTrail, dormant, wind, bank, lift, otherBanks = [] }) {
+  let seed = 12127;
+  const rand = () => {
+    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  const turn = Math.PI * 2;
+  const { mat, tuft } = bankClumps(rand, dormant, wind);
 
   // Find each waterline on the carved ground; the outside bends widen
   // considerably. Leave openings at weirs, walls and along the B2B tread.
@@ -469,7 +524,7 @@ function onWeirRocks(x, z) {
 // What's drawn: the weirs' rocks (the white water and its waves are the water's own, tsl-materials.js). `waterLevel` is terrain.js's, with the steps in it.
 // ---------------------------------------------------------------------------------------------------------------------
 
-function buildCascades(group, waterLevel, riverbedHeight, onTrail) {
+function buildCascades(group, waterLevel, riverbedHeight, onTrail, weather) {
   let seed = 20120525; // the same rocks every time
   const random = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
   const root = new THREE.Group();
@@ -518,6 +573,19 @@ function buildCascades(group, waterLevel, riverbedHeight, onTrail) {
       }
     }
   }
+  // Break up the scoured banks that poke above the low pool at the
+  // foot of the training wall. Leave the navigable water clear.
+  const oldSeed = seed;
+  for (let s = .5; s < WALL_END; s += .64) {
+    for (let d = 2.15; d < 8; d += .66) {
+      const [x, , z] = ARGO.wing.at(s + .42 * random(), 0, d + .43 * random());
+      const y = riverbedHeight(x, z), rise = y - waterLevel(x, z);
+      if (rise < -.22 || rise > 1.11 || onTrail(x, z, .65)) continue;
+      const size = .31 + random() * .36;
+      places.push([x, y + .015, z, size, random() * Math.PI * 2]);
+    }
+  }
+  seed = oldSeed;
   const rockMat = new THREE.MeshStandardNodeMaterial({ roughness: 0.92 });
   // Darker wet stone near the water, with a paler, rough limestone cap.
   const dry = smoothstep(0.05, 0.54, positionGeometry.y);
@@ -537,26 +605,9 @@ function buildCascades(group, waterLevel, riverbedHeight, onTrail) {
   rocks.castShadow = rocks.receiveShadow = true;
   root.add(rocks);
 
-  // The dam's wall (DAM), its top a little over the pond, down past the river below
-  const wall = [];
-  for (let i = 0; i + 1 < DAM.length; i++) {
-    const [ax, az] = DAM[i], [bx, bz] = DAM[i + 1], l = Math.hypot(bx - ax, bz - az), tx = (bx - ax) / l, tz = (bz - az) / l;
-    wall.push([(ax + bx) / 2 - tz, (az + bz) / 2 + tx, Math.atan2(tx, tz), l + 0.3]);
-  }
-  const top = POND + 0.4, bottom = OUTLET - 2;
-  const walls = new THREE.InstancedMesh(new THREE.BoxGeometry(1.9, top - bottom, 1),
-    new THREE.MeshStandardNodeMaterial({ color: 0x8e8a80, roughness: 0.9 }), wall.length);
-  walls.name = 'CascadeHeadWall';
-  wall.forEach(([x, z, yaw, len], i) => {
-    q.setFromEuler(e.set(0, yaw, 0));
-    m.compose(new THREE.Vector3(x, (top + bottom) / 2, z), q, new THREE.Vector3(1, 1, len));
-    walls.setMatrixAt(i, m);
-  });
-  walls.castShadow = walls.receiveShadow = true;
-  root.add(walls);
-
+  buildDam(root, ARGO, POND, waterLevel, weather);
   group.add(root);
-  return { rocks: places.length, wall: wall.length };
+  return { rocks: places.length, wall: ARGO.spans.length };
 }
 
 export { plantCascadeBanks, cascadeBanks, buildCascades, carveCascades, inCascades, pondDraw, chuteNear, CASCADE_ENTRY, CASCADE_START, CASCADE_FOOT, cascadeGaps, cascadeLevel, cascadeDepth, cascadeCurrent, cascadeWaveLift, nearDrop, onWeirRocks, DROPS as CASCADE_DROPS, CASCADE_WAVES };

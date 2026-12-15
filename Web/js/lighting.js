@@ -6,11 +6,9 @@ import {
   vec3,
   vec4,
   uniform,
-  time,
   texture,
   mix,
   fog,
-  pmremTexture,
   positionWorld,
   cameraPosition,
   length,
@@ -32,67 +30,47 @@ import { cityUniforms } from './tsl-materials.js';
 import { groundHeight } from './terrain.js';
 import { hot } from '../lamp-game.js';
 import { TIER } from './device-tier.js';
+import { cloudLayer, cloudDrift, cloudUV, CLOUD_SCALE } from './clouds.js';
 import { weatherPreset } from './weather.js';
 import { setClockPreset } from './game-clock.js';
 
-// Periodic cloud heights and fine erosion in RG, the slopes of the cloud
-// tops in BA. Computed once so a changing sun can light the same banks of
-// cumulus without tracing a volume for every pixel of a reflection.
-function cloudField() {
-  const n = 512, data = new Uint8Array(n * n * 4);
-  let seed = 4171;
-  const rand = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
-  const values = Float32Array.from({ length: 256 * 256 }, () => rand() * 2 - 1);
-  const noise = (u, v, size) => {
-    const x = u * size, y = v * size, ix = Math.floor(x), iy = Math.floor(y);
-    const a = ix & (size - 1), b = (ix + 1) & (size - 1);
-    const p = (iy & (size - 1)) * 256, q = ((iy + 1) & (size - 1)) * 256;
-    const dx = x - ix, dy = y - iy;
-    const s = dx * dx * (3 - 2 * dx), t = dy * dy * (3 - 2 * dy);
-    return (values[p + a] * (1 - s) + values[p + b] * s) * (1 - t)
-      + (values[q + a] * (1 - s) + values[q + b] * s) * t;
-  };
-  const byte = (x) => Math.min(255, Math.max(0, Math.round(x * 255)));
-  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
-    const k = (j * n + i) * 4, u = i / n, v = j / n;
-    const x = u + noise(u, v, 8) * 0.017, z = v + noise(v, u, 16) * 0.008;
-    // Rounded billows with a scalloped outline, in clusters of different sizes.
-    let d = 2;
-    const cx = Math.floor(x * 24), cz = Math.floor(z * 24);
-    for (let a = cx - 1; a <= cx + 1; a++) for (let b = cz - 1; b <= cz + 1; b++) {
-      const h = ((a + 24) % 24 + ((b + 24) % 24) * 24) * 2;
-      const dx = x * 24 - a - 0.5 - 0.43 * values[h], dz = z * 24 - b - 0.5 - 0.43 * values[h + 1];
-      d = Math.min(d, dx * dx + dz * dz);
-    }
-    const patch = noise(x, z, 4) * 0.21 + noise(x, z, 8) * 0.19 + noise(x, z, 16) * 0.12;
-    const ripple = noise(x, z, 32) * 0.52 + noise(u, v, 64) * 0.3 + noise(u, v, 128) * 0.18;
-    data[k] = byte(0.5 + patch + (0.21 - d) * 0.34 + ripple * 0.082);
-    data[k + 1] = byte(0.5 + ripple * 0.58);
+class CitySunNode extends SunLightNode {
+  setupDirect(builder) {
+    const direct = super.setupDirect(builder);
+    if (this.light.transmission) direct.lightColor = direct.lightColor.mul(this.light.transmission);
+    return direct;
   }
-  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
-    const k = (j * n + i) * 4;
-    const dx = data[(j * n + (i + 2) % n) * 4] - data[(j * n + (i + n - 2) % n) * 4];
-    const dz = data[(((j + 2) % n) * n + i) * 4] - data[(((j + n - 2) % n) * n + i) * 4];
-    data[k + 2] = byte(0.5 - dx / 110);
-    data[k + 3] = byte(0.5 - dz / 110);
-  }
-  const map = new THREE.DataTexture(data, n, n);
-  map.wrapS = map.wrapT = THREE.RepeatWrapping;
-  map.magFilter = THREE.LinearFilter;
-  map.minFilter = THREE.LinearMipmapLinearFilter;
-  map.generateMipmaps = true;
-  map.needsUpdate = true;
-  return map;
+}
+
+function cloudTransmission(field, cover, density) {
+  const sun = cityUniforms.uSkySunDir;
+  const projected = sun.xz.mul(CLOUD_SCALE).div(sun.y.max(0.08));
+  const height = texture(field, cloudUV(positionWorld.xz, projected)).level(1.75).r;
+  const thickness = height.sub(0.99).add(cover.mul(0.94));
+  // Thick overcast already dims the sunlight in the weather preset.
+  const shadow = smoothstep(-0.08, 0.17, thickness).mul(density).mul(smoothstep(0.57, 0.89, cover).oneMinus());
+  return shadow.mul(-0.72).add(1);
+}
+
+// The limit of the aerial perspective and the bottom of the sky dome must
+// agree along *each* viewing ray. A blurred environment map has a different
+// horizon, and lags as the sun moves between bakes. Bake just two colours per
+// change of weather, then use the same scattering lobe on land and sky.
+function sunLobe(ray) {
+  const c = max(ray.dot(cityUniforms.uSkySunDir), 0);
+  const c2 = c.mul(c);
+  return c2.mul(c2);
 }
 
 function cloudLight(field, ray, sun, cover, density, sky, bright) {
   const haze = smoothstep(0.02, 0.31, ray.y);
-  const plane = ray.xz.mul(0.115).div(ray.y.max(0.055));
-  const drift = vec2(0.00053, 0.00019).mul(time);
-  const u = plane.add(drift).add(vec2(0.147, 0.235));
-  const fine = texture(field, u.mul(3.6).sub(drift.mul(0.9))).g.sub(0.5);
+  // Fade into the distance before the projection reaches its clamp. Holding
+  // the texture coordinates still above the horizon left vertical streaks.
+  const plane = ray.xz.mul(CLOUD_SCALE).div(ray.y.max(0.022));
+  const u = cloudUV(cameraPosition.xz, plane);
+  const fine = texture(field, u.mul(3.6).sub(cloudDrift.mul(0.9))).g.sub(0.5);
   const storm = smoothstep(0.58, 0.96, cover);
-  const threshold = float(0.99).sub(cover.mul(0.94)).sub(fine.mul(0.22)).sub(storm.mul(0.09));
+  const threshold = float(0.99).sub(cover.mul(0.94)).sub(fine.mul(0.18)).sub(storm.mul(0.09));
   const noon = smoothstep(0.08, 0.77, sun.y);
   const sunlit = mix(vec3(2.8, 1.09, 0.54), vec3(1.86, 1.78, 1.63), noon)
     .mul(smoothstep(-0.07, 0.18, sun.y)).mul(storm.mul(-0.82).add(1));
@@ -106,23 +84,29 @@ function cloudLight(field, ray, sun, cover, density, sky, bright) {
   let through = float(1), scatter = vec3(0);
   for (let i = 0; i < 6; i++) {
     const h = i / 5;
-    const pos = u.add(plane.mul((h - 0.5) * 0.12));
+    const pos = u.add(plane.mul((h - 0.5) * 0.18));
     const shape = texture(field, pos);
-    const depth = shape.r.sub(threshold).sub((h - 0.3) ** 2 * 0.26);
+    const depth = shape.r.sub(threshold).sub((h - 0.38) ** 2 * 0.46);
     const optical = smoothstep(-0.045, 0.135, depth).mul(density).mul(1.32).min(0.98);
     const litSide = shape.ba.sub(0.5).dot(sun.xz).mul(1.6).add(h * 0.81 + 0.2).clamp();
     const ahead = texture(field, pos.add(lightStep)).r.sub(threshold);
     const shadow = smoothstep(0.02 + h * 0.15, 0.28 + h * 0.15, ahead);
-    const beam = litSide.mul(shadow.mul(-0.78).add(1)).add(towards.pow(10).mul(depth.mul(-4).add(1).max(0)).mul(0.66));
-    const light = fill.mul(depth.mul(-1.1).add(1).max(0.52)).add(sunlit.mul(beam));
+    const beam = litSide.mul(shadow.mul(-0.85).add(1)).add(towards.pow(10).mul(depth.mul(-4).add(1).max(0)).mul(0.73));
+    const light = fill.mul(depth.mul(-1.48).add(1).max(0.42)).add(sunlit.mul(beam));
     scatter = scatter.add(light.mul(through.mul(optical)));
     through = through.mul(optical.oneMinus());
   }
   const alpha = through.oneMinus();
-  const aerial = haze.mul(0.78).add(0.22).mul(smoothstep(0.012, 0.08, ray.y)).mul(smoothstep(0, 0.1, cover));
+  const aerial = haze.mul(0.64).add(0.36).mul(smoothstep(0.026, 0.125, ray.y)).mul(smoothstep(0, 0.1, cover));
+  // A thin upper layer of wind-sheared ice catches light above the billows.
+  const high = plane.mul(vec2(0.72, 2.6)).add(cloudDrift.mul(0.48)).add(cameraPosition.xz.mul(0.000012));
+  const veil = texture(field, high);
+  const ice = smoothstep(0.5, 0.89, veil.r.add(veil.g.sub(0.5).mul(0.26)))
+    .mul(aerial).mul(storm.oneMinus()).mul(0.21);
+  const upper = mix(sky, fill.add(sunlit.mul(0.54)).mul(bright), ice);
   // (scaled with the sky's exposure: at night the sky's sun stands where the moon is, high up, and clouds lit by it
   // as by day glowed white against the dark)
-  return sky.mul(alpha.mul(aerial).oneMinus()).add(scatter.mul(aerial).mul(bright));
+  return upper.mul(alpha.mul(aerial).oneMinus()).add(scatter.mul(aerial).mul(bright));
 }
 
 // Lamp: the lighting systems made, kept through a change of this file (lamp-game.js, "Changes while it's played"), so
@@ -138,23 +122,23 @@ const systems = (live.data.systems ??= new Set());
 const TIME_PRESETS = {
   golden: {
     id: 'golden',
-    sunDir: new THREE.Vector3(-0.75, 0.58, 0.31).normalize(),
-    sunColor: 0xffca92,
-    sunIntensity: 5.8,
-    hemiSky: 0x9abbe6,
-    hemiGround: 0xc88a62, // Warm terracotta / limestone upward canyon bounce
-    hemiIntensity: 1.75,
+    sunDir: new THREE.Vector3(-0.86, 0.34, 0.37).normalize(),
+    sunColor: 0xffbd81,
+    sunIntensity: 5.6,
+    hemiSky: 0x9bbde1,
+    hemiGround: 0xc28763,
+    hemiIntensity: 1.72,
     skyTop: 0x2c568c,
-    skyHorizon: 0xebd1b5,
+    skyHorizon: 0xf1c69d,
     fogColor: 0xdcc5ae,
     fogDensity: 0.00024,
     interiorGlow: 0.48,
     roadWetness: 0.28,
     envIntensity: 0.54,
     canyonBounce: 0.52,
-    turbidity: 8.0,
-    rayleigh: 2.8,
-    mieCoefficient: 0.008,
+    turbidity: 6.8,
+    rayleigh: 2.5,
+    mieCoefficient: 0.0065,
     mieDirectionalG: 0.88,
     cloudCoverage: 0.43,
     cloudDensity: 0.54,
@@ -170,9 +154,9 @@ const TIME_PRESETS = {
     sunIntensity: 6.3,
     // (Lamp: the shade under the street trees lit more and less blue: midday's tree shadow on the asphalt read near
     // navy, three stops under the sun, where the town's shaded streets are a mid grey a stop and a half under it)
-    hemiSky: 0xdcdedf,
-    hemiGround: 0xb89678, // Warm sunlit masonry & pavement bounce
-    hemiIntensity: 2.0,
+    hemiSky: 0xc5d4e5,
+    hemiGround: 0xb6977c,
+    hemiIntensity: 1.85,
     skyTop: 0x3468a8,
     skyHorizon: 0xd6e3ee,
     fogColor: 0xcfdbe6,
@@ -181,8 +165,8 @@ const TIME_PRESETS = {
     roadWetness: 0.08,
     envIntensity: 0.45,
     canyonBounce: 0.58,
-    turbidity: 4.6, // a Michigan summer's light haze: the sky pales toward the horizon without going white
-    rayleigh: 2.0,
+    turbidity: 3.8,
+    rayleigh: 2.15,
     mieCoefficient: 0.0055,
     mieDirectionalG: 0.86,
     cloudCoverage: 0.43,
@@ -374,9 +358,9 @@ class LightingSystem {
 
     // Register SunLight with either supported Three.js light-node API.
     if (SunLight.registerNode) {
-      SunLight.registerNode(SunLightNode);
+      SunLight.registerNode(CitySunNode);
     } else if (renderer && renderer.library) {
-      renderer.library.addLight(SunLightNode, SunLight);
+      renderer.library.addLight(CitySunNode, SunLight);
     }
 
     this.scene.fog = new THREE.FogExp2(0xdcc5ae, 0.00024);
@@ -399,25 +383,32 @@ class LightingSystem {
     this.sky.cloudCoverage.value = 0.36;
     this.sky.cloudDensity.value = 0.38;
     this.sky.cloudElevation.value = 0.52;
-    const clouds = TIER.name === 'full' || TIER.name === 'light' ? cloudField() : null;
-    this.cloudCover = clouds ? uniform(0.36) : this.sky.cloudCoverage;
+    const clouds = cloudLayer?.field;
+    this.cloudCover = cloudLayer?.cover ?? this.sky.cloudCoverage;
     if (clouds) this.sky.cloudCoverage.value = 0;
 
     // Calibrate SkyMesh raw radiance (EE=1000 * 0.04) into standard exposure=1.0 HDR range
     this.uSkyExposure = uniform(0.148);
     this.uNightFactor = uniform(0.0);
+    this.uHazeBack = uniform(new THREE.Color());
+    this.uHazeSun = uniform(new THREE.Color());
     this.uNightSkyColor = uniform(new THREE.Color(0x0b1528));
     const rawSkyNode = this.sky.material.colorNode;
     this.sky.material.colorNode = Fn(() => {
       const ray = normalize(positionWorld.sub(cameraPosition));
       const altitude = ray.y;
       const horizon = smoothstep(0.0, 0.38, altitude).oneMinus();
-      const dayCol = rawSkyNode.rgb.mul(this.uSkyExposure).mul(mix(vec3(0.74, 0.87, 1.0), vec3(1.0), horizon));
+      const dayCol = rawSkyNode.rgb.mul(this.uSkyExposure).mul(mix(vec3(0.60, 0.81, 1.0), vec3(1.0), horizon));
       // Use the preset's twilight colour low in the sky. It fades up into a darker zenith.
       const dusk = mix(this.uNightSkyColor, cityUniforms.uSkyHorizonColor.mul(0.58), horizon.mul(horizon));
       const day = clouds ? cloudLight(clouds, ray, normalize(this.sky.sunPosition), this.cloudCover, this.sky.cloudDensity, dayCol, this.uSkyExposure.div(0.145).min(1.1).mul(this.uNightFactor.mul(-0.8).add(1))) : dayCol;
       const finalSky = mix(day, dusk, this.uNightFactor);
-      return vec4(finalSky, float(1.0));
+      const lobe = sunLobe(ray);
+      const air = mix(this.uHazeBack, this.uHazeSun, lobe);
+      // Keep the bright core of a low sun. The raised sun never dips
+      // below nine degrees while its disc is visible.
+      const clear = smoothstep(0.0, 0.17, altitude);
+      return vec4(mix(air, finalSky, clear), float(1.0));
     })();
 
     // In reversedDepthBuffer mode ([1..0]), camera.far is z = 0.0 (whereas SkyMesh defaults to z = w)
@@ -442,6 +433,7 @@ class LightingSystem {
 
     // Two-cascade sunlight points from its position toward the origin; no target object is needed.
     this.sunLight = new SunLight(0xffca92, 5.8);
+    if (clouds) this.sunLight.transmission = cloudTransmission(clouds, this.cloudCover, this.sky.cloudDensity);
     this.sunLight.position.copy(TIME_PRESETS.golden.sunDir);
     this.sunLight.castShadow = true;
     // its far cascade drawn every other frame (shadow-cadence.js)
@@ -464,9 +456,8 @@ class LightingSystem {
 
     this.applyPreset('golden');
 
-    // Sky-matched aerial perspective (replaces the flat FogExp2 colour): distant surfaces fade into the baked sky
-    // radiance just above the horizon in their view direction (sun glow included), through an exponential haze layer
-    // so helicopter / observatory views stay clearer than the horizon.
+    // A density profile keeps streets visible looking down from the air,
+    // while the distant countryside disappears into the sky.
     this.uFogDensity = uniform(TIME_PRESETS.golden.fogDensity);
     this.uFogHeight = uniform(900.0);
     // under the river (set each frame by main.js): 0 above the water, 1 with the camera under it
@@ -479,8 +470,6 @@ class LightingSystem {
     const toFrag = positionWorld.sub(cameraPosition);
     const dist = length(toFrag);
     const dir = toFrag.div(max(dist, 0.001));
-    const horizonDir = normalize(vec3(dir.x, max(dir.y, 0.015), dir.z));
-    const skyColor = pmremTexture(this.envRenderTarget.texture, horizonDir, float(0.0)).rgb;
     // Mean haze density exp(-y / H) along the ray between the fragment and the camera
     const H = this.uFogHeight;
     const ya = max(positionWorld.y, 0.0);
@@ -492,8 +481,15 @@ class LightingSystem {
     const tau = this.uFogDensity.mul(dist).mul(meanDensity);
     // under the water the Huron's murk closes in within a few metres, greener near, darker deep
     const murk = min(float(1.0), float(0.85).mul(float(1.0).sub(exp(dist.mul(-0.018)))));
-    const air = float(1.0).sub(exp(tau.mul(tau).negate()));
-    return fog(mix(skyColor, this.uUnderColor, this.uUnder), mix(air, murk, this.uUnder));
+    // Aerial perspective needs to separate adjacent blocks, too. A purely
+    // quadratic falloff left the first kilometre of streets equally clear.
+    // Forward scattering catches the low sun across a long view, with very
+    // little veiling across the street or inside a room.
+    const forward = sunLobe(dir);
+    const veil = smoothstep(14, 110, dist).mul(forward.mul(0.62).add(0.72));
+    const air = exp(tau.mul(tau.add(veil)).negate()).oneMinus();
+    const scatter = mix(this.uHazeBack, this.uHazeSun, forward);
+    return fog(mix(scatter, this.uUnderColor, this.uUnder), mix(air, murk, this.uUnder));
   }
 
   bakeEnvironmentMap() {
@@ -552,6 +548,16 @@ class LightingSystem {
 
     this.scene.fog.color.setHex(p.fogColor);
     this.scene.fog.density = p.fogDensity;
+    const cover = THREE.MathUtils.smoothstep(p.cloudCoverage, 0.53, 0.96);
+    const day = 1 - p.nightFactor;
+    // The light over the city is still visible when only the moon is up.
+    const night = THREE.MathUtils.smoothstep(p.nightFactor, 0.47, 0.86);
+    const sunward = this.uHazeSun.value.setHex(p.skyHorizon);
+    const air = this.uHazeBack.value.copy(this.scene.fog.color)
+      .lerp(this.hemiLight.color, 0.65 * day * (1 - cover))
+      .lerp(sunward, night * 0.88).multiplyScalar(0.62 + 0.04 * day);
+    sunward.multiplyScalar(0.64 + 0.64 * day)
+      .lerp(air, cover * 0.88 + (1 - cover) * p.nightFactor * 0.42);
     if (this.uFogDensity) this.uFogDensity.value = p.fogDensity;
     // the river's murk lit as the sky is: the haze's colour through green-brown water
     if (this.uUnderColor) this.uUnderColor.value.setHex(p.fogColor).multiply(UNDER_TINT);

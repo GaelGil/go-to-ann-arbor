@@ -4,7 +4,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { log, save, load } from '../lamp-game.js';
 import { groundHeight, drapeGeometry, drawOver } from './terrain.js';
 import { AIRPORT } from './airport-data.js';
-import { color as tslColor, smoothstep } from 'three/tsl';
+import { materialColor, smoothstep, uniform } from 'three/tsl';
 import { treeWind, cityUniforms } from './tsl-materials.js';
 import {
   buildHelicopterBodyGeometry, buildHelicopterMainRotorGeometry, buildHelicopterTailRotorGeometry, createLoftedHelicopterMaterial
@@ -1164,7 +1164,7 @@ function createAirport(group) {
     if (!geos.length) return;
     const m = new THREE.MeshStandardNodeMaterial({ color, roughness: 0.3 });
     // lit from dusk to dawn, as the field's lights are: dark lenses by day (the city's glow, lighting.js)
-    m.emissiveNode = tslColor(color).mul(strength).mul(smoothstep(0.5, 1.1, cityUniforms.uInteriorGlow));
+    m.emissiveNode = materialColor.rgb.mul(uniform(strength)).mul(smoothstep(0.5, 1.1, cityUniforms.uInteriorGlow));
     const geo = merged(geos);
     if (!geo) return;
     const mesh = new THREE.Mesh(geo, m);

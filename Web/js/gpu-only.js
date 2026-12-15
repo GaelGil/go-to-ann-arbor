@@ -20,7 +20,7 @@ export function keepUndrawnArrays(on) { keepUndrawn = on; }
 // to share the corners that are the same in every attribute, with an index: a flat-shaded box's 36 corners become 24,
 // a smooth surface's far fewer. Hashed on the attributes' bits in a table of its own (no strings), so it's quick.
 // Answers the new geometry, or null where it isn't worth it (or can't be: an index already, not all plain floats).
-function compactVertices(g) {
+export function compactVertices(g) {
   if (g.index || Object.keys(g.morphAttributes || {}).length) return null;
   const names = Object.keys(g.attributes), attrs = names.map((k) => g.attributes[k]);
   if (!attrs.length || attrs.some((a) => a.isInterleavedBufferAttribute || a.isInstancedBufferAttribute || !(a.array instanceof Float32Array) || a.array.length !== a.count * a.itemSize)) return null;

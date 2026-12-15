@@ -7,6 +7,8 @@ import { MOTO_SPECS } from './motorcycles.js';
 import { createContactShadowMaterial } from './tsl-materials.js';
 import { createVehicleHeadlight, placeVehicleHeadlight } from './vehicle-lights.js';
 import { dumpTruckGeo, TRUCK_WHEELS } from './road-work.js';
+import { outfitBuses } from './bus-finish.js';
+import { DRIVER, busDriver, fleetNumber } from './bus-layout.js';
 import { BUS_SPEC, BUS_PAINT, buildLoftedBusBodyGeometry, buildBusSignGeometry, buildBusWheelGeo, createBusWheelMaterial, createLoftedBusMaterial } from './bus.js';
 import {
   ROLLBACK, rollbackCab, rollbackGeo, rollbackSpots, piece, box, cyl, rod, merge, lofted, truckTyre, SHINE, PAINT, GLOSS,
@@ -379,7 +381,7 @@ const paintBus = (state, hex) => {
 };
 // its body and signs on `body`, its wheels on `wheelsTo` (each in a pivot of its own, to steer, when `wheels` is
 // given for them); its busState
-function busParts(hex, body, wheelsTo = body, wheels = null) {
+function busParts(hex, body, wheelsTo = body, wheels = null, number = 0) {
   const S = BUS_SPEC, state = new THREE.InstancedBufferAttribute(new Float32Array(4), 4);
   paintBus(state, hex);
   // (one of its own, sharing the model's vertices: only its state is its own)
@@ -395,6 +397,9 @@ function busParts(hex, body, wheelsTo = body, wheels = null) {
   shell.castShadow = shell.receiveShadow = true;
   const signs = new THREE.InstancedMesh(own(GEO.busSigns ??= buildBusSignGeometry()), busSignMaterial(), 1);
   body.add(shell, signs);
+  const coach = outfitBuses(body, 1);
+  coach.state.setW(0, (wheels ? 1 : -1) * (number || fleetNumber(hex === BUS_PAINT.um)));
+  body.userData.busMotion = coach.state;
   const wm = createBusWheelMaterial();
   for (const sx of [-1, 1]) for (const z of [S.wheelZ, -S.wheelZ]) {
     const tire = new THREE.Mesh(GEO[`bw${sx}`] ??= buildBusWheelGeo(sx), wm);
@@ -468,10 +473,14 @@ function createSpecialEntity(look, root, reuseLights, roadWorkMat) {
     if (kind === 'wrecker') lightbar = { lit: add(tinted(GEO.wbLit ??= beaconGeo(true, R.roof + 0.07, (R.cabBack + R.cabFront) / 2 - 0.2, 1.7), 0xffffff), new THREE.MeshBasicNodeMaterial({ vertexColors: true })),
       dark: add(tinted(GEO.wbDark ??= beaconGeo(false, R.roof + 0.07, (R.cabBack + R.cabFront) / 2 - 0.2, 1.7), 0xffffff)), top: R.roof + 0.2, z: (R.cabBack + R.cabFront) / 2 - 0.2 };
   } else if (kind === 'bus') {
-    const state = busParts(hex, chassisPivot, root, wheels);
+    const state = busParts(hex, chassisPivot, root, wheels, look.style);
     lamp = { headlight: BUS_SPEC.headlight, zFront: BUS_SPEC.zFront };
     // (its brake lamps lit from the driving as a car's are, controllers.js updateCar: busStep)
-    extra = { busState: state, carState: { value: new THREE.Vector4() } };
+    const seat = new THREE.Group();
+    seat.position.set(DRIVER.x, DRIVER.y, DRIVER.z);
+    chassisPivot.add(seat);
+    extra = { busState: state, carState: { value: new THREE.Vector4() },
+      cab: { seat, pose: busDriver(), motion: chassisPivot.userData.busMotion } };
   } else {
     add(tinted(GEO.buggy ??= buggyGeo(), hex));
     const B = BUGGY, arms = [];
@@ -548,6 +557,12 @@ function stepSpecial(c, dt, cm) {
 }
 // The bus's brake lamps: lit braking or standing, as traffic.js lights a bus's
 function busStep(c) {
+  const m = c.cab.motion;
+  const turn = Math.fround(-c.steerAngle * 4.7), mph = Math.fround(c.speed * 2.237);
+  if (m.getY(0) !== turn || m.getZ(0) !== mph) {
+    m.setXYZ(0, 0, turn, mph);
+    m.needsUpdate = true;
+  }
   const a = c.busState.array, on = c.carState.value.x || Math.abs(c.speed) < 0.3 ? 1 : 0;
   if (a[0] !== on) { a[0] = on; c.busState.needsUpdate = true; }
 }
@@ -941,7 +956,7 @@ async function buildSpecialVehicles(group, nearTrack = null, solids = [], avoid 
       if (held && held !== v && held.gone && held.home) stand(held, ...held.home);
       held = v;
       hide(v);
-      return { kind: v.kind, hex: v.hex };
+      return { kind: v.kind, hex: v.hex, style: v.style ?? 0 };
     },
     // left: stood where the player got out (the one they took, moved there: never another made, nor a copy left behind)
     leave(look, x, z, yaw) {
@@ -957,6 +972,12 @@ async function buildSpecialVehicles(group, nearTrack = null, solids = [], avoid 
         }
         stand(v, x, z, yaw);
       } else v = place(look.kind, x, z, yaw, look.hex ?? PAINTS[look.kind][0], look.kind !== 'bus');
+      if (v.kind === 'bus') {
+        v.style = look.style || fleetNumber(v.hex === BUS_PAINT.um);
+        const m = v.group.userData.busMotion;
+        m.setW(0, -v.style);
+        m.needsUpdate = true;
+      }
       return [v.collider];
     },
     // a reloaded game whose player was in one: the one of that kind (and paint) nearest them is the one they're in,

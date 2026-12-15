@@ -3,8 +3,14 @@ import { createShrubs } from './trees.js';
 import { TIER, uploadOnce } from './device-tier.js';
 import * as THREE from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { Fn, attribute, float, vec2, vec3, color, fract, floor, abs, clamp, max, min, mix, step, smoothstep, sin, fwidth, uv, texture, pow, mod, dFdx, dFdy, positionWorld, normalWorldGeometry, cameraPosition, normalize, cross, dot, sign, length } from 'three/tsl';
-import { cityUniforms, menorahNodes } from './tsl-materials.js';
+import { Fn, attribute, float, vec2, vec3, log2, color, fract, floor, abs, clamp, max, min, mix, step, smoothstep, sin, fwidth, uv, texture, pow, mod, varying, positionGeometry, positionWorld, normalWorldGeometry, cameraPosition, normalize, dot, length } from 'three/tsl';
+import { bumpNormal, cityUniforms, filteredPulse, menorahNodes } from './tsl-materials.js';
+import { localReflections } from './street-reflections.js';
+import { houseGlass } from './house-glass.js';
+import { postbox } from './postbox.js';
+import { gutterRun, installGutters, selectGutters } from './house-gutters.js';
+import { BLOCK, BRICK, LATTICE, cladding, roofFinish, stepFinish, walkFinish } from './house-finishes.js';
+import { entryGeometry, entryMaterial, doorPaint, porchWash } from './house-entry.js';
 import { nearestRoads, PARKING_LOTS } from './city-config.js';
 import { historicDistrictAt } from './districts.js';
 import { groundHeight } from './terrain.js';
@@ -61,9 +67,11 @@ const postwarStoreys = (h) => (h < 5.5 ? 1 : h < 10 ? 2 : 3);
 const modernHouse = (r, year, historic, garage) => !garage && !historic && (year >= 1955 || (!year && Math.hypot(r.cx, r.cz) > 2300));
 // the lawns sit this far over the ground (city-grid.js), and a house's first floor and front steps with them
 const LAWN_Y = LIFT.lawn;
+const lawnLevel = (x, z) => groundHeight(x, z) + LAWN_Y;
 // how far up a house's wall the uphill lawn may reach on a sloping lot
 const UPHILL = 0.7, DOWNHILL = 0.8, BANKED = 1.5;
 import { LIFT } from './ground-lifts.js';
+import { drivewayCuts } from './driveway-cuts.js';
 import { curbCuts, squareYards, yardSquares } from './yards.js';
 const STUCCO = [0xe6dcc4, 0xd7cbb0, 0xc9bfa8, 0xe9e2d2];
 const SHAKES = [0x8a6a4a, 0x6e5a45, 0x7d7a68, 0x5f6b55];
@@ -146,22 +154,8 @@ function streetDirection(cx, cz) {
 }
 
 // Whether (x, z) is in a driveway's or an alley's mouth (yards.js curb cuts), in 20 m cells
-let cutCells = null;
 function onCurbCut(x, z) {
-  if (!cutCells) {
-    cutCells = new Map();
-    const C = curbCuts();
-    for (let i = 0; i < C.length; i += 5) {
-      const k = Math.floor(C[i] / 20) * 100000 + Math.floor(C[i + 1] / 20);
-      if (!cutCells.has(k)) cutCells.set(k, []);
-      cutCells.get(k).push(C[i], C[i + 1], C[i + 4]);
-    }
-  }
-  for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
-    const l = cutCells.get((Math.floor(x / 20) + a) * 100000 + Math.floor(z / 20) + b);
-    if (l) for (let i = 0; i < l.length; i += 3) if (Math.hypot(l[i] - x, l[i + 1] - z) < l[i + 2] / 2 + 1) return true;
-  }
-  return false;
+  return drivewayCuts(curbCuts()).near(x, z);
 }
 
 // Whether (x, z) is on a driveway, within `pad` metres. The city's paving where it's a car's width or more (a front
@@ -338,6 +332,64 @@ function onParkingLot(x, z) {
     if (inside(rings[0]) && !rings.slice(1).some(inside)) return true;
   }
   return false;
+}
+
+// Paving that already leads to a garage, curb cut or lot is a way out.
+// A separate patio at the foot of a stair still needs its link across the
+// grass. Refine both joints to a centimetre, even on a diagonal drive.
+function frontWalk(p, n, length) {
+  if (length <= 0.08 || length >= 30) return null;
+  const linked = (d, off = 0) => {
+    const x = p.x + n.x * d - n.z * off, z = p.z + n.z * d + n.x * off;
+    return paved(x, z, false) || onParkingLot(x, z);
+  };
+  const apron = (d) => paved(p.x + n.x * d, p.z + n.z * d, true);
+  // A mapped path can run slightly off centre from the opening in the rail.
+  if (linked(0)) return null;
+  for (const side of [-1, 1]) {
+    if (linked(0.04, 0.48 * side) && linked(Math.min(length, 1), 0.32 * side)) return null;
+  }
+  const joint = (lo, hi, inside) => {
+    while (hi - lo > 0.01) {
+      const t = (lo + hi) * 0.5;
+      if (inside(t)) hi = t; else lo = t;
+    }
+    return hi;
+  };
+  let start = apron(0) ? -1 : 0, end = length;
+  const count = Math.ceil(length / 0.44), step = length / count;
+  for (let i = 1; i <= count; i++) {
+    const d = step * i;
+    if (linked(d)) {
+      if (start < 0) return null;
+      end = Math.min(length, joint(d - step, d, linked) + 0.03);
+      break;
+    }
+    if (start < 0 && !apron(d)) start = Math.max(0, joint(d - step, d, (t) => !apron(t)) - 0.04);
+  }
+  return start >= 0 && end > start + 0.08 ? { start, end } : null;
+}
+
+// Some of the short walks and patios on the city map wrap around
+// the house. Keep the roots off all paving, including a path too
+// narrow for the driveway check. Search the same side of the steps.
+const shrubOffsets = [[0, 0], [-0.6, 0], [0.6, 0], [0, 0.64], [-0.64, 0.64], [0.64, 0.64],
+  [-1.2, 0], [1.2, 0], [0, 1.25], [-0.7, 1.25], [0.7, 1.25], [-1.25, 1.15], [1.25, 1.15], [0, 1.84], [-0.58, 1.84], [0.58, 1.84]];
+function plantBesideEntry(Q, t, d, rad, width, yard, door, used, hard, planted) {
+  const r = rad * 0.72;
+  for (const [dt, dd] of shrubOffsets) {
+    const a = t + dt, b = d + dd;
+    if (a < r || a > width - r || b + rad > yard + 0.05 || (a - door) * (t - door) < 0) continue;
+    const near = (box, m) => Math.hypot(Math.max(box[0] - a, 0, a - box[1]), Math.max(box[2] - b, 0, b - box[3])) < m;
+    if (hard.some((v) => near(v, rad * 0.85 + 0.05)) || used.some((v) => near(v, r))) continue;
+    const p = Q(a, b);
+    if (planted.some((s) => Math.hypot(s.x - p.x, s.z - p.z) < r + s.r)) continue;
+    if (paved(p.x, p.z, true) || onParkingLot(p.x, p.z)) continue;
+    if (RING8.some(([x, z]) => paved(p.x + x * r / 1.3, p.z + z * r / 1.3, true))) continue;
+    planted.push({ x: p.x, z: p.z, r, rad });
+    return p;
+  }
+  return null;
 }
 
 // How far along the ray from (x, z) toward (nx, nz) the nearest road's edge is, or -1
@@ -585,11 +637,14 @@ function garagePanels() {
   return tex;
 }
 
+const richHomes = TIER.name === 'full' || TIER.name === 'light';
+
 function createHouseWallMaterial() {
   const mat = new THREE.MeshStandardNodeMaterial({ roughness: 0.82, metalness: 0.0 });
   const info = attribute('wallInfo', 'vec4'); // meters along, meters up, wall length, kind
   // seed, eaves (meters up), a garage door's start & end along the wall; on gables and dormers z is -1 and w their height
-  const house = attribute('houseInfo', 'vec4');
+  const house = varying(attribute('houseInfo', 'vec4'))
+    .setInterpolation(THREE.InterpolationSamplingType.FLAT, THREE.InterpolationSamplingMode.EITHER);
   const style = attribute('houseStyle', 'vec4'); // wall material, trim color, door & shutter color, foundation height
   const siding = attribute('color', 'vec3');
   const u = info.x, v = info.y, len = info.z, kind = info.w;
@@ -635,7 +690,11 @@ function createHouseWallMaterial() {
   // wall has an odd number of bays, the door in the middle one.
   const sp0 = mix(mix(float(3.7), float(5.3), r1), mix(float(3.0), float(4.1), r1), frontLike);
   const nEven = max(float(1.0), floor(len.div(sp0).add(0.5)));
-  const nOdd = max(float(1.0), floor(len.div(sp0).sub(1.0).mul(0.5).add(0.5)).mul(2.0).add(1.0));
+  // Even a narrow bungalow can fit a door with a sash either side.
+  // Reserve the centre for the door, lamp and number plate. A shorter
+  // entrance on a wing still has just the door.
+  const flankRoom = step(5.56, len);
+  const nOdd = max(flankRoom, floor(len.div(sp0.mul(2)))).mul(2).add(1);
   const n = mix(nEven, nOdd, isDoorWall);
   const spacing = len.div(n);
   const col = floor(u.div(spacing));
@@ -660,11 +719,16 @@ function createHouseWallMaterial() {
   const blocked = hasGarage.mul(step(row, 0.1)).mul(float(1.0).sub(fits));
 
   // (Lamp: tall double-hung sashes, about 1.6 m by 0.85, as the town's older houses have, not near-square ones)
-  const winTop = mix(float(2.3), float(2.5), r3), winBot = mix(float(0.85), float(0.72), r3);
-  const paired = step(r5, 0.3).mul(frontLike);
+  // Lower eaves get a shorter opening, with the sill and head trim
+  // entirely on the wall. Leave genuinely shallow rows solid.
+  const clear = eave.sub(fh).sub(row.mul(2.8));
+  const winTop = min(mix(float(2.3), float(2.5), r3), clear.sub(0.28)).max(1.32);
+  const winBot = min(mix(float(0.85), float(0.72), r3), winTop.mul(0.39));
+  const paired = step(r5, 0.3).mul(frontLike).mul(step(2.36, span));
   const hwBase = mix(float(0.38), float(0.5), r2);
-  const hw = min(mix(hwBase, hwBase.mul(2.0).add(0.05), paired), span.mul(0.5).sub(0.32));
-  const rowFits = step(row.mul(2.8).add(fh).add(winTop).add(0.12), eave).mul(step(0.0, vs));
+  const space = min(span.mul(0.5).sub(0.32), spacing.sub(isDoorWall.mul(1.43)));
+  const hw = min(mix(hwBase, hwBase.mul(2.0).add(0.05), paired), space).max(0.2);
+  const rowFits = step(1.60, clear).mul(step(0.0, vs));
   const isDoorBay = entryCol.mul(step(row, 0.1));
   // the front door has its own fit, whatever the windows beside it need: its trim under the eaves, or rising into the
   // gable over it (K_ENTRY); the builder (DOOR_NEED) makes sure of it before it puts steps and a walk to it
@@ -713,26 +777,35 @@ function createHouseWallMaterial() {
     step(r4, 0.5).mul(step(mid, WY)).mul(step(lightD, 0.02)));
   // shutters beside the windows of some clapboard and brick houses
   const sw = WHW.mul(0.92);
-  const shutterFits = max(float(1.0).sub(flank), step(WHW.add(sw).add(0.24), span.mul(0.5)));
+  const shutterFits = step(WHW.add(sw).add(0.24), span.mul(0.5))
+    .mul(step(WHW.add(sw).add(0.15).add(isDoorWall.mul(1.23)), spacing));
   const shutter = shutterFits.mul(step(0.68, r5)).mul(step(matKind, 1.5)).mul(float(1.0).sub(pairedW)).mul(storeyWall)
     .mul(box(abs(WX), WHW.add(0.15), WHW.add(0.15).add(sw), fwU)).mul(box(WY, WYB, WYT, fwV)).mul(wallShow).mul(float(1.0).sub(isDoorBay));
   const louver = smoothstep(0.0, 0.3, fract(WY.div(0.07))).mul(0.25).add(0.75);
   // the front door, glazed at the top on some
   const doorOpen = box(dX, -0.48, 0.48, fwU).mul(box(dY, 0.0, 2.08, fwV)).mul(doorHere);
   const doorTrim = box(dX, -0.62, 0.62, fwU).mul(box(dY, 0.0, 2.24, fwV)).mul(doorHere);
-  const doorGlass = box(dX, -0.3, 0.3, fwU).mul(box(dY, 1.3, 1.85, fwV)).mul(step(r3, 0.55)).mul(doorOpen);
+  const glazed = step(r3, 0.55);
+  const bars = max(box(dY, 1.56, 1.59, fwV), box(abs(dX), 0.088, 0.112, fwU));
+  const divided = bars.mul(step(0.32, r1));
+  const leaf = richHomes ? doorPaint(dX, dY, glazed, accent) : accent;
+  const doorGlass = box(dX, -0.3, 0.3, fwU).mul(box(dY, 1.3, 1.85, fwV)).mul(glazed).mul(doorOpen)
+    .mul(divided.oneMinus());
 
   // Wall surfaces: clapboard, brick in running bond, coursed stone, stucco, cedar shakes; fine joints fade out far off
   const fadeFine = float(1.0).sub(smoothstep(0.012, 0.035, max(fwU, fwV)));
   const fadeCoarse = float(1.0).sub(smoothstep(0.03, 0.09, max(fwU, fwV)));
-  const mortar = color(0xb9b2a6);
-  const board = smoothstep(0.0, 0.25, fract(v.div(0.18))).mul(0.14).add(0.86);
-  const clap = siding.mul(board);
+  const mortar = color(0x897e70);
+  const lap = fract(v.div(0.18));
+  const board = smoothstep(0.78, 1, lap).mul(-0.23).add(1.02).add(smoothstep(0.0, 0.055, lap).oneMinus().mul(0.09));
+  const clap = siding.mul(mix(float(0.97), board, fadeCoarse));
   const bRow = floor(v.div(0.0762));
   const bU = u.div(0.203).add(mod(bRow, 2.0).mul(0.5));
   const bVar = fract(sin(bRow.mul(12.9898).add(floor(bU).mul(78.233)).add(seed)).mul(43758.5453));
-  const bMortar = max(step(fract(v.div(0.0762)), 0.14), step(fract(bU), 0.05));
-  const brick = mix(mix(siding, mortar, 0.15), mix(siding.mul(bVar.mul(0.3).add(0.82)), mortar, bMortar), fadeFine);
+  const bMortar = max(filteredPulse(v.div(0.0762), 0.0, 0.115, fwV.div(0.0762)),
+    filteredPulse(bU, 0.0, 0.046, fwU.div(0.203)));
+  const bClay = siding.mul(bVar.mul(0.46).add(0.77));
+  const brick = mix(mix(siding, mortar, 0.15), mix(bClay, mortar, bMortar), fadeCoarse);
   // (Lamp: random-coursed fieldstone and rubble, as Ann Arbor's stone houses and foundations are: courses about 0.23 m,
   // stepped up and down a little every half metre so no joint runs the length of a wall, stones 0.3 to 0.6 m long, each
   // its own shade of tan, gray or rust, in dark recessed mortar; not even gray blocks in pale joints, which read as
@@ -756,12 +829,25 @@ function createHouseWallMaterial() {
     .mul(float(1.0).sub(step(fract(kU), 0.06).mul(0.4).mul(fadeFine)));
   // clapboard houses often have shingled gables
   const shingledGable = isGable.mul(matIs(M_CLAP)).mul(step(r4, 0.55));
+  const shakes = max(matIs(M_SHAKE), shingledGable);
+  const finish = richHomes ? cladding(u.mul(0.43).add(seed), v.mul(0.49)) : vec2(0.5);
+  const grit = finish.x.sub(0.5);
+  const mottling = finish.y.sub(0.5);
+  const weathered = richHomes ? cladding(u.mul(0.14), v.mul(0.089).add(seed)).y.sub(0.5) : float(0);
+  const grain = grit.mul(0.22).add(mottling.mul(0.15)).add(weathered.mul(0.19));
+
 
   const corner = max(step(u, 0.14), step(len.sub(0.14), u)).mul(max(storeyWall, isBlank)).mul(max(matIs(M_CLAP), matIs(M_SHAKE)));
-  const frieze = step(eave.sub(0.26), v).mul(storeyWall).mul(float(1.0).sub(doorTrim));
+  const frieze = step(eave.sub(0.19), v).mul(storeyWall).mul(float(1.0).sub(doorTrim));
   const foundation = step(v, fh).mul(onGround);
   const stoneFoundation = step(fract(seed.mul(9.13)), 0.45);
-  const lit = step(0.6, fract(sin(col.mul(12.99).add(row.mul(78.23)).add(seed.mul(3.7)).add(kind.mul(5.1))).mul(43758.5)));
+  // One stable room per opening. A gable can cross both a bay and a
+  // storey boundary. Neither should turn off half of its lights.
+  const roomX = sel(col, float(0), floor(u.div(dsp)));
+  const roomY = row.mul(storeyWall);
+  const key = roomX.mul(12.99).add(roomY.mul(78.23)).add(seed.mul(3.7)).add(floor(kind.add(0.5)).mul(5.1));
+  const salt = fract(sin(key).mul(43758.5));
+  const lit = step(0.6, salt);
 
   const nightFactor = smoothstep(0.7, 1.45, cityUniforms.uInteriorGlow);
   // (the panes catch the sky: a mid blue-grey, lighter toward the top, not black holes)
@@ -774,13 +860,12 @@ function createHouseWallMaterial() {
   const front0 = frontLike.mul(wallShow).mul(float(1.0).sub(isDoorBay));
   const treeBay = mix(float(0.0), n.sub(1.0), step(0.5, fract(seed.mul(8.3))));
   const treeWin = festive.mul(max(isDoorWall, step(fract(len.mul(3.7).add(seed)), 0.5))).mul(front0).mul(step(abs(row), 0.1)).mul(step(abs(col.sub(treeBay)), 0.1)).mul(step(rx, 0.4));
-  // (it stands half a metre in behind the glass: seen past the window's edges as the player goes by. Which way along the
-  // wall `u` runs comes from how it changes over the pixel)
+  // It stands half a metre inside. Both pushWall and wallPoly measure
+  // the horizontal coordinate along (-normal.z, 0, normal.x).
   const eye = normalize(positionWorld.sub(cameraPosition));
-  const along = normalize(cross(vec3(0, 1, 0), normalWorldGeometry));
-  const uSign = sign(dot(dFdx(positionWorld), along).mul(dFdx(u)).add(dot(dFdy(positionWorld), along).mul(dFdy(u))));
+  const along = vec3(normalWorldGeometry.z.negate(), 0, normalWorldGeometry.x);
   const back = float(0.5).div(max(abs(dot(eye, normalWorldGeometry)), 0.25));
-  const tX = WX.add(dot(eye, along).mul(uSign).mul(back)), tY = y.add(eye.y.mul(back));
+  const tX = WX.add(dot(eye, along).mul(back)), tY = y.add(eye.y.mul(back));
   const tH = tY.div(2.05), tier = fract(tH.mul(5.0));
   const tWide = max(float(1.0).sub(tH).mul(0.68).mul(float(1.12).sub(tier.mul(0.3))), 0.0);
   const treeShape = smoothstep(fwU, fwU.negate(), abs(tX).sub(tWide)).mul(step(tH, 1.0));
@@ -805,7 +890,7 @@ function createHouseWallMaterial() {
   const jewish = step(0.62, rx).mul(step(rx, 0.68)).mul(step(0.5, cityUniforms.uMenorah));
   const menorahWin = jewish.mul(isDoorWall).mul(front0).mul(step(abs(row), 0.1)).mul(step(abs(col.sub(treeBay)), 0.1)).mul(glass);
   // (a pair of sashes has it in the one on the left of the wall)
-  const menorah = menorahNodes(WX.add(WHW.mul(0.5).mul(step(0.5, pairedW))).mul(uSign), WY.sub(WYB), max(fwU, fwV));
+  const menorah = menorahNodes(WX.add(WHW.mul(0.5).mul(step(0.5, pairedW))).negate(), WY.sub(WYB), max(fwU, fwV));
   const menorahBody = menorahWin.mul(max(menorah.body, menorah.candles)), menorahFire = menorahWin.mul(menorah.flame);
   // the wreath
   const wP = vec2(dX, dY.sub(1.56)), wR = length(wP);
@@ -816,40 +901,145 @@ function createHouseWallMaterial() {
   const wBow = wOn.mul(max(step(abs(abs(bowP.x).sub(0.06)).div(0.06).add(abs(bowP.y).div(0.05)), 1.0), step(abs(bowP.x).sub(0.015).sub(bowP.y.negate().mul(0.25)).abs(), 0.02).mul(step(bowP.y, 0.0)).mul(step(-0.17, bowP.y))));
   const wBerry = wOn.mul(step(length(fract(wP.div(0.11)).sub(0.5)), 0.17)).mul(step(abs(wR.sub(0.21)), 0.05)).mul(tFine);
 
+  // Shadows where the sill projects beyond its trim, under the eaves
+  // and where the cladding meets the foundation.
+  const below = WYB.sub(WY).sub(0.15);
+  const sill = smoothstep(-0.015, 0.04, below).mul(smoothstep(0.04, 0.20, below).oneMinus())
+    .mul(smoothstep(WHW.add(0.14), WHW.add(0.29), abs(WX)).oneMinus()).mul(show);
+  const underEave = smoothstep(0.0, 0.68, eave.sub(v)).oneMinus().mul(max(storeyWall, isBlank));
+  const skirt = smoothstep(0, 0.36, fh.sub(v)).oneMinus().mul(foundation);
+  const ledge = sill.mul(0.41).add(underEave.mul(0.245).mul(doorTrim.oneMinus())).add(skirt.mul(0.24));
+  const stain = smoothstep(-0.21, 0.84, v.add(mottling.mul(0.29))).oneMinus().mul(onGround).mul(0.17);
+  const paint = max(max(doorTrim, winTrim), max(corner, frieze));
   mat.colorNode = Fn(() => {
     let c = clap;
     c = mix(c, brick, matIs(M_BRICK));
     c = mix(c, stoneOf(siding), matIs(M_STONE));
     c = mix(c, stucco, matIs(M_STUCCO));
-    c = mix(c, shake, max(matIs(M_SHAKE), shingledGable));
+    c = mix(c, shake, shakes);
+    c = c.mul(grain.add(1).mul(sill.mul(-0.34).add(1)));
     c = mix(c, trimColor, max(corner, frieze));
     c = mix(c, accent.mul(louver), shutter);
     c = mix(c, trimColor, max(winTrim, doorTrim));
-    c = mix(c, glassColor, glass);
+    c = mix(c, localReflections ? glassColor.mul(0.13) : glassColor, glass);
     c = mix(c, vec3(0.025, 0.085, 0.038).mul(float(1.2).sub(tier.mul(0.6))).add(glassColor.mul(0.2)), treeMask);
     c = mix(c, vec3(0.8, 0.78, 0.7), candleStick);
     c = mix(c, mix(vec3(0.42, 0.29, 0.09), vec3(0.7, 0.75, 0.9), menorah.candles), menorahBody);
     c = mix(c, trimColor, winOpen.mul(muntin));
-    c = mix(c, accent, doorOpen);
+    c = mix(c, leaf, doorOpen);
     c = mix(c, glassColor, doorGlass);
     c = mix(c, vec3(0.02, 0.085, 0.03).mul(wLeaf.add(0.5)), wreath);
     c = mix(c, vec3(0.55, 0.02, 0.03), max(wBow, wBerry));
-    c = mix(c, mix(color(0x8e8a83), stoneOf(color(0x8a8278)), stoneFoundation), foundation);
+    c = mix(c, mix(color(0x8e8a83), stoneOf(color(0x8a8278)), stoneFoundation).mul(grain.mul(1.65).add(1)), foundation);
+    c = c.mul(stain.oneMinus());
     c = mix(c, trimColor, garageTrim);
     c = mix(c, doorFinish, garageDoor);
     return c;
   })();
-  mat.roughnessNode = mix(float(0.82), float(0.12), max(glass, doorGlass));
+  if (richHomes) {
+    // Heights in metres. Mipmapped grit and the same joint filters as
+    // the colour keep the surface quiet while the camera moves.
+    // A short rounded underside rolls the height back to zero at each
+    // course. Differentiating a sawtooth left a broken one-pixel seam.
+    const bevel = (s) => s.oneMinus().mul(smoothstep(0, 0.105, s)).mul(0.009).mul(fadeCoarse);
+    const wood = bevel(lap);
+    const mortarDepth = bMortar.mul(-0.0055).mul(fadeCoarse);
+    const rubble = sMortar.mul(-0.011).mul(fadeCoarse);
+    let height = wood.mul(matIs(M_CLAP)).add(mortarDepth.mul(matIs(M_BRICK))).add(rubble.mul(matIs(M_STONE)));
+    height = mix(height, bevel(fract(v.div(0.19))), shakes);
+    height = mix(height, rubble.mul(stoneFoundation), foundation).add(grit.mul(0.0016));
+    const moulding = max(paint, max(shutter, garageTrim));
+    mat.normalNode = bumpNormal(mix(height, float(0.003), moulding).mul(max(winOpen, doorOpen).oneMinus()));
+    mat.aoNode = ledge.mul(-0.80).add(1).clamp(0.54, 1);
+  }
+  mat.roughnessNode = mix(grit.mul(0.12).add(0.82), float(0.155), max(glass, doorGlass));
   // (and the door's lit glass in the wreath's ring and just round it stays dark: lit behind it, the ring read as a
   // glowing halo at night)
   const wreathed = max(max(wreath, max(wBow, wBerry)), wOn.mul(step(wR, 0.3)));
-  const roomGlow = vec3(1.0, 0.72, 0.42).mul(max(glass.mul(lit).mul(float(1.0).sub(treeMask.mul(0.97))).mul(float(1.0).sub(max(candleStick, menorahBody))), doorGlass).mul(float(1.0).sub(wreathed)).mul(nightFactor).mul(0.9));
+  const windowMask = glass.mul(treeMask.mul(-0.97).add(1)).mul(max(candleStick, menorahBody).oneMinus());
+  const lamp = lit.mul(nightFactor);
+  const bulb = vec3(1.0, 0.72, 0.42);
+  const roomLight = localReflections ? houseGlass(cityUniforms, {
+    mask: windowMask, x: WX, y: WY, hw: WHW, bottom: WYB, top: WYT,
+    normal: normalWorldGeometry, eye, tangent: along, height: v, salt, lamp,
+    dusk: nightFactor, fw: vec2(fwU, fwV), trim: trimColor
+  }) : bulb.mul(lamp).mul(0.9);
+  const front = max(isDoorWall, gableDoor);
+  const wash = richHomes ? porchWash(cityUniforms, u.sub(len.mul(0.5)), vs, front, mat.colorNode) : vec3(0);
+  const roomGlow = roomLight.mul(windowMask).add(bulb.mul(doorGlass).mul(wreathed.oneMinus()).mul(nightFactor).mul(0.57)).add(wash);
   mat.emissiveNode = roomGlow.add(vec3(0.1, 0.06, 0.02).mul(menorahBody).mul(nightFactor)).add(treeGlow.mul(treeMask).mul(nightFactor.mul(0.75).add(0.25)))
     .add(vec3(1.0, 0.6, 0.22).mul(flame.mul(2.4).add(halo).add(menorahFire.mul(2.6)).add(menorahWin.mul(menorah.halo))).mul(nightFactor.mul(0.8).add(0.2)));
   return mat;
 }
 
-// Porch railings: a top and bottom rail with balusters between, cut out of one quad (attribute railLen, meters)
+// A painted section between two posts. All streamed squares share the
+// template. The square balusters end inside the rails, so omit those caps.
+let railPanel, paintedRails;
+// Each 250 m square keeps the short list of section centres. Repack
+// the two draws only on a change of detail, for either player.
+const railSets = new WeakMap();
+const railAt = new THREE.Vector3(), railScale = new THREE.Vector3(), railUp = new THREE.Vector3(0, 1, 0);
+const railRotation = new THREE.Quaternion(), railMatrix = new THREE.Matrix4(), railColor = new THREE.Color();
+function putSection(mesh, i, values, o) {
+  const length = values[o + 4];
+  const lengths = mesh.geometry.attributes.railLen;
+  if (lengths) lengths.setX(i, length);
+  railAt.set(values[o], values[o + 1], values[o + 2]);
+  railRotation.setFromAxisAngle(railUp, values[o + 3]);
+  mesh.setMatrixAt(i, railMatrix.compose(railAt, railRotation, railScale.set(length, 0.92, 1)));
+  mesh.setColorAt(i, railColor.setRGB(values[o + 5], values[o + 6], values[o + 7]));
+}
+function selectRails(set, distance, x, z, x2, z2) {
+  const { solid, flat, values, flags } = set;
+  // A porch may extend past the boundary that holds its house centre.
+  if (distance > 90 && !solid.count) return;
+  let changed = false;
+  for (let i = 0, o = 0; i < flags.length; i++, o += 8) {
+    const px = values[o], pz = values[o + 2];
+    const r = flags[i] ? 60 : 51;
+    const near = (px - x) ** 2 + (pz - z) ** 2 < r * r || (px - x2) ** 2 + (pz - z2) ** 2 < r * r;
+    if (+near !== flags[i]) { flags[i] = +near; changed = true; }
+  }
+  if (!changed) return;
+  solid.count = flat.count = 0;
+  for (let i = 0; i < flags.length; i++) {
+    const mesh = flags[i] ? solid : flat;
+    putSection(mesh, mesh.count++, values, i * 8);
+  }
+  for (const mesh of [solid, flat]) {
+    mesh.instanceMatrix.needsUpdate = mesh.instanceColor.needsUpdate = true;
+  }
+  flat.geometry.attributes.railLen.needsUpdate = true;
+}
+function porchPanel() {
+  if (railPanel) return railPanel;
+  const parts = [];
+  const beam = (x, y, w, h, d, tone, slat = false) => {
+    const box = new THREE.BoxGeometry(w, h, d);
+    if (slat) {
+      const indices = box.index.array;
+      box.setIndex([...indices.slice(0, 12), ...indices.slice(24)]);
+    }
+    const normal = box.attributes.normal, colours = [];
+    for (let i = 0; i < normal.count; i++) {
+      const v = tone * (normal.getY(i) < 0 ? 0.64 : 1);
+      colours.push(v, v, v);
+    }
+    box.setAttribute('color', new THREE.Float32BufferAttribute(colours, 3));
+    box.deleteAttribute('uv');
+    parts.push(box.translate(x, y, 0));
+  };
+  beam(0, 0.975, 1, 0.05, 0.133, 1);
+  beam(0, 0.913, 1, 0.074, 0.094, 0.85);
+  beam(0, 0.126, 1, 0.076, 0.082, 0.91);
+  for (const x of [-0.481, 0.481]) beam(x, 0.48, 0.038, 0.96, 0.098, 0.94);
+  for (let i = 1; i <= 7; i++) beam(i / 8 - 0.5, 0.52, 0.041, 0.722, 0.048, 0.94, true);
+  railPanel = mergeGeometries(parts);
+  railPanel.userData.keepArrays = railPanel.userData.shared = true;
+  return railPanel;
+}
+
+// Porch railings on lower tiers: a top and bottom rail with balusters between, cut out of one quad (attribute railLen, meters)
 function createRailMaterial() {
   const mat = new THREE.MeshStandardNodeMaterial({ roughness: 0.75, side: THREE.DoubleSide });
   const len = attribute('railLen', 'float');
@@ -864,35 +1054,31 @@ function createRailMaterial() {
   return mat;
 }
 
-let wallMaterial = null, solidMaterial = null, railMaterial = null, stepMaterial = null, lampMaterial = null;
+let wallMaterial = null, solidMaterial = null, roofMaterial = null, railMaterial = null, stepMaterial = null, lampMaterial = null;
 const mailboxGeometry = [null, null];
-let mailboxMaterial = null;
-// A curbside mailbox: a black steel box with a rounded top on a wooden post, its door (+z) to the street and its red
-// flag on its side, down, or up for the carrier (`flagUp`: there's mail going out)
-function createMailboxGeometry(flagUp) {
-  const parts = [];
-  const add = (geo, hex, x, y, z) => {
-    const g = geo.toNonIndexed().translate(x, y, z), c = new THREE.Color(hex).convertSRGBToLinear(), n = g.attributes.position.count;
-    const col = new Float32Array(n * 3);
-    for (let i = 0; i < n; i++) col.set([c.r, c.g, c.b], i * 3);
-    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    g.deleteAttribute('uv');
-    parts.push(g);
-  };
-  const POST = 0x6e5b44, BOX = 0x1d1f21, FLAG = 0xb3261e;
-  add(new THREE.BoxGeometry(0.09, 1.02, 0.09), POST, 0, 0.51, -0.12);
-  add(new THREE.BoxGeometry(0.07, 0.05, 0.42), POST, 0, 0.99, 0);
-  add(new THREE.BoxGeometry(0.17, 0.12, 0.48), BOX, 0, 1.08, 0.02);
-  add(new THREE.CylinderGeometry(0.085, 0.085, 0.48, 12, 1, false, -Math.PI / 2, Math.PI).rotateX(Math.PI / 2), BOX, 0, 1.14, 0.02);
-  add(new THREE.BoxGeometry(0.17, 0.2, 0.012), 0x2a2c2f, 0, 1.12, 0.265);
-  if (flagUp) {
-    add(new THREE.BoxGeometry(0.012, 0.2, 0.03), FLAG, 0.092, 1.2, -0.12);
-    add(new THREE.BoxGeometry(0.012, 0.05, 0.07), FLAG, 0.092, 1.275, -0.1);
-  } else {
-    add(new THREE.BoxGeometry(0.012, 0.03, 0.2), FLAG, 0.092, 1.1, -0.02);
-    add(new THREE.BoxGeometry(0.012, 0.07, 0.05), FLAG, 0.092, 1.13, -0.1);
-  }
-  return mergeGeometries(parts);
+let trimMaterial = null, mailboxMaterial = null;
+
+// The timber and the baked enamel have different highlights. A post
+// gets its street number from the same address as the porch. No plate
+// is printed on a house without a known address.
+function createMailboxMaterial() {
+  if (!richHomes) return new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: .58, metalness: .13 });
+  const mat = new THREE.MeshStandardNodeMaterial();
+  const finish = attribute('finish', 'vec4'), role = finish.z.mul(255);
+  const label = attribute('postLabel', 'vec3');
+  const p = positionGeometry;
+  const grain = cladding(p.x.add(p.z).mul(3.8).add(label.z), p.y.mul(.31));
+  const base = attribute('color', 'vec3');
+  const timber = base.mul(grain.x.mul(.58).add(grain.y.mul(.65)).add(.38))
+    .mul(smoothstep(.02, .38, p.y).mul(.32).add(.68));
+  const paint = mix(mix(color(0x2d343c), color(0x395448), step(.52, label.z)),
+    mix(color(0x89362a), color(0xd6d5c8), step(.86, label.z)), step(.69, label.z));
+  const stamp = plateFace(label.xy, vec2(uv().x, uv().y.oneMinus()));
+  const printed = mix(paint, stamp, step(2.5, role).mul(step(.5, label.x)));
+  mat.colorNode = mix(mix(base, timber, step(.5, role)), printed, step(1.5, role));
+  mat.roughnessNode = finish.x;
+  mat.metalnessNode = finish.y;
+  return mat;
 }
 
 // The garage doors, in 16 m cells: [x0, z0, x1, z1]
@@ -931,15 +1117,21 @@ function doorOnWall(doors, a, b) {
 
 // House numbers: a dark plate beside each front door with its brass digits, all one instanced mesh whose shader
 // picks each digit from a 0-9 atlas by the plate's number and digit count (attribute `plate`)
-let plateMaterial = null;
-function createPlateMaterial() {
+let plateMaterial = null, digitsAtlas;
+function makeDigits() {
   const W = 64, H = 96;
   const canvas = document.createElement('canvas');
   canvas.width = W * 10; canvas.height = H;
   const g = canvas.getContext('2d');
   g.fillStyle = '#1d2024';
   g.fillRect(0, 0, canvas.width, H);
-  g.fillStyle = '#e6d39a';
+  const brass = g.createLinearGradient(0, 14, 0, H - 12);
+  brass.addColorStop(0, '#fff4cb');
+  brass.addColorStop(0.65, '#eed495');
+  brass.addColorStop(1, '#cb9b57');
+  g.fillStyle = brass;
+  g.shadowColor = '#08080a';
+  g.shadowOffsetY = 2;
   g.font = `600 ${Math.round(H * 0.74)}px Georgia, "Times New Roman", serif`;
   g.textAlign = 'center';
   g.textBaseline = 'middle';
@@ -947,20 +1139,36 @@ function createPlateMaterial() {
   const tex = uploadOnce(new THREE.CanvasTexture(canvas));
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
+  return tex;
+}
+
+function createPlateMaterial() {
   const mat = new THREE.MeshStandardNodeMaterial({ roughness: 0.45, metalness: 0.2 });
-  const plate = attribute('plate', 'vec2'); // the number, its digit count
-  const p = uv();
-  const k = plate.y;
-  // a 6% margin of plate at each end, the digits between
-  const ux = p.x.sub(0.06).div(0.88);
-  const inside = step(0.0, ux).mul(step(ux, 1.0));
-  const i = floor(clamp(ux, 0.0, 0.9999).mul(k));
-  const digit = mod(floor(plate.x.div(pow(float(10.0), k.sub(1.0).sub(i))).add(0.001)), 10.0);
-  const cell = fract(clamp(ux, 0.0, 0.9999).mul(k));
-  const vy = p.y.sub(0.1).div(0.8);
-  const glyph = texture(tex, vec2(digit.add(clamp(cell, 0.04, 0.96)).div(10.0), clamp(vy, 0.0, 1.0)));
-  mat.colorNode = mix(color(0x1d2024), glyph.rgb, inside.mul(step(0.0, vy)).mul(step(vy, 1.0)));
+  mat.colorNode = plateFace(attribute('plate', 'vec2'), uv());
   return mat;
+}
+
+function plateFace(plate, p) {
+  const tex = digitsAtlas ||= makeDigits();
+  const W = tex.image.width / 10, H = tex.image.height;
+  const k = plate.y;
+  // A fixed margin for the brass studs. Compute the mip level from
+  // the plate, before jumping between glyphs. Gradients across those
+  // jumps sampled the entire atlas along the edges of the numbers.
+  const w = k.mul(0.108).add(0.084);
+  const x = p.x.mul(w);
+  const band = x.sub(0.042).div(0.108);
+  const i = floor(clamp(band, 0.0, k.sub(0.001)));
+  const digit = mod(floor(plate.x.div(pow(float(10.0), k.sub(1.0).sub(i))).add(0.001)), 10.0);
+  const cell = clamp(band.sub(i), 0.02, 0.98);
+  const vy = p.y.sub(0.06).div(0.88).clamp();
+  const mip = log2(max(max(fwidth(band).mul(W), fwidth(p.y).mul(H / 0.88)), 1)).min(4);
+  const glyph = texture(tex, vec2(digit.add(cell).div(10.0), vy)).level(mip);
+  const lip = min(min(x, w.sub(x)), min(p.y, p.y.oneMinus()).mul(0.24));
+  const bevel = box(lip, 0.007, 0.0115, fwidth(lip).max(0.001));
+  const pin = length(vec2(min(x, w.sub(x)).sub(0.026), p.y.sub(0.5).mul(0.24)));
+  const stud = smoothstep(0.005, 0.009, pin).oneMinus();
+  return mix(glyph.rgb, color(0xd0ac66), max(bevel, stud));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1040,7 +1248,9 @@ const STEP_UP = 0.55;
 function entryTopAt(c, x, z, clamp) {
   const o = c.obb, dx = x - o.cx, dz = z - o.cz;
   let lx = dx * o.cs - dz * o.sn, lz = dx * o.sn + dz * o.cs;
-  if (!clamp && (Math.abs(lx) > o.hx || Math.abs(lz) > o.hz)) return -Infinity;
+  // Round trips through a rotated world frame can put a shared
+  // edge a few ulps outside both slabs. Prefer the higher tread.
+  if (!clamp && (Math.abs(lx) > o.hx + 1e-6 || Math.abs(lz) > o.hz + 1e-6)) return -Infinity;
   lx = Math.max(-o.hx, Math.min(o.hx, lx)); lz = Math.max(-o.hz, Math.min(o.hz, lz));
   const w = c.walk;
   if (w.flat !== undefined) return w.flat;
@@ -1061,6 +1271,17 @@ function setEntrySolids(list, on) {
     }
   }
 }
+// Photo drafts persist when a procedural neighbourhood streams out.
+// Replace their entries as a set on a live rebuild.
+let draftedEntries = [];
+export function setDraftedEntries(entries) {
+  if (entries === draftedEntries) return;
+  setEntrySolids(draftedEntries, false);
+  draftedEntries = entries;
+  for (const c of entries) c.stepOn = entryStep(c);
+  setEntrySolids(entries, true);
+}
+
 // the highest porch deck, landing or tread under (x, z) within a step of feet at `y`, or -Infinity
 function entryTop(x, z, y = Infinity) {
   const l = stepCells.get(Math.floor(x / 8) * 100000 + Math.floor(z / 8));
@@ -1079,15 +1300,22 @@ function onEntryStair(x, z, y = Infinity) {
   return false;
 }
 
-function addBox(c, p, ux, uz, len, dep, y0, y1, rgb) {
+function addBox(c, p, ux, uz, len, dep, y0, y1, rgb, facing = 0, taper = 0) {
   const vx = -uz, vz = ux, hl = len / 2, hd = dep / 2;
-  const C = (s, t, y) => [p.x + ux * hl * s + vx * hd * t, y, p.z + uz * hl * s + vz * hd * t];
+  const C = (s, t, y) => {
+    const shrink = y === y1 ? taper : 0;
+    return [p.x + ux * (hl - shrink) * s + vx * (hd - shrink) * t, y, p.z + uz * (hl - shrink) * s + vz * (hd - shrink) * t];
+  };
   const q = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+  const start = c.sPos.length / 3;
+  // The material has two sides, but the sun shadow bias still depends
+  // on these normals pointing out of the box.
   for (let i = 0; i < 4; i++) {
     const [s0, t0] = q[i], [s1, t1] = q[(i + 1) % 4];
-    sQuad(c, C(s0, t0, y0), C(s1, t1, y0), C(s1, t1, y1), C(s0, t0, y1), rgb);
+    sQuad(c, C(s0, t0, y0), C(s0, t0, y1), C(s1, t1, y1), C(s1, t1, y0), rgb);
   }
-  sQuad(c, C(-1, -1, y1), C(1, -1, y1), C(1, 1, y1), C(-1, 1, y1), rgb);
+  if (richHomes && facing) (c.facings ||= []).push(start, c.sPos.length / 3, facing);
+  sQuad(c, C(-1, -1, y1), C(-1, 1, y1), C(1, 1, y1), C(1, -1, y1), rgb);
 }
 
 // A bar from A to B ([x, y, z]) of `sides` faces round, `r` from its axis, into the house's fine parts
@@ -1289,7 +1517,7 @@ function addressGrid(addresses) {
   return addrGrid;
 }
 
-function buildHouses(records, addresses = null, { quiet = false } = {}) {
+function buildHouses(records, addresses = null, { quiet = false, streamed = false } = {}) {
   const addrGrid = addressGrid(addresses);
   // the house's number: an address point inside its footprint, else the nearest within a few metres of it
   const numberFor = (ring, cx, cz, reach) => {
@@ -1307,14 +1535,22 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
   };
   const plates = []; // x, y, z, yaw, number, digits
   const rails = [];  // x, y, z, yaw, length, r, g, b
-  const steps = [];  // x, y0, z, yaw, width, height, depth, r, g, b
+  const steps = [];  // x, y0, z, yaw, width, height, depth, finish (concrete 0, wood 1, covered deck 2)
+  // The lip overhangs the riser without changing a single walkable height.
+  const noseDepth = richHomes ? 0.048 : 0;
+  const tread = (p, y0, top, yaw, w, d, wood) => {
+    steps.push(p.x, y0, p.z, yaw, w, top - y0 - noseDepth, d, +wood);
+    if (noseDepth) steps.push(p.x, top - noseDepth, p.z, yaw, w + 0.036, noseDepth, d + 0.046, +wood);
+  };
   const shrubs = []; // x, y, z, radius, r, g, b
-  const lamps = [];  // x, y, z, yaw
-  const mailboxes = []; // x, y, z, yaw: a mailbox on a post at the curb, out front of a newer house (knockdowns.js)
+  const lamps = [], entryColors = [];  // x, y, z, yaw and, on desktop, the casing colour
+  const channels = [];
+  const mailboxes = [], postLabels = []; // x, y, z, yaw: a mailbox on a post at the curb, out front of a newer house (knockdowns.js)
   const entrySolids = []; // the porches', stoops' and steps' boxes, solid to a car (main.js adds them as they're built)
 
   wallMaterial ||= createHouseWallMaterial();
   solidMaterial ||= new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.88, side: THREE.DoubleSide });
+  roofMaterial ||= richHomes ? roofFinish(cityUniforms) : solidMaterial;
   const cells = new Map(), fineCells = new Map();
   const cellOf = (x, z) => {
     const key = Math.floor(x / 1000) + ',' + Math.floor(z / 1000);
@@ -1322,7 +1558,7 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
     if (!c) cells.set(key, (c = { pos: [], nor: [], col: [], info: [], house: [], style: [], idx: [], sPos: [], sCol: [] }));
     // the fine parts in 500 m squares, so the scene's culling hides those further off (set per house: fQuad)
     const fk = Math.floor(x / 500) + ',' + Math.floor(z / 500);
-    if (!fineCells.has(fk)) fineCells.set(fk, { pos: [], col: [], lights: new LightStrings() });
+    if (!fineCells.has(fk)) fineCells.set(fk, { pos: [], col: [], walks: [], lights: new LightStrings() });
     c.fine = fineCells.get(fk);
     return c;
   };
@@ -1884,6 +2120,8 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
       }
     }
     rects.forEach((R, k) => { frames[k] = roofOf(hc, R, roofSpecs[k]); });
+    const firstGutter = channels.length;
+    const gutterPaint = richHomes && (id(34) < .78 ? trimRGB : lin(id(35) < .57 ? 0x676966 : 0xedece6));
     rects.forEach((R, k) => {
       const spec = roofSpecs[k], F = frames[k];
       const endSides = endSidesOf(spec);
@@ -1902,6 +2140,22 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
         const isEnd = endSides.includes(i);
         const eaveRel = (isEnd ? spec.top - 0.02 : F.soffit) - g;
         const kindOf = garage ? K_BLANK : K_WALL;
+        // Only slopes ending at this wall shed water here. Use the
+        // roof's actual fascia, including any raise for a low doorway.
+        if (richHomes && !isEnd && spec.type !== 'flat') {
+          const shed = spec.type === 'shed';
+          const side = spec.along === 'u' ? S.nv : S.nu;
+          if (!shed || Math.sign(side) !== spec.high) {
+            const end = at(S.L);
+            // At a hip one pair of channels carries through the corner.
+            const over = spec.type === 'hip' ? (i % 2 ? .446 : .603) : .30;
+            const blocked = rects.length > 1 ? freeStretch(R, i).cov : [];
+            const opening = hc.doors.length ? doorOnWall(hc.doors, A, end) : null;
+            const front = door?.rect === R && door.side === i ? layout : null;
+            gutterRun(channels, A, end, F.soffit + FASCIA, over, gutterPaint, blocked, opening,
+              front, id(spec.type === 'hip' ? 41 : 41 + i) < .5, lawnLevel, firstGutter);
+          }
+        }
         if (door && door.rect === R && door.side === i) {
           // the front: the door's stretch, the rest of the front beside it, wings' stretches behind them
           const cuts = [...new Set([0, S.L, door.t0, door.t1, ...door.cov.flat()].map((t) => Math.max(0, Math.min(S.L, t))))].sort((a, b) => a - b);
@@ -1939,7 +2193,12 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
     // ice blue strings
     if (festive() && !garage && MF.edges && id(71) < (apt ? 0.1 : 0.34)) {
       const s = id(72), style = s < 0.45 ? 0 : s < 0.78 ? 1 : s < 0.9 ? 2 : 3;
-      for (const line of MF.edges) c.fine.lights.run(line, [0, 1, 0], style);
+      for (const line of MF.edges) {
+        // Hang these below the gutter's lip. Rakes stay at mid-board.
+        const lower = richHomes && type !== 'flat' && line.length === 2 && line[0][1] === line[1][1];
+        const bulbs = lower ? line.map(([x, y, z]) => [x, y - .075, z]) : line;
+        c.fine.lights.run(bulbs, [0, 1, 0], style);
+      }
     }
     // Dormers where the photo shows them, else on a storey-and-a-half house and on many foursquares' hipped roofs
     const dormersSeen = look >> 13 & 3;
@@ -1964,7 +2223,19 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
     // A chimney: up the outside of a side gable, else through the roof near the ridge
     if (!garage && type !== 'flat' && id(6) < (historic ? 0.7 : 0.45)) {
       const chim = matKind === M_BRICK ? hc.sc : lin(CHIMNEY);
-      const capRGB = chim.map((x) => x * 0.6);
+      const cap = (p, axis, height) => {
+        const { x, z } = axis;
+        if (richHomes) {
+          // Keep the original height for flight and collision. The clay
+          // liner and the coping occupy the top of the old solid stack.
+          addBox(c, p, x, z, 0.85, 0.73, height - 0.124, height - 0.04, lin(0x92877b));
+          addBox(c, p, x, z, 0.39, 0.34, height - 0.04, height + 0.116, lin(0x975d43));
+          const top = height + 0.12;
+          const q = (a, b) => [p.x + x * a - z * b, top, p.z + z * a + x * b];
+          sQuad(c, q(-0.15, -0.13), q(-0.15, 0.13), q(0.15, 0.13), q(0.15, -0.13), lin(0x27221e));
+        } else addBox(c, p, x, z, 0.84, 0.72, height, height + 0.12, chim.map((v) => v * 0.6));
+      };
+      const recess = richHomes ? 0.124 : 0;
       const ridgeY = MF.top + MF.rh;
       const fN = frontSide >= 0 ? wn(sideOf(M, frontSide)) : { x: 0, z: 0 };
       const endFacesFront = Math.abs(fN.x * MF.aDir.x + fN.z * MF.aDir.z) > 0.7;
@@ -1972,16 +2243,16 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
       if ((type === 'gable' || type === 'gambrel') && !endFacesFront) {
         const b = MF.hb * 0.3 * (id(16) < 0.5 ? -1 : 1);
         const p3 = MF.W(sgn * (MF.ha + 0.32), b, 0), p = { x: p3[0], z: p3[2] };
-        addBox(c, p, MF.bDir.x, MF.bDir.z, 1.1, 0.62, base, MF.top - 0.4, chim);
-        addBox(c, p, MF.bDir.x, MF.bDir.z, 0.72, 0.6, MF.top - 0.4, ridgeY + 0.7, chim);
-        addBox(c, p, MF.bDir.x, MF.bDir.z, 0.84, 0.72, ridgeY + 0.7, ridgeY + 0.82, capRGB);
+        addBox(c, p, MF.bDir.x, MF.bDir.z, 1.1, 0.62, base, MF.top - 0.4, chim, BRICK);
+        addBox(c, p, MF.bDir.x, MF.bDir.z, 0.72, 0.6, MF.top - 0.4, ridgeY + 0.7 - recess, chim, BRICK);
+        cap(p, MF.bDir, ridgeY + 0.7);
         if (r.collider) r.collider.maxY = Math.max(r.collider.maxY, ridgeY + 0.82);
       } else {
         const b = MF.hb * 0.3 * sgn, a = (MF.ha - MF.hb > 1 ? (MF.ha - MF.hb) * 0.6 : MF.ha * 0.3) * (id(16) < 0.5 ? -1 : 1);
         const p3 = MF.W(a, b, 0), p = { x: p3[0], z: p3[2] };
         const yTop = Math.max(MF.top + MF.rh * (1 - Math.abs(b) / MF.hb) + 1.0, ridgeY + 0.4);
-        addBox(c, p, MF.aDir.x, MF.aDir.z, 0.72, 0.6, MF.top, yTop, chim);
-        addBox(c, p, MF.aDir.x, MF.aDir.z, 0.84, 0.72, yTop, yTop + 0.12, capRGB);
+        addBox(c, p, MF.aDir.x, MF.aDir.z, 0.72, 0.6, MF.top, yTop - recess, chim, BRICK);
+        cap(p, MF.aDir, yTop);
         if (r.collider) r.collider.maxY = Math.max(r.collider.maxY, yTop + 0.12);
       }
     }
@@ -1993,6 +2264,7 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
       // what the porch or stoop, the steps and the walk take up, as [t0, t1, d0, d1] along the wall and out from it,
       // and where shrubs would go (t, d, radius, colour), kept off them once they're laid out
       const used = [], hard = [], shrubSpots = [];
+      const firstSolid = entrySolids.length;
       // (each part's box, square to the wall: [t0, t1, d0, d1] along it and out from it, from y0 up to y1; a car runs
       // into it, as into the house, and someone on foot or on a bike goes on as before)
       const solid = ([t0, t1, d0, d1], y0, y1, walk) => {
@@ -2013,15 +2285,36 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
         solid([t0 - 0.04, t1 + 0.04, 0, pd + 0.03], skirtBaseOf(t0, t1, pd), ph + 0.1, { flat: deckY });
         // the deck on its skirt, the ceiling, posts (on brick piers on a craftsman porch), beams
         const skirtBase = skirtBaseOf(t0, t1, pd);
-        addBox(c, Q(doorT, pd / 2), dir.x, dir.z, pw, pd, skirtBase, deckY - 0.1, matKind === M_BRICK ? hc.sc : lin(0x6d6a64));
-        addBox(c, Q(doorT, pd / 2 + 0.03), dir.x, dir.z, pw + 0.08, pd + 0.06, deckY - 0.1, deckY, lin(DECK));
+        const screen = richHomes && !craftsman && matKind !== M_BRICK && id(63) < 0.55;
+        const skirt = matKind === M_BRICK ? BRICK : screen ? LATTICE : BLOCK;
+        const facing = screen ? trimRGB : matKind === M_BRICK ? hc.sc : lin(0x6d6a64);
+        addBox(c, Q(doorT, pd / 2), dir.x, dir.z, pw, pd, skirtBase, deckY - 0.1, facing, skirt);
+        const deck = Q(doorT, pd / 2 + 0.03);
+        addBox(c, deck, dir.x, dir.z, pw + 0.08, pd + 0.06, deckY - 0.1, deckY - noseDepth, lin(DECK));
+        if (noseDepth) steps.push(deck.x, deckY - noseDepth, deck.z, yaw, pw + 0.12, noseDepth, pd + 0.10, 2);
         const nPosts = pw > 6.2 ? 4 : 2;
+        if (screen) {
+          addBox(c, Q(doorT, pd), dir.x, dir.z, pw + 0.05, 0.055, deckY - 0.18, deckY - 0.1, trimRGB);
+          for (const t of [t0, t1]) addBox(c, Q(t, pd / 2), N.x, N.z, pd, 0.055, deckY - 0.18, deckY - 0.1, trimRGB);
+          for (let i = 0; i < nPosts; i++) {
+            const p = Q(t0 + i * pw / (nPosts - 1), pd);
+            addBox(c, p, dir.x, dir.z, 0.096, 0.073, skirtBase, deckY - 0.1, trimRGB);
+          }
+        }
         for (let k = 0; k < nPosts; k++) {
           const p = Q(t0 + 0.2 + (k * (pw - 0.4)) / (nPosts - 1), pd - 0.2);
           if (craftsman) {
-            addBox(c, p, dir.x, dir.z, 0.5, 0.5, deckY, deckY + 0.95, matKind === M_SHAKE || matKind === M_CLAP ? lin(pick(BRICKS, id(22))) : hc.sc);
-            addBox(c, p, dir.x, dir.z, 0.3, 0.3, deckY + 0.95, ph - 0.28, trimRGB);
+            const masonry = matKind === M_BRICK || (!richHomes && matKind !== M_SHAKE && matKind !== M_CLAP);
+            const brick = masonry ? hc.sc : lin(pick(BRICKS, id(22)));
+            addBox(c, p, dir.x, dir.z, 0.5, 0.5, deckY, deckY + 0.95, brick, BRICK);
+            addBox(c, p, dir.x, dir.z, 0.3, 0.3, deckY + 0.95, ph - 0.28, trimRGB, 0, richHomes ? 0.053 : 0);
           } else addBox(c, p, dir.x, dir.z, 0.17, 0.17, deckY, ph - 0.28, trimRGB);
+          if (richHomes) {
+            if (craftsman) addBox(c, p, dir.x, dir.z, 0.582, 0.582, deckY + 0.944, deckY + 1.015, lin(0xb8afa1), 0, 0.016);
+            const baseY = deckY + (craftsman ? 1.015 : 0), width = craftsman ? 0.358 : 0.23;
+            addBox(c, p, dir.x, dir.z, width, width, baseY, baseY + 0.11, trimRGB);
+            addBox(c, p, dir.x, dir.z, 0.29, 0.29, ph - 0.392, ph - 0.3, trimRGB, 0, -0.024);
+          }
         }
         addBox(c, Q(doorT, pd - 0.2), dir.x, dir.z, pw, 0.24, ph - 0.3, ph, trimRGB);
         for (const t of [t0 + 0.2, t1 - 0.2]) addBox(c, Q(t, pd / 2), N.x, N.z, pd, 0.2, ph - 0.3, ph, trimRGB);
@@ -2037,7 +2330,12 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
           const rail = (p, q) => {
             const L = Math.hypot(q.x - p.x, q.z - p.z);
             if (L < 0.4) return;
-            rails.push((p.x + q.x) / 2, deckY, (p.z + q.z) / 2, Math.atan2(-(q.z - p.z), q.x - p.x), L, ...trimRGB);
+            const bays = richHomes ? Math.max(1, Math.round(L / 1.23)) : 1;
+            const angle = Math.atan2(-(q.z - p.z), q.x - p.x);
+            for (let i = 0; i < bays; i++) {
+              const t = (i + 0.5) / bays;
+              rails.push(p.x + (q.x - p.x) * t, deckY, p.z + (q.z - p.z) * t, angle, L / bays, ...trimRGB);
+            }
           };
           // (or, where the steps go down off one end, all along the front and open at that end over them)
           if (exit) rail(Q(t0 + 0.2, pd - 0.2), Q(t1 - 0.2, pd - 0.2));
@@ -2059,7 +2357,8 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
         // a stoop: a landing at the door, shallower where the sidewalk is close
         const stoopP = Q(doorT, outD / 2);
         const stoopBase = Math.min(base, groundHeight(stoopP.x, stoopP.z) - 0.4);
-        addBox(c, stoopP, dir.x, dir.z, 1.9, outD, stoopBase, stoopTop, lin(CONCRETE));
+        addBox(c, stoopP, dir.x, dir.z, 1.9, outD, stoopBase, stoopTop - noseDepth, lin(CONCRETE), BLOCK);
+        if (noseDepth) steps.push(stoopP.x, stoopTop - noseDepth, stoopP.z, yaw, 1.94, noseDepth, outD + 0.046, 0);
         used.push([doorT - 0.95, doorT + 0.95, 0, outD]);
         solid(used[used.length - 1], stoopBase, stoopTop, { flat: stoopTop });
         for (const s of [-1, 1]) for (const t of [doorT + s * 1.9, doorT + s * 3.4]) {
@@ -2068,7 +2367,6 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
         }
       }
 
-      const stepRGB = porch ? lin(DECK) : lin(CONCRETE);
       stairs[kind]++;
       // lay it: each tread a block down into the ground, landings the same; handrails on four risers or more
       const railRGB = porch ? trimRGB : lin(0x24262a);
@@ -2077,7 +2375,7 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
         if (f.land) {
           const [t, d, lw, ld] = f.land, p = Q(t, d), gl = lawnAt(t, d, lw, 1, 0).low;
           const lb = Math.min(gl - 0.35, f.top - 0.5);
-          steps.push(p.x, lb, p.z, yaw, lw, f.top - lb, ld, ...stepRGB);
+          tread(p, lb, f.top, yaw, lw, ld, !!porch);
           used.push([t - lw / 2, t + lw / 2, d - ld / 2, d + ld / 2]); hard.push(used[used.length - 1]);
           solid(used[used.length - 1], lb, f.top, { flat: f.top, stair: true });
           continue;
@@ -2088,7 +2386,7 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
         for (let k = 1; k < f.n; k++) {
           const top = f.top - k * f.riser, [t, d] = at(f, (k - 0.5) * f.tread), p = Q(t, d);
           const stepBase = Math.min(lawnAt(t, d, f.w, f.ut, f.ud).low - 0.35, top - f.riser - 0.35);
-          steps.push(p.x, stepBase, p.z, yw, f.w, top - stepBase, f.tread + 0.02, ...stepRGB);
+          tread(p, stepBase, top, yw, f.w, f.tread, !!porch);
         }
         const len = (f.n - 1) * f.tread;
         const [te, de] = at(f, len);
@@ -2124,22 +2422,24 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
       // the porch light by the door and the house number on the other side
       const lp = Q(doorT - 0.9, 0.08);
       lamps.push(lp.x, deckY + 1.8, lp.z, yaw);
-      if (addresses) {
-        const num = numberFor(ring, r.cx, r.cz, Math.max(fb.L, fb.W) / 2 + 8);
-        if (num > 0) {
-          const pp = Q(doorT + 0.95, 0.03);
-          plates.push(pp.x, deckY + 1.6, pp.z, Math.atan2(N.x, N.z), num, String(num).length);
-        }
+      if (richHomes) entryColors.push(...trimRGB);
+      const num = addresses ? numberFor(ring, r.cx, r.cz, Math.max(fb.L, fb.W) / 2 + 8) : 0;
+      if (num > 0) {
+        const pp = Q(doorT + 0.95, 0.03);
+        plates.push(pp.x, deckY + 1.6, pp.z, Math.atan2(N.x, N.z), num, String(num).length);
       }
       // a front walk from the foot of the steps to the sidewalk, following the ground; it stops at the sidewalk's back
       // edge (4.6 m from the curb: the tree lawn, then the sidewalk from 2.9 m, as build-annarbor.py lays them). From a
       // stair that comes down along the house it starts beside the bottom step, against the wall
       const walkT = foot.ut ? foot.t + foot.ut * 0.6 : foot.t;
-      const startD = foot.ut ? foot.d - foot.w / 2 : foot.d;
-      const s0 = Q(walkT, startD);
+      const footD = foot.ut ? foot.d - foot.w / 2 : foot.d;
+      const s0 = Q(walkT, footD);
       const toStreet = distanceToStreet(s0.x, s0.z, N.x, N.z);
-      const walkLen = toStreet - 4.5;
-      if (walkLen > 0.8 && walkLen < 30) {
+      const walk = frontWalk(s0, N, toStreet - 4.5);
+      const startD = footD + (walk?.start || 0), walkLen = walk ? walk.end - walk.start : 0;
+      // Even a single short slab bridges the grass between a long
+      // flight and the sidewalk.
+      if (walk) {
         used.push([walkT - 0.6, walkT + 0.6, startD, startD + walkLen]); hard.push(used[used.length - 1]);
         const n = Math.ceil(walkLen / 2.5), walkRGB = lin(CONCRETE);
         // each piece cut smaller (in four, down to 30 cm) where the ground bends under it more than a centimetre
@@ -2160,33 +2460,52 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
               return;
             }
           }
+          if (richHomes) c.fine.walks.push(c.fine.pos.length / 3, t0 - walkT, t1 - walkT, d0 - startD, d1 - startD);
           fQuad(c, A, B, C, D, walkRGB);
         };
         for (let k = 0; k < n; k++) lay(walkT - 0.6, walkT + 0.6, startD + (walkLen * k) / n, startD + (walkLen * (k + 1)) / n);
       }
       // the shrubs, off the steps, the landings and the walk (a porch's or stoop's edge they may tuck under a little),
       // and inside the yard, never out over the sidewalk
+      const planted = [];
       for (const [t, d, rad, hex] of shrubSpots) {
         const near = (b, m) => Math.hypot(Math.max(b[0] - t, 0, t - b[1]), Math.max(b[2] - d, 0, d - b[3])) < m;
         if (hard.some((b) => near(b, rad * 0.85 + 0.05)) || used.some((b) => near(b, rad * 0.5)) || d + rad > yard + 0.05) continue;
-        const p = Q(t, d);
-        shrubs.push(p.x, groundHeight(p.x, p.z) + LAWN_Y, p.z, rad, ...lin(hex));
+        let size = rad;
+        let p = plantBesideEntry(Q, t, d, size, S.L, yard, doorT, used, hard, planted);
+        if (!p && rad > 0.45) {
+          size = Math.max(0.35, rad * 0.63);
+          p = plantBesideEntry(Q, t, d, size, S.L, yard, doorT, used, hard, planted);
+        }
+        if (!p) continue;
+        shrubs.push(p.x, groundHeight(p.x, p.z) + LAWN_Y, p.z, size, ...lin(hex));
+      }
+      // Use the existing entry's spatial index to find the beds and
+      // front walk near either player, including streamed squares.
+      const entry = entrySolids[firstSolid];
+      if (richHomes && entry) {
+        if (planted.length) entry.planting = planted;
+        if (walk) {
+          const p = Q(walkT, startD + walkLen / 2);
+          entry.frontWalk = { cx: p.x, cz: p.z, hx: 0.6, hz: walkLen / 2, cs: dir.x, sn: -dir.z };
+        }
       }
       // (Lamp: a newer house's mail comes to a box on a post at the curb, out on the tree lawn by the walk, where the
       // carrier reaches it from the truck, its door to the street; an older one's, as in Ann Arbor's old neighbourhoods,
       // to a box or a slot by the front door. Not in a driveway's mouth, nor at a corner's curb ramps, nor out on a
       // parking lot a house fronts; main.js keeps it off a street tree's or a pole's spot)
-      if (walkLen > 0.8 && walkLen < 30 && !historic && !apt && (modern || ranch) && id(24) < 0.8) {
+      if (toStreet > 5.3 && toStreet < 34.5 && !historic && !apt && (modern || ranch) && id(24) < 0.8) {
         // (on one side of the walk or, where that's the driveway's mouth, the other; and where the walk meets the curb
         // right by the driveway, a step or two further along it, clear of the drive)
         const side = id(25) < 0.5 ? -1 : 1, off = 0.8 + id(26) * 0.6;
         for (const [s, o] of [[side, off], [-side, off], [side, off + 1.4], [-side, off + 1.4], [side, off + 2.8], [-side, off + 2.8]]) {
-          const m = Q(walkT + s * o, startD + toStreet - 0.45);
+          const m = Q(walkT + s * o, footD + toStreet - 0.45);
           const street = nearestRoads(m.x, m.z, 30)[0]?.road;
           const corner = nearestRoads(m.x, m.z, 14).some(({ road }) => road !== street && road.name !== street?.name);
           if (corner || [[0, 0], [3, 0], [-3, 0], [0, 3], [0, -3]].some(([a, b]) => onParkingLot(m.x + a, m.z + b))) break;
           if (onCurbCut(m.x, m.z)) continue;
           mailboxes.push(m.x, groundHeight(m.x, m.z) + LAWN_Y, m.z, Math.atan2(N.x, N.z));
+          if (richHomes) postLabels.push(num, String(num).length, id(37));
           break;
         }
       }
@@ -2217,9 +2536,15 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.Float32BufferAttribute(c.sPos, 3));
       geo.setAttribute('color', new THREE.Float32BufferAttribute(c.sCol, 3));
+      if (richHomes) {
+        const facing = new Uint8Array(c.sPos.length / 3);
+        const kinds = c.facings || [];
+        for (let i = 0; i < kinds.length; i += 3) facing.fill(kinds[i + 2], kinds[i], kinds[i + 1]);
+        geo.setAttribute('facing', new THREE.BufferAttribute(facing, 1, true));
+      }
       geo.computeVertexNormals();
       geo.computeBoundingSphere();
-      const m = new THREE.Mesh(geo, solidMaterial);
+      const m = new THREE.Mesh(geo, roofMaterial);
       m.name = 'HouseRoofs';
       m.castShadow = m.receiveShadow = true;
       m.userData.shadowStandIn = true;
@@ -2239,7 +2564,19 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
     geo.setAttribute('color', new THREE.Float32BufferAttribute(f.col, 3));
     geo.computeVertexNormals();
     geo.computeBoundingSphere();
-    const m = new THREE.Mesh(geo, solidMaterial);
+    if (richHomes) {
+      trimMaterial ||= walkFinish(cityUniforms);
+      const coords = new Uint16Array(f.pos.length / 3 * 2);
+      // Reserve (0,0) for the trim and the ceilings in this same batch.
+      for (let i = 0; i < f.walks.length; i += 5) {
+        const j = f.walks[i] * 2;
+        const l = (f.walks[i + 1] + 1) * 32767.5, r = (f.walks[i + 2] + 1) * 32767.5;
+        const a = f.walks[i + 3] * (65535 / 32), b = f.walks[i + 4] * (65535 / 32);
+        coords.set([l, a, r, a, r, b, l, a, r, b, l, b], j);
+      }
+      geo.setAttribute('walkCoord', new THREE.BufferAttribute(coords, 2, true));
+    }
+    const m = new THREE.Mesh(geo, richHomes ? trimMaterial : solidMaterial);
     m.name = 'HouseTrim';
     m.receiveShadow = true;
     m.userData.cullDistance = 420;
@@ -2249,11 +2586,9 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
   // The details only seen up close, instanced so the scene's culling draws them only near the camera
   const mtx = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
   const at = new THREE.Vector3(), size = new THREE.Vector3(), col = new THREE.Color();
-  const instanced = (geo, mat, count, name, cull, fill) => {
+  const instanced = (geo, mat, count, name, cull) => {
     const mesh = new THREE.InstancedMesh(geo, mat, count);
-    for (let i = 0; i < count; i++) fill(i);
     mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     mesh.name = name;
     mesh.userData.terrain = 'set';
     mesh.userData.cullDistance = cull;
@@ -2262,35 +2597,43 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
     group.add(mesh);
     return mesh;
   };
+  if (richHomes) installGutters(group, channels, instanced, streamed);
   if (rails.length) {
-    railMaterial ||= createRailMaterial();
-    const count = rails.length / 8, geo = new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0);
-    const lens = new Float32Array(count);
-    instanced(geo, railMaterial, count, 'PorchRailings', 220, (i) => {
-      const o = i * 8;
-      lens[i] = rails[o + 4];
-      mtx.compose(at.set(rails[o], rails[o + 1], rails[o + 2]), q.setFromAxisAngle(up, rails[o + 3]), size.set(rails[o + 4], 0.92, 1));
-      return null;
-    });
-    const mesh = group.children[group.children.length - 1];
-    for (let i = 0; i < count; i++) {
-      const o = i * 8;
-      mtx.compose(at.set(rails[o], rails[o + 1], rails[o + 2]), q.setFromAxisAngle(up, rails[o + 3]), size.set(rails[o + 4], 0.92, 1));
-      mesh.setMatrixAt(i, mtx);
-      mesh.setColorAt(i, col.setRGB(rails[o + 5], rails[o + 6], rails[o + 7]));
+    // Bound both batches by the complete set before partitioning it.
+    const count = rails.length / 8;
+    const batch = (solid) => {
+      const geo = solid ? porchPanel() : new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0);
+      const mat = solid ? (paintedRails ||= new THREE.MeshStandardNodeMaterial({ roughness: 0.69, vertexColors: true }))
+        : (railMaterial ||= createRailMaterial());
+      const mesh = instanced(geo, mat, count, 'PorchRailings', 220);
+      if (!solid) geo.setAttribute('railLen', new THREE.InstancedBufferAttribute(new Float32Array(count), 1));
+      for (let i = 0; i < count; i++) putSection(mesh, i, rails, i * 8);
+      mesh.castShadow = solid;
+      mesh.computeBoundingSphere();
+      return mesh;
+    };
+    const first = batch(richHomes);
+    if (richHomes && streamed) {
+      const flat = batch(false);
+      first.count = 0;
+      railSets.set(group, { values: new Float32Array(rails), flags: new Uint8Array(count), solid: first, flat });
     }
-    geo.setAttribute('railLen', new THREE.InstancedBufferAttribute(lens, 1));
   }
   if (steps.length) {
-    stepMaterial ||= new THREE.MeshStandardNodeMaterial({ roughness: 0.9 });
-    const count = steps.length / 10, geo = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
-    const mesh = instanced(geo, stepMaterial, count, 'PorchSteps', 280, () => {});
+    stepMaterial ||= richHomes ? stepFinish(cityUniforms, CONCRETE, DECK) : new THREE.MeshStandardNodeMaterial({ roughness: 0.9 });
+    const count = steps.length / 8, geo = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
+    const mesh = instanced(geo, stepMaterial, count, 'PorchSteps', 280);
+    const shape = richHomes && new Float32Array(count * 4);
     for (let i = 0; i < count; i++) {
-      const o = i * 10;
+      const o = i * 8;
       mtx.compose(at.set(steps[o], steps[o + 1], steps[o + 2]), q.setFromAxisAngle(up, steps[o + 3]), size.set(steps[o + 4], steps[o + 5], steps[o + 6]));
       mesh.setMatrixAt(i, mtx);
-      mesh.setColorAt(i, col.setRGB(steps[o + 7], steps[o + 8], steps[o + 9]));
+      if (shape) {
+        size.toArray(shape, i * 4);
+        shape[i * 4 + 3] = steps[o + 7];
+      } else mesh.setColorAt(i, col.setHex(steps[o + 7] ? DECK : CONCRETE));
     }
+    if (shape) geo.setAttribute('stepForm', new THREE.InstancedBufferAttribute(shape, 4));
   }
   if (shrubs.length) {
     // in the trees' own leaves (trees.js), as the drafted houses' yards are
@@ -2309,12 +2652,14 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
     }
   }
   if (lamps.length) {
+    if (richHomes) lampMaterial ||= entryMaterial(cityUniforms);
     if (!lampMaterial) {
       lampMaterial = new THREE.MeshStandardNodeMaterial({ color: 0xf1e6c8, roughness: 0.4 });
       lampMaterial.emissiveNode = color(0xffc477).mul(smoothstep(0.35, 1.3, cityUniforms.uInteriorGlow).mul(3.0).add(0.02));
     }
-    const count = lamps.length / 4, geo = new THREE.BoxGeometry(0.16, 0.26, 0.14);
-    const mesh = instanced(geo, lampMaterial, count, 'PorchLights', 450, () => {});
+    const count = lamps.length / 4;
+    const geo = richHomes ? entryGeometry(entryColors) : new THREE.BoxGeometry(0.16, 0.26, 0.14);
+    const mesh = instanced(geo, lampMaterial, count, 'PorchLights', 450);
     for (let i = 0; i < count; i++) {
       const o = i * 4;
       mtx.compose(at.set(lamps[o], lamps[o + 1], lamps[o + 2]), q.setFromAxisAngle(up, lamps[o + 3]), size.set(1, 1, 1));
@@ -2323,22 +2668,26 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
   }
 
   if (mailboxes.length) {
-    // Lamp: one geometry for every square's mailboxes, so it's no square's to let go: it keeps its arrays (gpu-only.js)
-    // and its buffers stay when a square leaves (streamHouses). Let go with the first square to leave, every other
-    // square's mailboxes were drawn from empty buffers from then on: gone, with a graphics error a frame.
-    // (two of them: the flag down or up, half and half, picked by where the box stands)
-    for (const f of [0, 1]) if (!mailboxGeometry[f]) { const g = mailboxGeometry[f] = createMailboxGeometry(f === 1); g.userData.keepArrays = g.userData.shared = true; }
-    mailboxMaterial ||= new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.2 });
+    // Flag up or down. Like the porch fixtures, the labelled meshes
+    // own their square's buffers. The unlabelled pair stays shared.
+    mailboxMaterial ||= createMailboxMaterial();
     const count = mailboxes.length / 4, sites = [], which = [];
     for (let i = 0; i < count; i++) { const h = Math.sin(mailboxes[i * 4] * 12.9898 + mailboxes[i * 4 + 2] * 78.233) * 43758.5453; which.push(h - Math.floor(h) < 0.5 ? 1 : 0); }
     const meshes = [0, 1].map((f) => {
       const n = which.filter((w) => w === f).length;
-      return n ? instanced(mailboxGeometry[f], mailboxMaterial, n, 'HouseMailboxes', 220, () => {}) : null;
+      if (!n) return null;
+      const model = mailboxGeometry[f] ||= postbox(f === 1, richHomes);
+      const geo = richHomes ? model.clone() : model;
+      if (richHomes) geo.setAttribute('postLabel', new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3));
+      const mesh = instanced(geo, mailboxMaterial, n, 'HouseMailboxes', 220);
+      mesh.castShadow = richHomes;
+      return mesh;
     });
     const next = [0, 0];
     for (let i = 0; i < count; i++) {
       const o = i * 4, mesh = meshes[which[i]], j = next[which[i]]++;
       mesh.setMatrixAt(j, mtx.compose(at.set(mailboxes[o], mailboxes[o + 1], mailboxes[o + 2]), q.setFromAxisAngle(up, mailboxes[o + 3]), size.set(1, 1, 1)));
+      if (richHomes) mesh.geometry.attributes.postLabel.setXYZ(j, postLabels[3 * i], postLabels[3 * i + 1], postLabels[3 * i + 2]);
       sites.push({ x: mailboxes[o], z: mailboxes[o + 2], yaw: mailboxes[o + 3], mesh, i: j });
     }
     // (each thrown by a car that hits it: main.js makes them knockdowns)
@@ -2357,7 +2706,7 @@ function buildHouses(records, addresses = null, { quiet = false } = {}) {
       info[i * 2] = plates[o + 4];
       info[i * 2 + 1] = digits;
       at.set(plates[o], plates[o + 1], plates[o + 2]);
-      size.set(0.15 * digits + 0.06, 0.24, 1);
+      size.set(0.108 * digits + 0.084, 0.24, 1);
       mesh.setMatrixAt(i, mtx.compose(at, q.setFromAxisAngle(up, plates[o + 3]), size));
     }
     geo.setAttribute('plate', new THREE.InstancedBufferAttribute(info, 2));
@@ -2399,8 +2748,17 @@ function streamHouses(records, addresses, { radius, x, z, farCut = 1 }) {
     return Math.hypot(dx, dz);
   };
   const stream = { update: null, built, onPosts: null };
-  const build = (key) => {
-    const made = buildHouses(cells.get(key), addresses, { quiet: true });
+  const showDetails = (made, d, px, pz, px2, pz2) => {
+    if (richHomes) selectGutters(made, d, px, pz, px2, pz2);
+    const set = railSets.get(made);
+    if (set && d < 220 * farCut) selectRails(set, d, px, pz, px2, pz2);
+    for (const m of made.children) {
+      if (m.userData.cullDistance) m.visible = d < m.userData.cullDistance * farCut && m.count !== 0;
+    }
+  };
+  const build = (key, d, px, pz, px2 = NaN, pz2 = NaN) => {
+    const made = buildHouses(cells.get(key), addresses, { quiet: true, streamed: true });
+    showDetails(made, d, px, pz, px2, pz2);
     for (const m of made.children) {
       // ground that comes and goes casts its own shadow, not a stand-in's that would stay (scene-culling.js)
       delete m.userData.shadowStandIn;
@@ -2420,7 +2778,7 @@ function streamHouses(records, addresses, { radius, x, z, farCut = 1 }) {
   };
   const near = (px, pz) => [...cells.keys()].filter((k) => !built.has(k) && distance(k, px, pz) < radius && pavingRead(k))
     .sort((a, b) => distance(a, px, pz) - distance(b, px, pz));
-  for (const k of near(x, z)) build(k);
+  for (const k of near(x, z)) build(k, distance(k, x, z), x, z);
   let lastBuilt = -Infinity;
   // (a second player's place, in split screen, keeps and fills the houses around them too)
   const update = (px, pz, px2 = NaN, pz2 = NaN) => {
@@ -2442,7 +2800,7 @@ function streamHouses(records, addresses, { radius, x, z, farCut = 1 }) {
         forgetDriveways(px, pz, radius + (TIER.keepBeyond ?? 300) + DRIVE_SQ);
         continue;
       }
-      for (const m of made.children) if (m.userData.cullDistance) m.visible = d < m.userData.cullDistance * farCut;
+      showDetails(made, d, px, pz, px2, pz2);
     }
     // Lamp: on the Xbox a square every few frames (about 4 at 60 fps) rather than every frame, so arriving doesn't stack
     // them up; timed, since the Xbox calls this only every few frames itself (main.js)
@@ -2452,7 +2810,7 @@ function streamHouses(records, addresses, { radius, x, z, farCut = 1 }) {
       lastBuilt = now;
     }
     const next = near(px, pz)[0] ?? (two ? near(px2, pz2)[0] : undefined);
-    if (next !== undefined) build(next);
+    if (next !== undefined) build(next, two ? Math.min(distance(next, px, pz), distance(next, px2, pz2)) : distance(next, px, pz), px, pz, px2, pz2);
   };
   stream.update = update;
   group.userData.stream = stream;
@@ -2460,7 +2818,7 @@ function streamHouses(records, addresses, { radius, x, z, farCut = 1 }) {
   return group;
 }
 
-export { buildHouses, streamHouses, loadDriveways, setEntrySolids, entryTop, onEntryStair };
+export { buildHouses, streamHouses, loadDriveways, setEntrySolids, entryTop, onEntryStair, paved };
 
 // Lamp: the far city's stand-in for a house (far-city.js): its oriented box, its walls' and roof's colours as
 // buildHouses picks them (the same seeds and photo looks), where its eaves are over its floor and how high its roof

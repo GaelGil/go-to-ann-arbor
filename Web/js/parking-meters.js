@@ -9,16 +9,17 @@
 // Instanced: one draw per material and kind, cut into squares and culled by distance (scene-culling.js), with fewer
 // facets and a shorter reach on the phone tier and the Xbox.
 import * as THREE from 'three/webgpu';
+import { color, mix, vec2, positionGeometry, normalGeometry, smoothstep, step, texture } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { random } from '../lamp-game.js';
 import { groundHeight } from './terrain.js';
 import { curbStalls } from './curb-parking.js';
-import { curbParking } from './parked-cars.js';
+import { curbCutTest } from './yards.js';
 import { blockAt, nearestRoads, TOWN_BOUNDS } from './city-config.js';
 import { landUseAt, LAND_USE } from './districts.js';
+import { detailRange } from './scene-culling.js';
 import { TIER, XBOX } from './device-tier.js';
-import { loadTheRide } from './theride.js';
 
 // (the middle of town where curb-parking.js meters the curbs: build-annarbor.py PARK_TOWN, x east and z south of Main &
 // Liberty, m)
@@ -102,8 +103,8 @@ function payStationGeometry(seg) {
   // the keypad: twelve keys for the space number, under the screen on the left, and a green and a red key beside them
   add(metal, rbox(0.17, 0.2, 0.012, 0.01), DARK, -0.07, 1.18, 0.172);
   for (let r = 0; r < 4; r++) for (let c = 0; c < 3; c++) add(metal, rbox(0.038, 0.032, 0.014, 0.006, seg.key), CHROME, -0.12 + c * 0.05, 1.255 - r * 0.045, 0.18);
-  add(metal, rbox(0.05, 0.032, 0.014, 0.006, seg.key), 0x2e8f4a, 0.035, 1.255);
-  add(metal, rbox(0.05, 0.032, 0.014, 0.006, seg.key), 0xb3322b, 0.035, 1.21);
+  add(metal, rbox(0.05, 0.032, 0.014, 0.006, seg.key), 0x2e8f4a, 0.035, 1.255, 0.18);
+  add(metal, rbox(0.05, 0.032, 0.014, 0.006, seg.key), 0xb3322b, 0.035, 1.21, 0.18);
   // the card slot and the coin slot on the right, each in a chrome plate
   add(metal, rbox(0.1, 0.05, 0.014, 0.008), CHROME, 0.135, 1.27, 0.176);
   add(metal, new THREE.BoxGeometry(0.075, 0.008, 0.01), DARK, 0.135, 1.27, 0.182);
@@ -128,6 +129,71 @@ function payStationGeometry(seg) {
     add(glass, new THREE.BoxGeometry(0.074, 0.006, 0.084), 0x1a2a4a, lx, 1.74 + 0.016 * c0 - lz * s0, 0.01 + lz * c0 + 0.016 * s0, tilt, 0, 0);
   }
   return P.done();
+}
+
+// Labels registered to the cabinet, including the raised keys. Black
+// is unprinted, red the ink, green the lettering and blue the LCD.
+function printStation(metal, glass) {
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 1024;
+  const g = c.getContext('2d');
+  g.fillStyle = 'black';
+  g.fillRect(0, 0, c.width, c.height);
+  const cx = x => 256 + x * 1024, cy = y => (1.67 - y) * 1024;
+  g.textBaseline = 'middle'; g.textAlign = 'center';
+  function label(text, x, y, size, tint) {
+    g.fillStyle = tint;
+    g.font = 'bold ' + size + 'px sans-serif';
+    g.fillText(text, cx(x), cy(y));
+  }
+  for (let i = 0; i < 12; i++) {
+    label('123456789*0#'[i], -0.12 + i % 3 * 0.05, 1.255 - Math.floor(i / 3) * 0.045, 21, '#f00');
+  }
+  label('OK', 0.035, 1.255, 15, '#0f0');
+  label('×', 0.035, 1.21, 26, '#0f0');
+  label('CARD', 0.135, 1.316, 17, '#0f0');
+  label('COINS', 0.135, 1.127, 16, '#0f0');
+  label('RECEIPT', 0, 0.869, 16, '#0f0');
+  g.fillStyle = '#0000df';
+  g.fillRect(cx(-0.115), cy(1.50), 236, 154);
+  g.fillStyle = '#00002a';
+  g.fillRect(cx(-0.115), cy(1.50), 236, 39);
+  label('ANN ARBOR', 0, 1.48, 21, '#00f');
+  label('ENTER SPACE', 0, 1.425, 25, '#000013');
+  label('_ _ _ _', 0, 1.39, 26, '#000013');
+  const map = new THREE.CanvasTexture(c);
+  map.flipY = false;
+  map.anisotropy = 4;
+  const p = positionGeometry;
+  const ink = texture(map, vec2(p.x.add(0.25), p.y.negate().add(1.67)).mul(vec2(2, 1)));
+  const front = smoothstep(0.5, 0.94, normalGeometry.z);
+  const face = front.mul(step(0.162, p.z)).mul(step(p.z, 0.193));
+  metal.colorNode = mix(color(0xffffff), color(0x191c21), ink.r.mul(face));
+  metal.emissiveNode = color(0xe9eced).mul(ink.g.mul(face).mul(0.5));
+  const lcd = ink.b.mul(face).mul(step(p.y, 1.51));
+  const meter = smoothstep(0.070, 0.075, p.z).mul(step(p.z, 0.081)).mul(front);
+  glass.emissiveNode = color(0xc3f8ce).mul(lcd.mul(0.64).add(meter.mul(0.15)));
+}
+
+// Beyond reading distance only the silhouette, display, sign and
+// reflection off the solar glass survive. This also casts the shadow.
+function distantStation(kiosk) {
+  const { metal, glass, add, rbox, cyl, done } = partsBuilder({ fine: 0, box: 0, round: 7 });
+  if (kiosk) {
+    add(metal, rbox(0.3, 0.685, 0.24), 0x30353a, 0, 0.34, -0.01);
+    add(metal, rbox(0.46, 0.95, 0.34), 0x30353a, 0, 1.155, 0.005);
+    add(metal, rbox(0.43, 0.024, 0.13), 0x30353a, 0, 1.55, 0.19, 0.32);
+    add(metal, rbox(0.15, 0.15, 0.007), 0x345d99, 0, 0.98, 0.177);
+    add(metal, rbox(0.5, 0.03, 0.38), 0x9aa0a6, 0, 1.74, 0.01, -0.42);
+    add(glass, rbox(0.23, 0.15, 0.009), 0x3c4a44, 0, 1.425, 0.183);
+    add(glass, rbox(0.47, 0.006, 0.35), 0x2c3b57, 0, 1.757, 0.003, -0.42);
+  } else {
+    add(metal, cyl(0.03, 0.03, 1.13, 6, true), 0x8e9499, 0, 0.565);
+    add(metal, rbox(0.204, 0.292, 0.15), 0x7d858c, 0, 1.27);
+    add(metal, cyl(0.1, 0.1, 0.15, 6, false, 0, Math.PI), 0x1d2023, 0, 1.415, 0, Math.PI / 2, Math.PI / 2);
+    add(glass, rbox(0.14, 0.064, 0.006), 0x3c4a44, 0, 1.45, 0.076);
+  }
+  return done();
 }
 
 // A single-space meter: a galvanized pipe post set in the sidewalk, a collar at its foot, and on top a grey cast
@@ -172,13 +238,8 @@ function curbEdge(st) {
   return null;
 }
 
-async function buildParkingMeters(group, { avoid = [], trees = [] } = {}) {
+function buildParkingMeters(group, { avoid = [], trees = [], stops = [], busBays = null } = {}) {
   group.name = 'ParkingMeters';
-  // the bus stops, TheRide's and the U's: no meter in a stop's 20 m along the curb
-  const stops = [];
-  for (const data of await Promise.all([loadTheRide(), loadTheRide('./data/umbus.json.gz', 'umbus')])) {
-    for (const [, x, z] of data?.stops || []) stops.push(x, z);
-  }
   // what already stands on the sidewalk by the curb (main.js: the hydrants, signs, lamp and signal poles, trees,
   // benches, bins and carts), in 10 m cells, each with how far a meter keeps from it
   const cells = new Map();
@@ -188,7 +249,7 @@ async function buildParkingMeters(group, { avoid = [], trees = [] } = {}) {
     cells.get(k).push(x, z, r);
   };
   for (const o of avoid) put(o.x, o.z, (o.kind === 'hydrant' ? 2.5 : 0.9) + (o.r || 0.2));
-  for (let i = 0; i < stops.length; i += 2) put(stops[i], stops[i + 1], 11);
+  for (const st of stops) put(st.x, st.z, 11);
   // and the street trees in their pits along the curb (all of them: the field near the player streams in and out),
   // a pit running about 1.3 m either way of its trunk
   for (const t of trees) if (t.x > TOWN[0] - 20 && t.x < TOWN[1] + 20 && t.z > TOWN[2] - 20 && t.z < TOWN[3] + 20) put(t.x, t.z, 1.7);
@@ -200,14 +261,14 @@ async function buildParkingMeters(group, { avoid = [], trees = [] } = {}) {
     }
     return true;
   };
-  const { nearCut } = curbParking();
+  const nearCut = curbCutTest();
 
   // the metered stalls, in runs along each block face: consecutive stalls on one side of one street
   const runs = [];
   const last = { 1: null, '-1': null }; // each side's last stall and its run
   for (const st of curbStalls()) {
     const inTown = st.marked && st.x > TOWN[0] && st.x < TOWN[1] && st.z > TOWN[2] && st.z < TOWN[3];
-    if (!inTown) { last[st.side] = null; continue; }
+    if (!inTown || busBays?.has(st)) { last[st.side] = null; continue; }
     const prev = last[st.side];
     let run = prev && Math.hypot(st.x - prev.st.x, st.z - prev.st.z) < st.length + 1.5 && prev.st.tx * st.tx + prev.st.tz * st.tz > 0.9 ? prev.run : null;
     if (!run) runs.push(run = []);
@@ -279,18 +340,20 @@ async function buildParkingMeters(group, { avoid = [], trees = [] } = {}) {
   metalMat.name = 'MeterMetal';
   const glassMat = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.12, metalness: 0.3 });
   glassMat.name = 'MeterGlass';
+  if (!low) printStation(metalMat, glassMat);
   // (snow lies on the cabinets' tops in winter, snow-cover.js, but is kept off the screens and the solar cells: the
   // panel's warmth and its tilt shed it)
   metalMat.userData.snow = 0.6;
   glassMat.userData.snow = 0;
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1), up = new THREE.Vector3(0, 1, 0);
-  // each kind cut into 250 m squares, a mesh per material in each, so only the squares near the player are drawn
-  // (scene-culling.js hides each beyond `reach`; a thrown one is posed in its own square's mesh wherever it lands)
+  // The desktop batches gather the nearby copies once for both
+  // materials. Small devices keep their original 250 m cells.
   const CELL = 250;
   const lay = (list, geos, kind, r, height, label) => {
+    const far = low ? null : distantStation(kind === 'paystation');
     const cellsOf = new Map();
     for (const s of list) {
-      const k = Math.floor(s.x / CELL) * 1000 + Math.floor(s.z / CELL);
+      const k = low ? Math.floor(s.x / CELL) * 1000 + Math.floor(s.z / CELL) : 0;
       if (!cellsOf.has(k)) cellsOf.set(k, []);
       cellsOf.get(k).push(s);
     }
@@ -301,6 +364,7 @@ async function buildParkingMeters(group, { avoid = [], trees = [] } = {}) {
         mesh.castShadow = !low && i === 0;
         mesh.receiveShadow = true;
         mesh.userData.cullDistance = reach;
+        if (far) detailRange(mesh, far[i], 35);
         return mesh;
       });
       cell.forEach((s, i) => {

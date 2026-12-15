@@ -1,7 +1,8 @@
 import * as THREE from 'three/webgpu';
 import { groundHeight } from './terrain.js';
 import { random } from '../lamp-game.js';
-import { float, vec3, uv, time, sin, positionLocal, normalView, positionViewDirection, dot, abs, smoothstep, clamp, attribute, uniform } from 'three/tsl';
+import { float, vec3, uv, time, sin, positionLocal, normalView, positionViewDirection, dot, abs, smoothstep, clamp, uniform } from 'three/tsl';
+import { createPuffMaterial } from './tsl-materials.js';
 
 // Water from a hydrant knocked off its main (knockdowns.js): a column of water roaring out of the broken riser, rising
 // some 8 to 10 m before it breaks up, the drops drifting with the wind and falling back as rain around it, splashing
@@ -51,13 +52,7 @@ function createHydrantSpray(scene) {
   drops.frustumCulled = false;
   drops.count = 0;
   // spray: soft round puffs turned to face the camera, fading at their edges
-  const mistMat = new THREE.MeshStandardNodeMaterial({ color: 0xeef4f8, roughness: 1, metalness: 0, transparent: true,
-    depthWrite: false });
-  {
-    const d = uv().sub(0.5).length().mul(2);
-    mistMat.opacityNode = smoothstep(1, 0, d).pow(2).mul(attribute('fade', 'float')).mul(0.22);
-    mistMat.emissive = new THREE.Color(0x14181b);
-  }
+  const mistMat = createPuffMaterial(0xeef4f8, 0x14181b, 2, 0.22);
   const mistGeo = new THREE.PlaneGeometry(1, 1);
   const fade = new THREE.InstancedBufferAttribute(new Float32Array(MAX_MIST), 1);
   fade.setUsage(THREE.DynamicDrawUsage);

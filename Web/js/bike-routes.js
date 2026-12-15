@@ -1,5 +1,8 @@
 import * as THREE from 'three/webgpu';
 import { log } from '../lamp-game.js';
+import { followsLivery } from './gallup-docks.js';
+import { timberMaterial } from './timber.js';
+import { cityUniforms } from './tsl-materials.js';
 import { groundHeight } from './terrain.js';
 import { GEO } from './city-geodata.js';
 import { LIFT } from './ground-lifts.js';
@@ -66,23 +69,6 @@ function signTexture() {
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = 4;
-  return t;
-}
-
-// a boardwalk's planks: across it every 15 cm, a dark gap between
-function plankTexture() {
-  const c = document.createElement('canvas');
-  c.width = 64; c.height = 64;
-  const g = c.getContext('2d');
-  for (let k = 0; k < 4; k++) {
-    const shade = 130 + ((k * 37) % 4) * 9;
-    g.fillStyle = `rgb(${shade}, ${Math.round(shade * 0.76)}, ${Math.round(shade * 0.55)})`;
-    g.fillRect(0, k * 16, 64, 15);
-    g.fillStyle = '#3a2c1f'; g.fillRect(0, k * 16 + 15, 64, 1);
-  }
-  const t = new THREE.CanvasTexture(c);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
 
@@ -229,6 +215,7 @@ function buildBikeRoutes(group, network) {
   const walks = [];
   for (const t of GEO.trails || []) {
     if ((t[0] !== 3 && t[0] !== 4) || t.length < 6) continue;
+    if (followsLivery(t)) continue;
     const w = walker(t.slice(2)), half = t[1] / 2;
     if (w.len < 2) continue;
     if (t[0] === 4) { // steps: a concrete tread every 35 cm, each up to the ground at its front edge
@@ -249,7 +236,7 @@ function buildBikeRoutes(group, network) {
         const x = p.x - p.tz * half * sg, z = p.z + p.tx * half * sg;
         const y = groundHeight(x, z) + lift;
         deck.pos.push(x, y, z);
-        deck.uv.push(sg * half / 0.6, s / 0.6);
+        deck.uv.push(sg * .5, s / .15);
         side.pos.push(x, y, z, x, groundHeight(x, z), z);
       }
       walk.pts.push({ x: p.x, z: p.z, lift, tx: p.tx, tz: p.tz });
@@ -294,7 +281,7 @@ function buildBikeRoutes(group, network) {
     }
   }
   if (deck.idx.length) {
-    chunked(group, 'Boardwalks', deck, new THREE.MeshStandardNodeMaterial({ map: plankTexture(), roughness: 0.9, side: THREE.DoubleSide }),
+    chunked(group, 'Boardwalks', deck, timberMaterial(cityUniforms, 0x846144, true),
       400, (mesh) => { mesh.receiveShadow = mesh.castShadow = true; });
     chunked(group, 'BoardwalkSides', side, new THREE.MeshStandardNodeMaterial({ color: 0x5e4630, roughness: 0.95, side: THREE.DoubleSide }),
       400, (mesh) => { mesh.receiveShadow = true; });

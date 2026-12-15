@@ -6,11 +6,10 @@ import { texture, screenUV, vec2, vec3 } from 'three/tsl';
 import { log } from '../lamp-game.js';
 import { createPostProcessing } from './post-processing.js';
 import { ThirdPersonControllerManager } from './controllers.js';
-import { CameraSystem, CAMERA_PRESETS } from './cameras.js';
+import { CameraSystem, CAMERA_PRESETS, FOLLOW_CAMERAS, nextFollowCamera } from './cameras.js';
 import { GamepadControls } from './gamepad-controls.js';
 
 const MODES = ['person', 'car', 'cyclist', 'helicopter', 'kayak'];
-const FOLLOW = CAMERA_PRESETS.filter((p) => p.category === 'follow').map((p) => p.id);
 // the second player's car: the first's sports car, in Michigan blue
 const P2_CAR = { kind: 'sports', hex: 0x00274c, style: 0, nos: true };
 
@@ -57,7 +56,7 @@ function createSecondPlayer({ scene, colliders, share, beside, map = null, kept 
   // its camera: one of the follow cameras, dragged only with the right stick (there's no mouse for this half)
   const camera = CameraSystem.makeCamera();
   const cs = new CameraSystem(document.createElement('div'), cm, camera);
-  cs.setCameraPreset(FOLLOW.includes(kept?.camera) ? kept.camera : 'chase', true);
+  cs.setCameraPreset(FOLLOW_CAMERAS.includes(kept?.camera) ? kept.camera : 'chase', true);
   cs.onResize(960, 1080);
 
   let pad = null;
@@ -95,7 +94,7 @@ function createSecondPlayer({ scene, colliders, share, beside, map = null, kept 
     pad.reset();
   }
   function stepCamera(step) {
-    cs.setCameraPreset(FOLLOW[(FOLLOW.indexOf(cs.activePresetId) + step + FOLLOW.length) % FOLLOW.length]);
+    cs.setCameraPreset(nextFollowCamera(cs.activePresetId, step));
   }
   pad = new GamepadControls(cm, cs, {
     onCycleMode: (step) => travelBy(MODES[(MODES.indexOf(cm.activeMode) + step + MODES.length) % MODES.length]),

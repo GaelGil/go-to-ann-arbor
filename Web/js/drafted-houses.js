@@ -1,5 +1,9 @@
 import { asset, log } from '../lamp-game.js';
 import { groundHeight } from './terrain.js';
+import { LIFT } from './ground-lifts.js';
+import { fitDraft, draftEntries } from './drafted-steps.js';
+import { tagPane, sashMaterial, porchOffsets, porchMaterial } from './drafted-glass.js';
+import { stoneBase, dressEntry } from './drafted-joinery.js';
 import { TIER } from './device-tier.js';
 import { REAL_BUILDINGS } from './building-geodata.js';
 import { polygonContains } from './building-collision.js';
@@ -55,28 +59,47 @@ function overlap(h, b) {
 const CELL = 320; // (a few blocks: a draw costs far more than its triangles, and the cells are hidden by distance)
 function merger(group) {
   const buckets = new Map(), mats = new Map();
+  const lit = TIER.name === 'full' || TIER.name === 'light';
   // pieces of every color share a draw: the color goes into the vertices, the material keeps the rest (its roughness
   // and metalness in quarter steps, so the many near-alike pieces join too)
   const r2 = (v) => Math.round((v ?? 0) * 4) / 4;
   const keyOf = (m) => [m.map?.uuid || '', r2(m.roughness), r2(m.metalness), m.transparent ? m.opacity : 1, m.side, m.flatShading ? 1 : 0, m.emissive?.getHexString?.() || ''].join('|');
   const shared = (m, k) => {
-    if (!mats.has(k)) { const c = m.clone(); c.color?.set(0xffffff); c.vertexColors = true; c.roughness = r2(m.roughness); c.metalness = r2(m.metalness); mats.set(k, c); }
+    if (!mats.has(k)) {
+      if (k === 'sash') mats.set(k, sashMaterial());
+      else {
+        const c = lit && !m.transparent ? porchMaterial(m) : m.clone();
+        c.color?.set(0xffffff);
+        c.vertexColors = true;
+        c.roughness = r2(m.roughness);
+        c.metalness = r2(m.metalness);
+        mats.set(k, c);
+      }
+    }
     return mats.get(k);
   };
   function gather(model) {
     model.updateMatrixWorld(true);
+    const lamps = model.userData.porchLights?.map(p => p.clone().applyMatrix4(model.matrixWorld));
     model.traverse((o) => {
       if (!o.isMesh || o.isInstancedMesh || Array.isArray(o.material)) return;
-      let g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
-      for (const name of Object.keys(g.attributes)) if (!['position', 'normal', 'uv'].includes(name)) g.deleteAttribute(name);
+      // The draft is mostly boxes. Share each corner of a face
+      // between its two triangles, also for the extra lighting data.
+      const g = o.geometry.clone();
+      if (!g.index) g.setIndex(Array.from({ length: g.attributes.position.count }, (_, i) => i));
+      const finish = g.attributes.finish;
+      for (const name of Object.keys(g.attributes)) if (!['position', 'normal', 'uv', 'color'].includes(name)) g.deleteAttribute(name);
       if (!g.attributes.normal) g.computeVertexNormals();
       const n = g.attributes.position.count;
       if (!g.attributes.uv) g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(n * 2), 2));
-      const c = o.material.color || new THREE.Color(1, 1, 1), rgb = new Float32Array(n * 3);
-      for (let i = 0; i < n; i++) { rgb[i * 3] = c.r; rgb[i * 3 + 1] = c.g; rgb[i * 3 + 2] = c.b; }
-      g.setAttribute('color', new THREE.Float32BufferAttribute(rgb, 3));
+      if (!o.material.vertexColors || !g.attributes.color) {
+        const c = o.material.color || new THREE.Color(1, 1, 1), rgb = new Float32Array(n * 3);
+        for (let i = 0; i < n; i++) { rgb[i * 3] = c.r; rgb[i * 3 + 1] = c.g; rgb[i * 3 + 2] = c.b; }
+        g.setAttribute('color', new THREE.Float32BufferAttribute(rgb, 3));
+      }
       g.applyMatrix4(o.matrixWorld);
-      const mk = keyOf(o.material), mat = shared(o.material, mk);
+      const mk = tagPane(o, g) ? 'sash' : keyOf(o.material), mat = shared(o.material, mk);
+      if (lit && !o.material.transparent && mk !== 'sash') porchOffsets(g, lamps, finish);
       const e = o.matrixWorld.elements, cell = `${Math.floor(e[12] / CELL)},${Math.floor(e[14] / CELL)}`;
       const k = `${mk}#${o.castShadow ? 1 : 0}#${cell}`;
       if (!buckets.has(k)) buckets.set(k, { mat, cast: o.castShadow, geos: [] });
@@ -100,9 +123,6 @@ function merger(group) {
   }
   return { gather, finish };
 }
-
-// the foundation under a house on a slope: plain gray stone, as the city's own houses' (one shared material)
-const FOUNDATION = new THREE.MeshStandardNodeMaterial({ color: 0x8b867d, roughness: 0.92 });
 
 // A mass's roof in the shape houses.js gives its own (controllers.js roofHeightAt): `a` along the ridge, `b` across
 // it, the eaves at `top` and the ridge `rh` over them. (ux, uz) is the draft's x in the game's frame, its z (uz, -ux).
@@ -137,7 +157,7 @@ function roofOf(m, y, toGame, ux, uz) {
 }
 
 export async function buildDraftedHouses(group) {
-  const colliders = [], yard = [], bytes = await asset('data/drafted-houses.json');
+  const colliders = [], entries = [], yard = [], bytes = await asset('data/drafted-houses.json');
   const data = bytes ? JSON.parse(new TextDecoder().decode(bytes)) : null;
   if (!data || !Array.isArray(data.buildings)) return { colliders, yard };
   let drawn = 0, weak = 0, misfit = 0;
@@ -150,31 +170,37 @@ export async function buildDraftedHouses(group) {
     // the survey's block it would stand in: the one with the outline's middle inside it
     const b = REAL_BUILDINGS.find((b) => cx >= b.minX && cx <= b.maxX && cz >= b.minZ && cz <= b.maxZ && b.polygons.some((p) => p.outer?.length && polygonContains(p, cx, cz)));
     if (!b || overlap(h, b) < MIN_OVERLAP) { misfit++; continue; }
-    let model;
-    try { model = renderSpec(h.spec, { yard: false }); } catch (e) { log?.(`drafted house ${h.address || h.id} could not be drawn: ${e.message}`); continue; }
-    // the yard is the game's to draw; a hedge takes its house's outline along, to be kept out of it (drafted-yards.js)
-    for (const item of h.yard || []) yard.push({ ...item, house: h.id, ...(item.kind === 'hedge' && h.ring ? { ring: h.ring } : {}) });
-    // houses stand on the highest ground under them, as the game's own do, on a foundation down to the lowest (below)
+    // Leave the silhouette and doors at their surveyed heights. Fit
+    // the outdoor details down to the visible yard on all four sides.
     const grounds = [groundHeight(cx, cz), ...h.ring.map(([x, z]) => groundHeight(x, z))];
     const y = Math.max(...grounds), minG = Math.min(...grounds);
+    const { toGame } = placing(h);
+    const grade = (x, z) => groundHeight(...toGame(x, z)) + LIFT.lawn - y;
+    let model, plan;
+    try {
+      plan = fitDraft(h.spec, grade);
+      model = renderSpec(plan.spec, { yard: false });
+      model.userData.lotSeed = Math.floor(h.x * 5.3 + h.z * 17.1);
+      dressEntry(model, plan, TIER.name === 'full' || TIER.name === 'light');
+    } catch (e) {
+      log?.(`drafted house ${h.address || h.id} could not be drawn: ${e.message}`);
+      continue;
+    }
+    entries.push(...draftEntries(plan, y, h.rot, toGame));
+    // The yard is the game's to draw. A hedge takes its house's
+    // outline along, to be kept out of it (drafted-yards.js).
+    for (const item of h.yard || []) yard.push({ ...item, house: h.id, ...(item.kind === 'hedge' && h.ring ? { ring: h.ring } : {}) });
     model.position.set(h.x, y, h.z); model.rotation.y = h.rot;
-    // on a sloping lot the walls would stand clear of the ground at the low side: a stone foundation under each
-    // ground-floor part, from just below the lowest ground up to the floor (in the renderer's frame: x - cx, cz - z)
-    if (y - minG > 0.05) {
-      const mid = model.userData.center;
+    if (y - minG > .05) {
       for (const m of h.spec.masses) {
-        if (m.open || (m.base_h || 0) > 0.05 || !mid) continue;
-        const depth = y - minG + 0.3;
-        const f = new THREE.Mesh(new THREE.BoxGeometry(m.w, depth, m.d), FOUNDATION);
-        f.position.set(m.x + m.w / 2 - mid.x, -depth / 2, mid.z - (m.z + m.d / 2));
-        f.receiveShadow = true;
-        model.add(f);
+        if (m.open || m.base_h > .05) continue;
+        const base = minG - y - .3;
+        stoneBase(model, { x: m.x, z: m.z, w: m.w, d: m.d, y: base, h: -base });
       }
     }
     gather(model); drawn++;
     // what the car runs into is what is drawn: a turned box around each of the house's solid parts (not the mapped
     // outline), down to the lowest ground, with the shape of its roof for the helicopter to set down on (controllers.js)
-    const { toGame } = placing(h);
     const ux = Math.cos(h.rot), uz = -Math.sin(h.rot); // the draft's x (along its front) in the game's frame; its z is (uz, -ux)
     h.spec.masses.filter((m) => !m.open).forEach((m, i) => {
       const corners = [[m.x, m.z], [m.x + m.w, m.z], [m.x + m.w, m.z + m.d], [m.x, m.z + m.d]].map(([sx, sz]) => toGame(sx, sz));
@@ -200,5 +226,5 @@ export async function buildDraftedHouses(group) {
   log?.(`drafted houses: ${drawn} used in ${draws} draws; ${weak} graded under ${MIN_GRADE} and ${misfit} that did not fit their block were left as the game draws them; yards: ${trees} trees handed to the tree field, ${yardMade.boxes} fence pieces`);
   group.userData.yard = yard;
   // (the yards' fence panels, solid to a car and knocked over by a fast one: drafted-yards.js)
-  return { colliders, yard, fences: yardMade.fences };
+  return { colliders, entries, yard, fences: yardMade.fences };
 }

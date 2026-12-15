@@ -10,19 +10,16 @@ import * as THREE from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { groundHeight, riverDepth, riverbedHeight, nearestWater, waterLevel } from './terrain.js';
-import { kayakGeometry, paddleGeometry } from './river-people.js';
+import { fleetVests, kayakGeometry, paddleGeometry, PADDLE_AT } from './touring-kayak.js';
 import { pierPush } from './river.js';
-import { PersonCrowd, PersonRig } from './pedestrians.js';
-import { cityUniforms } from './tsl-materials.js';
+import { PersonCrowd, PersonRig, PERSON_BONES } from './pedestrians.js';
+import { cityUniforms, createContactShadowMaterial } from './tsl-materials.js';
+import { board, pileMaterial, pileSurface, timberMaterial } from './timber.js';
 import { onSeason } from './seasons.js';
 
-// the boathouse (OSM way 292066180) and its docks (ways 458993137-458993144), in metres east and south of Main & Liberty
-const LIVERY = { x: 3986, z: 306 };
-const BOARDWALK = [[4002.5, 321.8], [4003.8, 327.3], [4001.1, 327.8], [3982.8, 331.6], [3971.7, 326.4], [3959.2, 312.7],
-  [3954.6, 307.8], [3951.2, 304.1], [3947.6, 300.1], [3946.2, 298.6], [3952.3, 292.4]];
-const FINGERS = [[[3953.7, 315.5], [3950.6, 318.3], [3948.5, 320.2]], [[3950.6, 318.3], [3947.4, 314.6]],
-  [[3954.6, 307.8], [3947.4, 314.6], [3946.4, 315.6]], [[3951.2, 304.1], [3942.6, 311.6]], [[3947.6, 300.1], [3939.1, 307.5]],
-  [[4001.1, 327.8], [4002.7, 336.0], [4003.4, 339.5]], [[4002.7, 336.0], [3995.6, 337.3]]];
+import { LIFT } from './ground-lifts.js';
+import { dockHeight, dockLayout, FINGERS, LIVERY } from './gallup-docks.js';
+
 const NPC_PEDAL = 4, NPC_KAYAK = 3, RANGE = 260; // out on the water, kept within this of the livery
 const HULLS = [0xf4f1ea, 0x2f7fd0, 0xf2c230, 0x3fae5a, 0xe0533a, 0xf4f1ea, 0x1fa3a0, 0xee7a2a];
 const KAYAK_COLORS = [0xd9342b, 0xf2b705, 0x1f6fb2, 0x2f9e55, 0xee6a1f, 0x16a6a6];
@@ -106,66 +103,63 @@ function canoeGeometry() {
   return g.rotateZ(Math.PI).translate(0, 0.36, 0); // keel up, gunwales on the bar
 }
 
-// The docks: each a run of planks on two stringers, carried on round pilings
-function dockLines() {
-  const lines = [{ pts: BOARDWALK, half: 1.2 }];
-  for (const f of FINGERS) lines.push({ pts: f, half: 0.75 });
-  return lines;
-}
-
 function buildLivery(group) {
   group.name = 'GallupLivery';
   const water = nearestWater(3970, 335, 200) || { x: 3970, z: 335 };
   const level = waterLevel(water.x, water.z) ?? groundHeight(water.x, water.z);
   const deckY = level + 0.5;
-  const segs = []; // each dock's straight runs, for walking on them (dockTop)
+  // The dry bank is the top of the lawn over the terrain mesh. Support
+  // the racks, boats and planks on that same visible surface.
+  const bankTop = (x, z) => groundHeight(x, z) + LIFT.lawn;
+  const segs = dockLayout(bankTop, deckY);
   const planks = [], stringers = [], pilings = [];
   const M = new THREE.Matrix4(), X = new THREE.Vector3(), Y = new THREE.Vector3(), Z = new THREE.Vector3();
-  const plank = new THREE.BoxGeometry(1, 0.045, 0.14);
+  const plank = new THREE.BoxGeometry(1, 0.045, 0.146);
   plank.deleteAttribute('uv');
   let seed = 4411;
   const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
-  for (const line of dockLines()) {
-    const P = line.pts, hw = line.half;
-    for (let i = 0; i + 1 < P.length; i++) {
-      const [ax, az] = P[i], [bx, bz] = P[i + 1];
-      const len = Math.hypot(bx - ax, bz - az);
-      if (len < 0.3) continue;
-      const tx = (bx - ax) / len, tz = (bz - az) / len;
-      // the deck: level over the water, a step above the bank where it's higher
-      const ya = Math.max(deckY, groundHeight(ax, az) + 0.12), yb = Math.max(deckY, groundHeight(bx, bz) + 0.12);
-      segs.push({ ax, az, tx, tz, len, hw, ya, yb });
-      Z.set(tx, (yb - ya) / len, tz).normalize();
-      X.set(tz, 0, -tx);
+  for (const run of segs) {
+    const { ax, az, tx, tz, len, hw, chain, step } = run;
+    X.set(tz, 0, -tx);
+    const span = k => {
+      Z.set(tx, (chain[k + 1].y - chain[k].y) / step, tz).normalize();
       Y.crossVectors(Z, X).normalize();
-      // planks across, overlapping a little at the corners
-      for (let s = 0.07; s < len + 0.1; s += 0.155) {
-        const y = ya + (yb - ya) * (s / len) - 0.023 + (rand() - 0.5) * 0.006;
-        const g = plank.clone().scale(hw * 2 + (rand() - 0.5) * 0.04, 1, 1).rotateY((rand() - 0.5) * 0.02);
-        M.makeBasis(X, Y, Z).setPosition(ax + tx * s, y, az + tz * s);
-        planks.push(g.applyMatrix4(M));
-      }
-      // stringers under the planks, along each edge
-      for (const o of [-1, 1]) {
-        const g = new RoundedBoxGeometry(0.12, 0.24, len + 0.1, 2, 0.02);
-        g.deleteAttribute('uv');
-        M.makeBasis(X, Y, Z).setPosition(ax + tx * len / 2 + X.x * o * (hw - 0.1), (ya + yb) / 2 - 0.17, az + tz * len / 2 + X.z * o * (hw - 0.1));
-        stringers.push(g.applyMatrix4(M));
-      }
-      // pilings every 2.4 m to each side, standing a little above the deck, down into the bed
-      const n = Math.max(1, Math.round(len / 2.4));
-      for (let k = (i === 0 ? 0 : 1); k <= n; k++) {
-        const s = (k / n) * len;
+      M.makeBasis(X, Y, Z);
+    };
+    const count = Math.max(1, Math.round(len / .154)), pitch = len / count;
+    for (let i = 0; i < count; i++) {
+      const s = (i + .5) * pitch;
+      span(Math.floor(s / step));
+      const y = dockHeight(run, s) - .023 + (rand() - .5) * .004;
+      const length = hw * 2 + (rand() - .5) * .025;
+      const g = board(plank.clone(), planks.length, length)
+        .scale(length, 1, (pitch - .006) / .146).rotateY((rand() - .5) * .003);
+      M.setPosition(ax + tx * s, y, az + tz * s);
+      planks.push(g.applyMatrix4(M));
+    }
+    for (let k = 0; k < chain.length; k++) {
+      const u = step * k;
+      if (k + 1 < chain.length) {
+        span(k);
+        const s = u + step * .5;
         for (const o of [-1, 1]) {
-          const x = ax + tx * s + X.x * o * (hw + 0.06), z = az + tz * s + X.z * o * (hw + 0.06);
-          const top = ya + (yb - ya) * (s / len) + 0.28;
-          const bed = Math.min(groundHeight(x, z), riverDepth(x, z) > 0 ? riverbedHeight(x, z) : Infinity) - 0.4;
-          const h = top - bed;
-          if (h < 0.3) continue;
-          const g = new THREE.CylinderGeometry(0.1, 0.11, h, 20, 1).translate(x, bed + h / 2, z);
-          const cap = new THREE.SphereGeometry(0.1, 20, 6, 0, Math.PI * 2, 0, Math.PI / 2).scale(1, 0.4, 1).translate(x, top, z);
-          for (const p of [g, cap]) { p.deleteAttribute('uv'); pilings.push(p); }
+          const g = new RoundedBoxGeometry(.12, .24, step + .041, 1, .014);
+          g.deleteAttribute('uv');
+          M.setPosition(ax + tx * s + X.x * o * (hw - .1), dockHeight(run, s) - .17,
+            az + tz * s + X.z * o * (hw - .1));
+          stringers.push(g.applyMatrix4(M));
         }
+      }
+      if (k === 0 && !run.first) continue;
+      for (const o of [-1, 1]) {
+        const x = ax + tx * u + X.x * o * (hw + .06), z = az + tz * u + X.z * o * (hw + .06);
+        const top = chain[k].y + .28;
+        const bed = Math.min(groundHeight(x, z), riverDepth(x, z) > 0 ? riverbedHeight(x, z) : Infinity) - .4;
+        const h = top - bed;
+        if (h < .3) continue;
+        const g = new THREE.CylinderGeometry(.1, .11, h, 16).translate(x, bed + h / 2, z);
+        const cap = new THREE.SphereGeometry(.1, 16, 5, 0, Math.PI * 2, 0, Math.PI / 2).scale(1, .4, 1).translate(x, top, z);
+        for (const p of [g, cap]) { p.deleteAttribute('uv'); pilings.push(pileSurface(p, x, top + .04, z)); }
       }
     }
   }
@@ -179,30 +173,39 @@ function buildLivery(group) {
   const steel = [];
   const racked = []; // [geometry kind, matrix, colour]
   const rackAt = (cx, cz, yaw) => {
-    const y = groundHeight(cx, cz);
+    const y = bankTop(cx, cz);
     const rot = new THREE.Matrix4().makeRotationY(yaw), at = new THREE.Matrix4().makeTranslation(cx, y, cz);
     const place = (g) => { g.deleteAttribute('uv'); steel.push(g.applyMatrix4(rot).applyMatrix4(at)); };
+    const c = Math.cos(yaw), s = Math.sin(yaw);
+    const slope = (x, z) => bankTop(cx + x * c + z * s, cz - x * s + z * c) - y;
     // two frames, 3 m apart, each two posts with arms out to both sides at three heights
     for (const fz of [-1.5, 1.5]) {
-      for (const fx of [-0.15, 0.15]) place(new THREE.CylinderGeometry(0.035, 0.035, 2.0, 14).translate(fx, 1.0, fz));
+      for (const fx of [-.15, .15]) {
+        const foot = slope(fx, fz) - .045;
+        place(new THREE.CylinderGeometry(.035, .035, 2 - foot, 14).translate(fx, 1 + foot / 2, fz));
+      }
       for (const h of [0.45, 1.05, 1.65]) {
         place(new THREE.CylinderGeometry(0.03, 0.03, 2.1, 14).rotateZ(Math.PI / 2).translate(0, h, fz));
         for (const ex of [-1.05, 1.05]) place(new THREE.SphereGeometry(0.045, 12, 8).translate(ex, h, fz));
       }
-      place(new THREE.CylinderGeometry(0.02, 0.02, 2.3, 10).rotateZ(Math.PI / 2).translate(0, 0.02, fz));
+      const a = slope(-1.15, fz), b = slope(1.15, fz);
+      place(new THREE.CylinderGeometry(.028, .028, Math.hypot(2.3, b - a), 10)
+        .rotateZ(Math.atan2(b - a, 2.3) - Math.PI / 2).translate(0, .034 + (a + b) / 2, fz));
     }
     // the boats on it, along the arms: canoes up top, kayaks below
     for (const h of [0.45, 1.05, 1.65]) {
       for (const side of [-0.6, 0.6]) {
         const canoe = h > 1.5;
-        const m = new THREE.Matrix4().makeTranslation(side, h + 0.03, 0);
-        if (!canoe) m.multiply(new THREE.Matrix4().makeRotationZ(Math.PI)).multiply(new THREE.Matrix4().makeTranslation(0, -0.32, 0));
+        // Both hulls rest upside down on the pair of horizontal bars.
+        // Measure the inverted deck at the support stations, not amidships.
+        const m = new THREE.Matrix4().makeTranslation(side, h + .03 + (canoe ? .024 : .229), 0);
+        if (!canoe) m.multiply(new THREE.Matrix4().makeRotationZ(Math.PI));
         racked.push([canoe ? 'canoe' : 'kayak', m.premultiply(rot).premultiply(at), canoe ? [0x2f6b3a, 0xa6abad][racked.length % 2] : KAYAK_COLORS[racked.length % KAYAK_COLORS.length]]);
       }
     }
   };
   {
-    const [x1, z1] = toLand(3976, 322), [x2, z2] = toLand(3968, 316);
+    const [x1, z1] = toLand(3976, 322), [x2, z2] = toLand(3970.2, 318.05);
     rackAt(x1, z1, Math.atan2(0.905, 0.424));
     rackAt(x2, z2, Math.atan2(0.674, 0.739));
   }
@@ -212,9 +215,15 @@ function buildLivery(group) {
     const ax = 3959.2, az = 312.7, bx = 3971.7, bz = 326.4, l = Math.hypot(bx - ax, bz - az), tx = (bx - ax) / l, tz = (bz - az) / l;
     for (let k = 0; k < 6; k++) {
       const s = 2 + k * 1.1;
-      let [x, z] = [ax + tx * s + tz * 2.6, az + tz * s - tx * 2.6];
+      let [x, z] = [ax + tx * s + tz * 3.49, az + tz * s - tx * 3.49];
       [x, z] = toLand(x, z);
-      rentals.push({ kind: 'kayak', x, z, y: groundHeight(x, z) + 0.02, yaw: Math.atan2(-tz, tx), color: KAYAK_COLORS[k % KAYAK_COLORS.length] });
+      // The bank slopes down to the boardwalk. Set the keel, 15.7 cm
+      // below the boat origin, against the plane under the whole boat.
+      const bed = (u, v) => bankTop(x + tx * u - tz * v, z + tz * u + tx * v);
+      const pitch = Math.atan2(bed(0, -1.45) - bed(0, 1.45), 2.9);
+      const roll = Math.atan2((bed(.32, 0) - bed(-.32, 0)) * Math.cos(pitch), .64);
+      const y = bed(0, 0) + .158 / (Math.cos(pitch) * Math.cos(roll));
+      rentals.push({ kind: 'kayak', x, z, y, pitch, roll, yaw: Math.atan2(-tz, tx), color: KAYAK_COLORS[k % KAYAK_COLORS.length] });
     }
   }
   // the pedal boats, tied alongside the finger docks, bows out
@@ -246,9 +255,15 @@ function buildLivery(group) {
     for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal') g.deleteAttribute(k);
     return g;
   }));
-  add(indexed(planks), 0x9c8466, 'LiveryDeck');
+  const deck = new THREE.Mesh(mergeGeometries(planks), timberMaterial(cityUniforms));
+  deck.name = 'LiveryDeck';
+  deck.castShadow = deck.receiveShadow = true;
+  group.add(deck);
   add(indexed(stringers), 0x5e4a38, 'LiveryStringers');
-  add(indexed(pilings), 0x6b5a48, 'LiveryPilings', 0.95);
+  const posts = new THREE.Mesh(mergeGeometries(pilings), pileMaterial(cityUniforms));
+  posts.name = 'LiveryPilings';
+  posts.castShadow = posts.receiveShadow = true;
+  group.add(posts);
   add(indexed(steel), 0x8e969a, 'LiveryRacks', 0.4, 0.7);
 
   // the boats: kayaks and canoes on the racks, the rental kayaks and pedal boats, and the ones out on the water
@@ -266,10 +281,11 @@ function buildLivery(group) {
     return m;
   };
   const paint = new THREE.MeshStandardNodeMaterial({ roughness: 0.35 });
-  const dark = new THREE.MeshStandardNodeMaterial({ color: 0x15171a, roughness: 0.75 });
+  const dark = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: .63, side: THREE.DoubleSide });
   const nKayaks = racked.filter((r) => r[0] === 'kayak').length + rentals.filter((r) => r.kind === 'kayak').length + NPC_KAYAK;
   const nPedals = rentals.filter((r) => r.kind === 'pedal').length + NPC_PEDAL;
-  const kHull = inst(kayak.hull, paint, nKayaks, 'LiveryKayaks'), kCockpit = inst(kayak.cockpit, dark, nKayaks, 'LiveryCockpits');
+  const gel = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: .325 });
+  const kHull = inst(kayak.hull, gel, nKayaks, 'LiveryKayaks'), kCockpit = inst(kayak.cockpit, dark, nKayaks, 'LiveryCockpits');
   const pHull = inst(pedal.hull, paint.clone(), nPedals, 'PedalBoats');
   const pSeats = inst(pedal.seats, new THREE.MeshStandardNodeMaterial({ color: 0xdcdcd6, roughness: 0.5 }), nPedals, 'PedalBoatSeats');
   const pTrim = inst(pedal.trim, new THREE.MeshStandardNodeMaterial({ color: 0x3a3f44, roughness: 0.5 }), nPedals, 'PedalBoatTrim');
@@ -283,7 +299,9 @@ function buildLivery(group) {
   }
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), one = new THREE.Vector3(1, 1, 1), v = new THREE.Vector3();
   const none = new THREE.Matrix4().makeScale(0, 0, 0);
+  let keelCount = 0;
   for (const r of rentals) {
+    if (r.kind === 'kayak') r.contactSlot = keelCount++;
     r.slot = r.kind === 'kayak' ? ki++ : pi++;
     (r.kind === 'kayak' ? kHull : pHull).setColorAt(r.slot, color.setHex(r.color));
   }
@@ -291,13 +309,26 @@ function buildLivery(group) {
     if (kind === 'kayak') { kHull.setMatrixAt(slot, matrix); kCockpit.setMatrixAt(slot, matrix); }
     else { pHull.setMatrixAt(slot, matrix); pSeats.setMatrixAt(slot, matrix); pTrim.setMatrixAt(slot, matrix); }
   };
+  const contacts = inst(new THREE.PlaneGeometry(1.4, 3.8).rotateX(-Math.PI / 2),
+    createContactShadowMaterial({ round: true }), keelCount, 'LiveryKeels');
+  contacts.castShadow = contacts.receiveShadow = false;
+  contacts.renderOrder = 998;
+  const contact = new THREE.Matrix4(), keel = new THREE.Matrix4().makeTranslation(0, -.152, 0);
   let taken = -1, time = 0;
   const placeRental = (i, bob = 0) => {
     const r = rentals[i];
-    if (i === taken) { setBoat(r.kind, r.slot, none); return; }
-    e.set(r.kind === 'pedal' ? Math.sin(time * 1.1 + i) * 0.015 : 0, r.yaw, r.kind === 'pedal' ? Math.sin(time * 0.9 + i * 2) * 0.02 : 0, 'YXZ');
+    if (i === taken) {
+      setBoat(r.kind, r.slot, none);
+      if (r.kind === 'kayak') { contacts.setMatrixAt(r.contactSlot, none); contacts.instanceMatrix.needsUpdate = true; }
+      return;
+    }
+    e.set(r.pitch ?? Math.sin(time * 1.1 + i) * .015, r.yaw, r.roll ?? Math.sin(time * .9 + i * 2) * .02, 'YXZ');
     m.compose(v.set(r.x, r.y + bob, r.z), q.setFromEuler(e), one);
     setBoat(r.kind, r.slot, m);
+    if (r.kind === 'kayak') {
+      contacts.setMatrixAt(r.contactSlot, contact.multiplyMatrices(m, keel));
+      contacts.instanceMatrix.needsUpdate = true;
+    }
   };
   rentals.forEach((_, i) => placeRental(i));
   // somewhere out on the open water about the livery, clear of its docks and of the boats already out (riverDepth is
@@ -330,6 +361,7 @@ function buildLivery(group) {
   const wheels = inst(pedal.wheel, new THREE.MeshStandardNodeMaterial({ color: 0xf2f2f0, roughness: 0.5 }), NPC_PEDAL, 'PedalBoatWheels');
   for (const mesh of [kHull, pHull]) if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
   if (canoes.instanceColor) canoes.instanceColor.needsUpdate = true;
+  const vests = fleetVests(group, kHull.name, NPC_KAYAK, PERSON_BONES.CHEST);
   const crowd = new PersonCrowd(NPC_PEDAL * 2 + NPC_KAYAK);
   crowd.meshes.forEach((c) => group.add(c));
   const boats = [kHull, kCockpit, pHull, pSeats, pTrim, canoes, paddles, wheels];
@@ -401,7 +433,7 @@ function buildLivery(group) {
       if (far > 160) continue;
       if (p.walking) p.rig.update(dt, p.x, p.z, p.heading, footing);
       else p.rig.swim(dt, p.x, waterLevel(p.x, p.z) ?? level, p.z, p.heading, p.delay > 0 ? 0 : 1);
-      crowd.add(p.rig, 0);
+      crowd.add(p.rig, far);
     }
   };
   // and given back: a rental to its spot, a boat to people out on the water again, somewhere else
@@ -420,7 +452,7 @@ function buildLivery(group) {
   };
 
   const SEATS = [new THREE.Vector3(0.32, 0.26, -0.22), new THREE.Vector3(-0.32, 0.26, -0.22)];
-  const KAYAK_SEAT = new THREE.Vector3(0, 0.02, -0.14), PADDLE_AT = new THREE.Vector3(0, 0.58, 0.16);
+  const KAYAK_SEAT = new THREE.Vector3(0, 0.02, -0.14);
   const local = new THREE.Matrix4(), held = new THREE.Matrix4(), spin = new THREE.Matrix4();
   // (a bridge's pier standing in the water is no way through: river.js pierPush)
   const pierOut = { x: 0, z: 0 };
@@ -552,7 +584,7 @@ function buildLivery(group) {
       // the tied-up pedal boats rocking a little on the water
       rentals.forEach((r, i) => { if (r.kind === 'pedal') placeRental(i, Math.sin(time * 1.4 + i * 1.7) * 0.02); });
     }
-    crowd.begin();
+    crowd.begin(); vests.begin();
     // out on the water only by day (river-people.js does the same): each goes or comes back only out of sight
     const glow = cityUniforms.uInteriorGlow.value, day = glow < 0.8 && openSeason;
     const jumped = Math.abs(glow - lastGlow) > 0.3; // (a time button pressed: at once)
@@ -570,7 +602,8 @@ function buildLivery(group) {
       b.root.quaternion.copy(q);
       m.compose(b.root.position, q, one);
       setBoat(b.pedal ? 'pedal' : 'kayak', b.slot, m);
-      const posed = Math.hypot(b.x - cam.x, b.z - cam.z) < 160;
+      const distance = Math.hypot(b.x - cam.x, b.z - cam.z);
+      const posed = distance < 160;
       if (posed) b.root.updateMatrix();
       if (b.pedal) {
         b.stroke += dt * b.speed * 2.2;
@@ -582,7 +615,7 @@ function buildLivery(group) {
           if (k === 0) { h[0].set(0.62, 0.42, -0.08); h[1].set(0.02, 0.62, 0.24); }
           else { h[0].set(-0.18, 0.4, 0.02); h[1].set(-0.46, 0.4, 0.02); }
           rig.paddle(b.root, s, h, 0.05 * Math.sin(time * 0.5 + b.phase + k));
-          crowd.add(rig, 0);
+          crowd.add(rig, distance);
         });
       } else {
         b.stroke += dt * Math.PI * 2 * 0.6;
@@ -595,13 +628,14 @@ function buildLivery(group) {
           const dx = Math.cos(pr) * Math.cos(py), dy = Math.sin(pr), dz = -Math.cos(pr) * Math.sin(py), h = b.hands[0];
           h[0].set(PADDLE_AT.x + dx * 0.34, PADDLE_AT.y + dy * 0.34, PADDLE_AT.z + dz * 0.34);
           h[1].set(PADDLE_AT.x - dx * 0.34, PADDLE_AT.y - dy * 0.34, PADDLE_AT.z - dz * 0.34);
-          b.rigs[0].paddle(b.root, KAYAK_SEAT, h, -py * 0.6);
-          crowd.add(b.rigs[0], 0);
+          b.rigs[0].paddle(b.root, KAYAK_SEAT, h, -py * 0.6, false, true);
+          vests.add(b.rigs[0]);
+          crowd.add(b.rigs[0], distance);
         }
       }
     }
     stepSwimmers(dt, cam);
-    crowd.end();
+    crowd.end(); vests.end();
     for (const bm of boats) bm.instanceMatrix.needsUpdate = true;
   }
 
@@ -617,7 +651,7 @@ function buildLivery(group) {
         const dx = x - s.ax, dz = z - s.az, along = dx * s.tx + dz * s.tz;
         if (along < -0.3 || along > s.len + 0.3) continue;
         if (Math.abs(dx * s.tz - dz * s.tx) > s.hw + 0.05) continue;
-        top = Math.max(top, s.ya + (s.yb - s.ya) * Math.max(0, Math.min(1, along / s.len)));
+        top = Math.max(top, dockHeight(s, along));
       }
       return top;
     },

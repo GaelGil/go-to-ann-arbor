@@ -1,11 +1,13 @@
 import * as THREE from 'three/webgpu';
+import { trailFinish, dressBanks } from './trail-finish.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { log } from '../lamp-game.js';
-import { groundHeight, groundUnderStreets, tessellate, drawOver, footbridgeTop } from './terrain.js';
+import { groundHeight, groundUnderStreets, drawOver, footbridgeTop } from './terrain.js';
 import { splitByCell } from './merge-static.js';
 import { nearestRoads } from './city-config.js';
 import { GEO } from './city-geodata.js';
 import { LIFT } from './ground-lifts.js';
+import { trailBed } from './trail-bed.js';
 import { TIER, phoneCanvas, uploadOnce } from './device-tier.js';
 import { B2B_ROUTE, b2bPlaces, b2bMiles, placesFrom } from './b2b-route.js';
 
@@ -14,7 +16,7 @@ import { B2B_ROUTE, b2bPlaces, b2bMiles, placesFrom } from './b2b-route.js';
 // along its own path, smoothed round the river's bends, darker in the wheel tracks and greyed at its crumbling edges,
 // with a dashed yellow centre line (concrete where OSM says so, in slabs, unpainted); the county's green wayfinding
 // signs at the places along it, each face giving the places ahead that way and how far by the trail; and a small
-// numbered B2B mile marker every half mile. All of it merged, cut into 300 m squares hidden by distance: two draws a square.
+// numbered B2B mile marker every half mile. The path and signs are cut into 300 m squares. Stones and sedges are culled closer in.
 
 const SURF = LIFT.lawn + 0.095; // over the trail ribbon under it (LAWN_Y + 0.038) and the lots and paved yards it runs over
 const DASH = 12; // the texture's length along the trail: a 3 m dash, 9 m gap
@@ -142,46 +144,14 @@ function concreteTexture() {
   return texture(c);
 }
 
-// Where the surface is laid, for what stands and rides on it (`b2bTop`): its strips by 8 m cell, each [ax, az, bx, bz,
-// half its width]
-const LAID_CELL = 8;
-let laid = new Map();
-function addLaid(ax, az, bx, bz, half) {
-  const seg = [ax, az, bx, bz, half], pad = half + 1;
-  for (let ix = Math.floor((Math.min(ax, bx) - pad) / LAID_CELL); ix <= Math.floor((Math.max(ax, bx) + pad) / LAID_CELL); ix++) {
-    for (let iz = Math.floor((Math.min(az, bz) - pad) / LAID_CELL); iz <= Math.floor((Math.max(az, bz) + pad) / LAID_CELL); iz++) {
-      const key = ix * 100003 + iz;
-      let c = laid.get(key);
-      if (!c) laid.set(key, (c = []));
-      c.push(seg);
-    }
-  }
-}
-/**
- * The top of the trail's surface at (x, z) where it's laid: SURF over the ground across its width, easing down to the
- * ground over 0.5 m past its edge (so wheels roll on and off it), else -Infinity. What's on it stands on this, as on a
- * sidewalk: the player (controllers.js getGroundHeight), the walkers (pedestrian-system.js), the trail's riders and geese
- */
-function b2bTop(x, z) {
-  const c = laid.get(Math.floor(x / LAID_CELL) * 100003 + Math.floor(z / LAID_CELL));
-  if (!c) return -Infinity;
-  let best = Infinity, half = 0;
-  for (const [ax, az, bx, bz, h] of c) {
-    const ex = bx - ax, ez = bz - az, l2 = ex * ex + ez * ez || 1;
-    const f = Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / l2));
-    const d = Math.hypot(x - ax - ex * f, z - az - ez * f) - h;
-    if (d < best) { best = d; half = h; }
-  }
-  if (best > 0.5) return -Infinity;
-  // (on the ground under a street's bridge it passes beneath, as under Broadway: not up on the street's deck)
-  return groundUnderStreets(x, z) + SURF * Math.min(1, 1 - best / 0.5);
-}
+// Ground under shoes, tyres and wildlife on the exact triangles
+// of this trail, including the shoulders. Street decks above the
+// trail are independent.
+let bedHeight = () => -Infinity;
+function b2bTop(x, z) { return bedHeight(x, z); }
 
-// --- The surface: along each of the trail's own (not bridged) ways, a strip its width every metre, cut where it crosses
-// a street or meets a footbridge and where it leaves the town's ground; laid over the parking lots it runs through or
-// beside (OSM's lot outlines often take in the path's edge); flat at SURF, then laid on the ground (drapeGeometry)
 function surfaces() {
-  laid = new Map();
+  const bed = trailBed(groundUnderStreets, SURF);
   const asphalt = { pos: [], uv: [] }, concrete = { pos: [], uv: [] };
   let length = 0;
   for (const w of B2B_ROUTE) {
@@ -193,7 +163,8 @@ function surfaces() {
     const len = S[S.length - 1];
     if (len < 3) continue;
     const n = Math.max(1, Math.ceil(len));
-    let i = 0, prev = null;
+    let i = 0;
+    const rows = [];
     for (let k = 0; k <= n; k++) {
       const s = (len * k) / n;
       while (i + 2 < P.length && S[i + 1] < s) i++;
@@ -207,19 +178,18 @@ function surfaces() {
       // (a street it crosses: its middle on the street; beside one, as along Fuller Rd, it's laid right up to the curb,
       // and over a park drive or lot aisle the map runs along it, as at Gallup, it's laid whole)
       const ok = inTown(x, z) && !crossesRoad(x, z, tx, tz) && footbridgeTop(x, z) === -Infinity;
-      const cur = ok ? { x, z, lx: x - tz * half, lz: z + tx * half, rx: x + tz * half, rz: z - tx * half, v: s / DASH } : null;
-      if (cur && prev) {
-        const p = out.pos, uv = out.uv;
-        p.push(prev.lx, SURF, prev.lz, cur.rx, SURF, cur.rz, prev.rx, SURF, prev.rz,
-          prev.lx, SURF, prev.lz, cur.lx, SURF, cur.lz, cur.rx, SURF, cur.rz);
-        uv.push(0, prev.v, 1, cur.v, 1, prev.v, 0, prev.v, 0, cur.v, 1, cur.v);
-        addLaid(prev.x, prev.z, cur.x, cur.z, half);
-        length += len / n;
+      if (ok) {
+        if (rows.length) length += len / n;
+        rows.push({ x, z, half, v: s / DASH });
+      } else if (rows.length) {
+        bed.lay(rows, out);
+        rows.length = 0;
       }
-      prev = cur;
     }
+    bed.lay(rows, out);
   }
-  return { asphalt, concrete, length };
+  bedHeight = bed.finish();
+  return { asphalt, concrete, shoulders: bed.shoulders, length };
 }
 
 // --- The signs' faces, on one atlas: a slot for the B2B marker and one per wayfinding face
@@ -318,30 +288,27 @@ function panel(w, h, front, back, d = 0.025) {
 const place = (geo, x, y, z, yaw) => geo.applyMatrix4(new THREE.Matrix4().compose(new THREE.Vector3(x, y, z),
   new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw), new THREE.Vector3(1, 1, 1)));
 
-function buildB2BTrail(group) {
+function buildB2BTrail(group, weather, wind) {
   group.name = 'B2BTrail';
   // --- the surface
-  const { asphalt, concrete, length } = surfaces();
+  const { asphalt, concrete, shoulders, length } = surfaces();
   const laid = [];
-  for (const [part, tex, name] of [[asphalt, asphaltTexture(), 'B2BAsphalt'], [concrete, concreteTexture(), 'B2BConcrete']]) {
+  for (const [part, tex, name] of [[asphalt, asphaltTexture(), 'B2BAsphalt'], [concrete, concreteTexture(), 'B2BConcrete'], [shoulders, null, 'B2BShoulder']]) {
     if (!part.pos.length) continue;
-    let geo = new THREE.BufferGeometry();
+    const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(part.pos, 3));
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(part.uv, 2));
-    // The default 5 m cutoff skips the entire width of this trail. Let the strip
-    // follow steep banks across its width so the older path underneath stays covered.
-    geo = tessellate(geo, 0.04, 0.75);
-    // Follow the ground beneath street bridges such as Broadway.
-    { const p = geo.attributes.position; for (let i = 0; i < p.count; i++) p.setY(i, p.getY(i) + groundUnderStreets(p.getX(i), p.getZ(i))); geo.computeBoundingSphere(); }
-    geo.setAttribute('normal', new THREE.Float32BufferAttribute(new Float32Array(geo.attributes.position.count * 3).map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
-    // drawn in front of the trail ribbon it covers (golf.js: 0.07), as if 9 cm over it
-    const mat = drawOver(new THREE.MeshStandardNodeMaterial({ map: tex, roughness: name === 'B2BAsphalt' ? 0.93 : 0.88 }), 0.09);
+    geo.computeVertexNormals();
+    const mat = trailFinish(tex, name === 'B2BConcrete', weather);
+    if (tex) drawOver(mat, .01);
     const mesh = new THREE.Mesh(geo, mat);
     mesh.name = name;
     mesh.receiveShadow = true;
     group.add(mesh);
     for (const piece of splitByCell(mesh, 300)) { piece.userData.cullDistance = SURFACE_REACH; laid.push(piece); }
   }
+
+  dressBanks(group, shoulders, weather, wind, LEAN);
 
   // --- the signs: a wayfinding sign at each place along it (where the trail passes nearest it), its faces giving the
   // places ahead each way; a numbered mile marker every half mile along its own path
@@ -360,7 +327,7 @@ function buildB2BTrail(group) {
       x = ax + (bx - ax) * f + tz * off * side; z = az + (bz - az) * f - tx * off * side;
       if (onRoad(x, z, 0.6) || footbridgeTop(x, z) > -Infinity) return false;
     }
-    const y = groundHeight(x, z) + LIFT.lawn;
+    const y = Math.max(groundHeight(x, z) + LIFT.lawn, b2bTop(x, z));
     // the plate across the trail: its front (+z) faces those coming along the way (going -t), its back those going +t
     const yaw = Math.atan2(-tx, -tz);
     if (kind === 'marker') {

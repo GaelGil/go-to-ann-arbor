@@ -1,4 +1,7 @@
 import { TIER, XBOX } from './device-tier.js';
+import { carCasters, SHADE_REACH } from './car-shade.js';
+import { SHADOW_PROXY_LAYER } from './scene-culling.js';
+import { footprint, instancedFootprints } from './axle-contact.js';
 import * as THREE from 'three/webgpu';
 import { buildRoadNetwork, CROSSWALK } from './road-network.js';
 import { planClosures } from './road-work.js';
@@ -14,6 +17,7 @@ import {
   buildCarProxyGeometry,
   buildSteerableWheelGeo,
   createCarWheelMaterial,
+  carAttributes,
   createLoftedCarMaterial,
   carStyleCode,
   annArborCar,
@@ -29,7 +33,7 @@ import {
   createBusWheelMaterial,
   createLoftedBusMaterial
 } from './bus.js';
-import { groundHeight, groundTilt, deckTop, groundNear, streetDeckTop, OVERPASS_STREETS, groundUnderStreets, riverDepth } from './terrain.js';
+import { groundHeight, groundTilt, deckTop, groundNear, streetDeckTop, OVERPASS_STREETS, riverDepth } from './terrain.js';
 import { bowlSurface, carSurface } from './stadium-shape.js';
 import { polygonBoxOverlaps } from './building-collision.js';
 import { MOTO_SPECS, HELMET_OF, HELMET_PAINTS, buildMotoGeometry, buildHelmetGeometry, createMotoMaterial, motoRiderPose } from './motorcycles.js';
@@ -38,8 +42,16 @@ import { speedLimitAt } from './speed-limits.js';
 import { corridorsOf } from './safety-corridors.js';
 import { createWanted, KINDS } from './wanted.js';
 import { createPoliceHeli } from './police-heli.js';
-import { loadTheRide, createSchedule, createStopSigns, fetchTheRideLive } from './theride.js';
+import { createSchedule, createStopSigns, fetchTheRideLive } from './theride.js';
+import { curbStalls } from './curb-parking.js';
+import { nextBuses } from './stop-routes.js';
+import { shelterDraw } from './shelter-finish.js';
+import { fitStops } from './bus-sites.js';
+import { busBays } from './bus-bays.js';
 import { nearHangout } from './street-life.js';
+import { outfitBuses } from './bus-finish.js';
+import { fleetNumber } from './bus-layout.js';
+import { busOccupants, MAX_CREW } from './bus-people.js';
 import { createTrailRides } from './b2b-riders.js';
 import { b2bTop } from './b2b-trail.js';
 import { decoOf, createCarDecor } from './holidays.js';
@@ -180,7 +192,7 @@ function createBusDestinationTexture() {
 
 const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
 
-function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, cityClosures = null) {
+function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, cityClosures = null, feeds = []) {
   const group = new THREE.Group();
   group.name = 'TrafficAndPedestrians';
   let collisionListener = null;
@@ -426,7 +438,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   }
 
   // Per body kind: the full model (with separately instanced spinning wheels near the camera) and, beyond
-  // CAR_PROXY_DISTANCE, the ~250-triangle stand-in, plus the contact shadow's footprint (width, length, centre z).
+  // CAR_PROXY_DISTANCE, the ~250-triangle stand-in, plus the contact shadow's wheel positions and size.
   // Instance slots are handed out every frame to the cars the camera can see (or whose shadow it may see), see
   // renderCar(). Per-instance paint & lamp / livery state the car material reads: brake lights, left (+x) & right (-x)
   // turn signals, livery (1 = NYPD).
@@ -438,25 +450,22 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       const spec = MOTO_SPECS[kind];
       const mat = createMotoMaterial();
       const lodMesh = (g) => {
-        g.setAttribute('paintColor', new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3));
-        g.setAttribute('carState', new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4));
+        carAttributes(g, n, null);
         return new THREE.InstancedMesh(g, mat, n);
       };
-      bodies[kind] = { near: lodMesh(buildMotoGeometry(spec, true)), far: lodMesh(buildMotoGeometry(spec, false)), shadow: [0.75, spec.wb + 0.9, 0] };
+      bodies[kind] = { near: lodMesh(buildMotoGeometry(spec, true)), far: lodMesh(buildMotoGeometry(spec, false)), shadow: footprint(spec) };
       continue;
     }
     const spec = BODY_SPECS[kind];
     const mat = createLoftedCarMaterial(spec);
     const lodMesh = (g) => {
-      g.setAttribute('paintColor', new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3));
-      g.setAttribute('carState', new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4));
+      carAttributes(g, n);
       return new THREE.InstancedMesh(g, mat, n);
     };
-    const halfWidth = Math.max(...spec.halfWidth.map((p) => p[1])) + spec.archFlare;
     bodies[kind] = {
       near: lodMesh(buildCarGeometry(spec, false)),
       far: lodMesh(buildCarProxyGeometry(spec)),
-      shadow: [2 * halfWidth + 0.33, spec.zFront - spec.zRear + 0.55, (spec.zFront + spec.zRear) / 2]
+      shadow: footprint(spec)
     };
   }
   const bodyMeshes = Object.values(bodies).flatMap((b) => [b.near, b.far]);
@@ -469,13 +478,14 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // The people on the bikes and scooters: the town's pedestrians (pedestrians.js), each dressed their own way, posed
   // on the bike while near enough to see them; and the helmets on their heads, in the body meshes' instancing
   const motoCars = cars.filter((c) => c.moto);
-  const riderCrowd = new PersonCrowd(Math.max(1, motoCars.length), { farDistance: 40 });
+  const riderCrowd = new PersonCrowd(motoCars.length + NUM_BUSES * MAX_CREW, { farDistance: 40 });
+  const crew = busOccupants(riderCrowd, !TIER.ao);
   const helmets = {};
   motoCars.forEach((c, k) => {
     const h = (n) => ((k + 1) * n) % 1;
-    c.riderRig = new PersonRig({ seed: 41 + k * 5.17, scale: 0.93 + h(0.618) * 0.13, female: h(0.377) < 0.35,
-      girth: 0.92 + h(0.271) * 0.2, hair: h(0.733) * 0.5 });
     const helmet = HELMET_OF[c.bodyType];
+    c.riderRig = new PersonRig({ seed: 41 + k * 5.17, scale: 0.93 + h(0.618) * 0.13, female: h(0.377) < 0.35,
+      girth: 0.92 + h(0.271) * 0.2, hair: h(0.733) * (helmet ? .15 : .5) }); // hair tucked under the shell
     if (!helmet) return;
     const col = new THREE.Color(HELMET_PAINTS[(k * 3 + 1) % HELMET_PAINTS.length]);
     c.helmetPaint = [Math.fround(col.r), Math.fround(col.g), Math.fround(col.b)];
@@ -544,8 +554,11 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     van: new THREE.InstancedMesh(policeLightbars.van.geometry, darkLightbarMat, 1)
   };
   const policeLightbarMeshes = [policeLightbars.sedan, policeLightbars.suv, policeLightbars.van, darkLightbars.sedan, darkLightbars.suv, darkLightbars.van];
-  const carShadowInst = new THREE.InstancedMesh(unitPlane, contactShadowMat, CAR_SLOTS + trailRides.count);
+  const contacts = instancedFootprints(CAR_SLOTS + trailRides.count);
+  const carShadowInst = new THREE.InstancedMesh(contacts.geometry,
+    createContactShadowMaterial({ axles: contacts.axles }), contacts.sizes.count);
   carShadowInst.renderOrder = 998;
+  const casters = TIER.shadows ? carCasters(group, CAR_SLOTS, SHADOW_PROXY_LAYER) : null;
 
   for (const b of Object.values(bodies)) {
     b.near.castShadow = b.near.receiveShadow = true;
@@ -574,6 +587,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   const busHeaderGeo = buildBusSignGeometry();
   busHeaderGeo.setAttribute('busState', busStates);
 
+  const cabins = outfitBuses(group, NUM_BUSES);
   const busBodyMat = createLoftedBusMaterial();
   const busDestTex = createBusDestinationTexture();
   const busDestMat = new THREE.MeshBasicNodeMaterial();
@@ -600,7 +614,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   const buses = [];
   for (let i = 0; i < NUM_BUSES; i++) {
     const b = createVehicle(true, 6.1, 1.3, 3.6, BUS_DRIVER, 8 + (i % 3));
-    Object.assign(b, { variant: i, halfL: 5.72, mass: 12000 });
+    Object.assign(b, { variant: i, unit: i, halfL: 5.72, mass: 12000 });
     buses.push(b);
   }
   const vehicles = [...cars, ...buses];
@@ -657,7 +671,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
 
   // Nothing shows until it has been placed
   const carInstances = [...bodyMeshes, carWheelLeftInst, carWheelRightInst, ...policeLightbarMeshes, carShadowInst];
-  const busInstances = [busBodyInst, busHeaderInst, busWheelLeftInst, busWheelRightInst, busShadowInst];
+  const busInstances = [busBodyInst, busHeaderInst, cabins.trim, cabins.glass, busWheelLeftInst, busWheelRightInst, busShadowInst];
   for (const inst of [...carInstances, ...busInstances, sparkInst]) {
     inst.frustumCulled = false;
     for (let i = 0; i < inst.count; i++) inst.setMatrixAt(i, zero);
@@ -2410,7 +2424,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // to their ride (which coasts to a stop and falls on its side) and getting on again, if it's still within 40 m;
   // otherwise they stand there till both are out of sight, and the rider is back on it.
   // (up on the Border to Border Trail's surface where it's laid: b2b-trail.js)
-  const riderGround = (v, x, z) => Math.max((v.edge === TRAIL_EDGE ? groundUnderStreets(x, z) : groundHeight(x, z)) + 0.012, b2bTop(x, z));
+  const riderGround = (v, x, z) => v.edge === TRAIL_EDGE ? trailRides.top(x, z) : Math.max(groundHeight(x, z) + .012, b2bTop(x, z));
   function throwRider(v, vx, vz, hit, speed) {
     const rig = v.riderRig;
     const side = Math.sign((hit.x - v.x) * Math.cos(v.yaw) - (hit.z - v.z) * Math.sin(v.yaw)) || 1;
@@ -2656,28 +2670,29 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // both timetables' stop signs, one mesh holding those near the players (refilled in scheduleBuses)
   const stopSigns = createStopSigns(group);
   const signPoints = [{ x: 0, z: 0 }, { x: 0, z: 0 }, { x: 0, z: 0 }];
-  loadTheRide().then((data) => {
-    if (!data) return;
-    for (const [, x, z] of data.stops) busStops.push({ x, z });
-    const sched = createSchedule(data, network);
-    sched.um = false;
-    schedules.push(sched);
-    stopSigns.add(data.stops, network, sched);
-    scheduleTimer = 0;
-    followLive(sched);
-  });
-  loadTheRide('./data/umbus.json.gz', 'umbus').then((data) => {
-    if (!data) return;
-    const sched = createSchedule(data, network);
-    sched.um = true;
-    schedules.push(sched);
-    for (const [, x, z] of data.stops) busStops.push({ x, z });
-    stopSigns.add(data.stops, network, sched);
-    scheduleTimer = 0;
-  });
-  // asked again every 30 s of play, counted in scheduleBuses (the game reads no clock of its own for this)
+  // Read the local feeds once, before parking and paint. Network
+  // updates are independent of this and never hold up city creation.
   let liveSched = null, liveWait = 0, liveBusy = false, liveLogged = false;
-  function followLive(sched) { liveSched = sched; liveWait = 0; }
+  for (const [i, data] of feeds.entries()) {
+    if (!data) continue;
+    const sched = createSchedule(data, network);
+    sched.um = i === 1;
+    schedules.push(sched);
+    for (const [, x, z] of data.stops) busStops.push({ x, z });
+    stopSigns.add(data.stops, network, sched);
+    if (!sched.um) liveSched = sched;
+  }
+  network.busBays = busBays(curbStalls(), stopSigns.curbs);
+  let boarding, drawShelters;
+  function installBoarding(world) {
+    if (boarding) return boarding;
+    boarding = fitStops(stopSigns.sites, world, network);
+    drawShelters = shelterDraw(group, boarding.sites);
+    log(`[bus] ${stopSigns.count} flags for ${stopSigns.sites.length} sites, ${boarding.sites.length} shelters, ${network.busBays.size} parking spaces cleared`);
+    return boarding;
+  }
+
+  // asked again every 30 s of play, counted in scheduleBuses (the game reads no clock of its own for this)
   function askLive(dt) {
     if (!liveSched || liveBusy) return;
     liveWait -= dt;
@@ -2709,7 +2724,9 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     signPoints[0].x = focusX; signPoints[0].z = focusZ;
     signPoints[1].x = camX; signPoints[1].z = camZ;
     signPoints[2].x = hasView2 ? cam2X : camX; signPoints[2].z = hasView2 ? cam2Z : camZ;
-    stopSigns.near(signPoints, Math.max(120, 320 * TIER.farCut));
+    const stopReach = Math.max(120, 320 * TIER.farCut);
+    stopSigns.near(signPoints, stopReach);
+    drawShelters?.(signPoints, stopReach);
     for (const b of buses) {
       if (!b.edge || b === ridden) continue;
       if (Math.hypot(b.x - focusX, b.z - focusZ) > VEHICLE_RADIUS) releaseBus(b, false);
@@ -2750,6 +2767,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
         free.ri = p.k;
         free.stopIx = p.next;
         free.dwellUntil = 0;
+        free.doors = 0;
         place(free, e, lane, p.s);
         tripBus.set(trip, free);
         const l = sched.label(trip);
@@ -2936,6 +2954,9 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
     bodyInst.setMatrixAt(slot, dummy.matrix);
+    if (casters && !near && !c.moto && (c.x - camX) ** 2 + (c.z - camZ) ** 2 < SHADE_REACH ** 2) {
+      casters.add(spec, dummy.matrix);
+    }
     if (c.deco && near) decor.add(c.bodyType, c.deco, dummy.matrix);
     if (c.rack && near) carBikes.add(c.bodyType, c.rack, c.bikeHex, dummy.matrix, c.bike);
     if (c.riderRig && !c.riderOff) poseRider(c, Math.hypot(c.x - camX, c.z - camZ));
@@ -2968,14 +2989,18 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       dirtyState.add(bodyInst);
     }
 
-    // Soft Under-Car Contact Shadow (AO) stays flat on the asphalt, sized to the body kind
-    const visIdx = visibleCars++;
-    const [shadowW, shadowL, shadowZ] = bodies[c.bodyType].shadow;
-    dummy.rotation.set(-c._tp, rotY, -c._tr, 'YXZ');
-    dummy.position.set(c.x + sinY * shadowZ, c._gy + 0.018, c.z + cosY * shadowZ);
-    dummy.scale.set(shadowW, 1.0, shadowL);
-    dummy.updateMatrix();
-    carShadowInst.setMatrixAt(visIdx, dummy.matrix);
+    // Position the tyre patches on the axles as the car goes by or parks.
+    // In flight the sun still projects the car, but there is no road at its tyres.
+    if (!c.air) {
+      const visIdx = visibleCars++;
+      const { w, l, x, z } = bodies[c.bodyType].shadow;
+      contacts.sizes.setXYZW(visIdx, w, l, x, z);
+      dummy.rotation.set(-c._tp, rotY, -c._tr, 'YXZ');
+      dummy.position.set(c.x, c._gy + .032, c.z);
+      dummy.scale.set(2 * w, 1, 2 * l);
+      dummy.updateMatrix();
+      carShadowInst.setMatrixAt(visIdx, dummy.matrix);
+    }
 
     const dxCam = c.x - camX;
     const dzCam = c.z - camZ;
@@ -3053,7 +3078,10 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     rigDrawer.draw(v.trailer, t.hx, gy - Math.sin(pitch) * s.mid, t.hz, t.yaw, pitch, roll, v.trailerPaint);
   }
 
-  function renderBus(b) {
+  const riddenFrame = new THREE.Matrix4();
+  function renderBus(b, dt) {
+    const opening = b.dwellUntil && b.dwellUntil - clock > .66 && b.speed < .46;
+    b.doors = clamp((b.doors || 0) + dt * (opening ? 1.65 : -1.82), 0, 1);
     const rotY = b.yaw + b.yawOffset;
     const sinY = Math.sin(rotY);
     const cosY = Math.cos(rotY);
@@ -3077,6 +3105,13 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     dummy.updateMatrix();
     busBodyInst.setMatrixAt(i, dummy.matrix);
     busHeaderInst.setMatrixAt(i, dummy.matrix);
+    if (b === ridden) riddenFrame.copy(dummy.matrix);
+    cabins.trim.setMatrixAt(i, dummy.matrix);
+    cabins.glass.setMatrixAt(i, dummy.matrix);
+    const turn = -b.steer * 4.7;
+    cabins.state.setXYZW(i, b.doors, turn, b.speed * 2.237, fleetNumber(b.um, b.unit));
+    const range = Math.hypot(b.x - camX, b.z - camZ, b._gy - camY);
+    crew(b, dummy.matrix, hasView2 ? Math.min(range, Math.hypot(b.x - cam2X, b.z - cam2Z, b._gy - cam2Y)) : range, clock, turn);
     writeLampState(b, busStates.array, i * 4);
     busStates.array[i * 4 + 3] = (b.variant ?? i) + 1 + (b.um ? 256 : 0); // past 256: a Blue Bus's colors (bus.js)
 
@@ -4355,6 +4390,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     }
     buildOccupancy();
     for (const m of bodyMeshes) m.count = 0;
+    casters?.begin();
     dirtyWheelStyles = false;
     litVehicleCount = 0;
     wheelCars = 0;
@@ -4429,7 +4465,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     for (const v of vehicles) {
       if (!v.edge) continue;
       if (v.riderOff) stepRider(v, dt);
-      if (v.bus) renderBus(v);
+      if (v.bus) renderBus(v, dt);
       else if (v.bodyType === 'semi' || v.bodyType === 'rollback') renderSemi(v);
       else renderCar(v);
       if (v.tr) renderTrailer(v);
@@ -4489,8 +4525,13 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     syncInst(policeLightbars.van, policeDrawn.van);
     syncInst(darkLightbars.van, darkDrawn.van);
     syncInst(carShadowInst, visibleCars);
+    if (visibleCars) flagRange(contacts.sizes, visibleCars);
+    casters?.end();
     syncInst(busBodyInst, visibleBuses);
     syncInst(busHeaderInst, visibleBuses);
+    syncInst(cabins.trim, visibleBuses);
+    syncInst(cabins.glass, visibleBuses);
+    if (visibleBuses > 0) flagRange(cabins.state, visibleBuses);
     syncInst(busWheelLeftInst, visibleBuses * 2);
     syncInst(busWheelRightInst, visibleBuses * 2);
     syncInst(busShadowInst, visibleBuses);
@@ -4551,6 +4592,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     if (peek) return !!best;
     if (best) {
       ridden = best;
+      riddenFrame.makeRotationY(best.yaw + (best.yawOffset || 0));
+      riddenFrame.setPosition(best.x, best._gy ?? groundHeight(best.x, best.z), best.z);
       best.dwellUntil = Math.max(best.dwellUntil, clock + 3);
     }
     return best ? busRide() : null;
@@ -4564,7 +4607,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     const label = v.trip && v.sched ? v.sched.label(v.trip) : null;
     // the stop it is making or will make next on its route (busStop's cursor), by name
     const st = v.route && v.sched ? v.route.stops[v.stopIx] : null;
-    return { x: v.x, z: v.z, yaw, stopped: !!v.dwellUntil, gone: !v.edge, doorX, doorZ, route: label?.short, headsign: label?.headsign,
+    return { x: v.x, z: v.z, yaw, frame: riddenFrame, stopped: !!v.dwellUntil, gone: !v.edge, doorX, doorZ, route: label?.short, headsign: label?.headsign,
       nextStop: st ? v.sched.stopName(st.stop) : null, nextStopIx: st ? v.stopIx : -1 };
   }
   // Lamp: the next buses from the stop whose sign is within `reach` of (x, z): from each sign there (TheRide's and the
@@ -4572,15 +4615,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   function busesDue(x, z, reach, max = 2) {
     const signs = stopSigns.at(x, z, reach);
     if (!signs.length) return null;
-    const now = Date.now(), out = [];
-    for (const { sched, stop } of signs.slice(0, 3)) for (const d of sched.departures(stop, now, max)) out.push({ ...d, um: sched.um });
-    const seen = new Set();
-    return out.sort((a, b) => a.secs - b.secs).filter((d) => {
-      const k = d.short + '|' + d.headsign;
-      if (seen.has(k)) return false;
-      seen.add(k);
-      return true;
-    }).slice(0, max);
+    return nextBuses(signs.slice(0, 3), Date.now(), max);
   }
   function leaveBus() {
     const ride = busRide();
@@ -4610,7 +4645,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     }
     if (peek || !best) return peek ? !!best : null;
     const v = best;
-    const taken = { kind: 'bus', hex: v.um ? BUS_PAINT.um : BUS_PAINT.city, x: v.x, z: v.z, yaw: v.yaw + (v.yawOffset || 0), speed: v.speed };
+    const taken = { kind: 'bus', style: fleetNumber(v.um, v.unit), hex: v.um ? BUS_PAINT.um : BUS_PAINT.city, x: v.x, z: v.z, yaw: v.yaw + (v.yawOffset || 0), speed: v.speed };
+    v.unit += NUM_BUSES;
     releaseBus(v, true);
     v.trail = null;
     v.commit = null;
@@ -4759,7 +4795,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   }
 
   return {
-    busStops,
+    busStops, installBoarding,
     // every bus out on its route right now, TheRide's and the U's, for the map
     group,
     update,
@@ -4979,8 +5015,7 @@ function createHighwayTraffic(scene, lanes, opts = {}) {
     const n = Math.max(1, counts[kind]);
     meshes[kind] = [0, 1, 2].map((lod) => {
       const geo = lod === 2 ? buildCarProxyGeometry(spec) : buildCarGeometry(spec, lod === 0);
-      geo.setAttribute('paintColor', new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3));
-      geo.setAttribute('carState', new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4));
+      carAttributes(geo, n);
       const mesh = new THREE.InstancedMesh(geo, createLoftedCarMaterial(spec), n);
       mesh.count = 0;
       mesh.frustumCulled = false;

@@ -1,9 +1,19 @@
 import * as THREE from 'three/webgpu';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { attribute } from 'three/tsl';
+import { pouredConcrete, bridgeSteel } from './bridge-finishes.js';
+import { cabView, cabDisplay, roofFollow } from './rail-cab.js';
+import { rollingStock } from './rail-stock.js';
 import { GEO } from './city-geodata.js';
-import { groundHeight, groundUnderStreets, riverbedHeight, deckTop, bridgeDecks } from './terrain.js';
+import { groundHeight, groundUnderStreets, deckTop, bridgeDecks } from './terrain.js';
+import { railProfiles, RAIL_TOP as TOP } from './rail-profile.js';
+import { railGrid } from './rail-grid.js';
+import { crossingHardware } from './rail-signals.js';
+import { railBed, sleepers, TIE_STEP } from './rail-bed.js';
+import { TIER } from './device-tier.js';
 import { localTime } from './theride.js';
-import { createParkLawnMaterial } from './tsl-materials.js';
+import { platformTop } from './depot-site.js';
+import { departureBoard, runsOn } from './depot-board.js';
+import { createParkLawnMaterial, cityUniforms } from './tsl-materials.js';
 import { HORN_PATTERN } from './rail-sounds.js';
 import { log } from '../lamp-game.js';
 import { BRIDGE_ART, bridgeArt, clearanceMetres } from './rail-bridge-art.js';
@@ -18,52 +28,13 @@ import { BRIDGE_ART, bridgeArt, clearanceMetres } from './rail-bridge-art.js';
 // (Lamp) Any of them standing or creeping can be taken from beside its locomotive's cab and driven along its own line
 // (result.drive; controllers.js driveTrain), off its timetable while it's the player's.
 
-const GAUGE = 1.435, TIE_STEP = 1.2, TOP = 0.42; // top of the rails above the ground
-
 const C = (hex) => new THREE.Color(hex); // already linear: three converts a hex color as it's set
-function tinted(geo, hex) {
-  const c = C(hex);
-  const g = geo.index ? geo.toNonIndexed() : geo;
-  const n = g.attributes.position.count;
-  const arr = new Float32Array(n * 3);
-  for (let i = 0; i < n; i++) arr.set([c.r, c.g, c.b], i * 3);
-  g.setAttribute('color', new THREE.BufferAttribute(arr, 3));
-  g.deleteAttribute('uv');
-  return g;
-}
-
-// A line of flat x, z pairs resampled every `step` metres, with the height of its rails' base along it: the ground
-// averaged over 30 m either way (a railroad doesn't follow every bump; under a street's bridge, the ground under its
-// deck: terrain.js groundUnderStreets), and a straight run across a bridge between
-// `ends` (the heights of the track meeting it at each end, else the ground there). A bridge over the river runs on the
-// deck terrain.js lays there (river.js draws it; groundHeight is its top), so trains ride on the bridge that is drawn.
-// The ends of the level railway bridges over roads (terrain.js `level`): the track climbs to them on an embankment at
-// most 2.5% (rampUp), so a train never leaps up a bridge's end
-let RAMPS = null;
-const RAMP_GRADE = 0.025;
-function ramps() {
-  return RAMPS ??= bridgeDecks().filter((d) => d.level && d.kind === 1).flatMap((d) => [d.points[0], d.points.at(-1)])
-    .map((p) => ({ x: p[0], z: p[1], y: p[3] - 0.1 }));
-}
-function rampUp(xs, zs, y, skip = null) {
-  for (const r of ramps()) {
-    for (let i = 0; i < y.length; i++) {
-      if (skip && skip(i)) continue;
-      const lift = r.y - RAMP_GRADE * Math.hypot(xs[i] - r.x, zs[i] - r.z);
-      if (lift > y[i]) y[i] = lift;
-    }
-  }
-}
-
 // (Lamp) The Ann Arbor Railroad's embankment over the streets it bridges: the track's base there as high as the street's
 // posted clearance and the span's floor under the ties (rail-bridge-art.js), easing down at 2% either way. The ground
 // averaged along the line took the streets' dips with it and left the girders' foot 1.5 to 2.5 m over the street
 // where the signs say 3.2 to 4.4 m. (N Main's bridge is the river's, on river.js's deck)
-const LIFT_GRADE = 0.02;
-let LIFTS = null;
 function streetLifts() {
-  if (LIFTS) return LIFTS;
-  LIFTS = [];
+  const lifts = [];
   for (const [flat, bridge] of GEO.rail?.tracks || []) {
     if (!bridge) continue;
     for (const r of GEO.roads || []) {
@@ -78,101 +49,13 @@ function streetLifts() {
           const t = ((cx - ax) * (dz - cz) - (cz - az) * (dx - cx)) / den, u = ((cx - ax) * (bz - az) - (cz - az) * (bx - ax)) / den;
           if (t < 0 || t > 1 || u < 0 || u > 1) continue;
           const x = ax + (bx - ax) * t, z = az + (bz - az) * t;
-          LIFTS.push({ x, z, y: groundUnderStreets(x, z) + want + 0.5, road: r[0] });
+          lifts.push({ flat, x, z, y: groundUnderStreets(x, z) + want + 0.5, road: r[0] });
         }
       }
     }
   }
-  log(`[railways] embankment lifts: ${LIFTS.map((l) => `${l.road} (${l.x.toFixed(0)}, ${l.z.toFixed(0)}) ${l.y.toFixed(2)}`).join('; ')}`);
-  return LIFTS;
-}
-// raise a line's heights to the lifts (never lower them); which of its points it raised
-function liftUp(xs, zs, y) {
-  const raised = new Uint8Array(y.length);
-  for (const l of streetLifts()) {
-    for (let i = 0; i < y.length; i++) {
-      const h = l.y - LIFT_GRADE * Math.hypot(xs[i] - l.x, zs[i] - l.z);
-      if (h > y[i]) { y[i] = h; raised[i] = 1; }
-    }
-  }
-  return raised;
-}
-
-function railPath(flat, bridge, step = 5, ends = null) {
-  const pts = [];
-  for (let i = 0; i < flat.length; i += 2) pts.push([flat[i], flat[i + 1]]);
-  const out = [];
-  let carry = 0;
-  for (let i = 0; i + 1 < pts.length; i++) {
-    const [x0, z0] = pts[i], [x1, z1] = pts[i + 1];
-    const L = Math.hypot(x1 - x0, z1 - z0);
-    for (let d = carry; d < L; d += step) out.push([x0 + (x1 - x0) * d / L, z0 + (z1 - z0) * d / L]);
-    carry = (carry - L) % step;
-    if (carry < 0) carry += step;
-  }
-  out.push(pts[pts.length - 1]);
-  const n = out.length, g = out.map(([x, z]) => groundUnderStreets(x, z));
-  const y = new Float32Array(n);
-  let river = false;
-  if (bridge) {
-    const [mx, mz] = out[n >> 1];
-    river = groundHeight(mx, mz) - riverbedHeight(mx, mz) > 0.3;
-    const y0 = ends?.[0] ?? g[0], y1 = ends?.[1] ?? g[n - 1];
-    // (on the deck all the way, over the roads it crosses as well as the water)
-    for (let i = 0; i < n; i++) y[i] = river ? deckTop(out[i][0], out[i][1]) - 0.1 : y0 + (y1 - y0) * (n > 1 ? i / (n - 1) : 0);
-  } else {
-    const R = Math.max(1, Math.round(30 / step));
-    for (let i = 0; i < n; i++) {
-      let s = 0, c = 0;
-      for (let j = Math.max(0, i - R); j <= Math.min(n - 1, i + R); j++) { s += g[j]; c++; }
-      // never buried more than a little
-      y[i] = Math.max(s / c, g[i] - 0.15);
-    }
-    rampUp(out.map((p) => p[0]), out.map((p) => p[1]), y);
-  }
-  const lifted = river ? new Uint8Array(n) : liftUp(out.map((p) => p[0]), out.map((p) => p[1]), y);
-  const d = new Float32Array(n);
-  for (let i = 1; i < n; i++) d[i] = d[i - 1] + Math.hypot(out[i][0] - out[i - 1][0], out[i][1] - out[i - 1][1]);
-  return { x: out.map((p) => p[0]), z: out.map((p) => p[1]), y, d, length: d[n - 1], river, g, lifted };
-}
-
-// A train's route (one long line over its bridges): on a bridge of its own (one it runs along, not one crossing over
-// it) the bridge's height, elsewhere the ground averaged as railPath does, leaving out the ground under its bridges
-function routePath(flat, bridges) {
-  const p = railPath(flat, false);
-  const n = p.x.length;
-  const deck = new Float32Array(n).fill(NaN);
-  const dir = (q, i) => {
-    const a = Math.max(0, i - 1), b = Math.min(q.x.length - 1, i + 1);
-    const dx = q.x[b] - q.x[a], dz = q.z[b] - q.z[a], L = Math.hypot(dx, dz) || 1;
-    return [dx / L, dz / L];
-  };
-  for (const b of bridges) {
-    for (let i = 0; i < n; i++) {
-      if (p.x[i] < b.box[0] || p.x[i] > b.box[1] || p.z[i] < b.box[2] || p.z[i] > b.box[3]) continue;
-      let bd = 3, bj = -1;
-      for (let j = 0; j < b.x.length; j++) {
-        const d = Math.hypot(b.x[j] - p.x[i], b.z[j] - p.z[i]);
-        if (d < bd) { bd = d; bj = j; }
-      }
-      if (bj < 0) continue;
-      const [ax, az] = dir(p, i), [cx, cz] = dir(b, bj);
-      if (Math.abs(ax * cx + az * cz) > 0.85) deck[i] = b.y[bj];
-    }
-  }
-  const g = p.x.map((x, i) => groundUnderStreets(x, p.z[i]));
-  const R = 6;
-  for (let i = 0; i < n; i++) {
-    if (!Number.isNaN(deck[i])) { p.y[i] = deck[i]; continue; }
-    let s = 0, c = 0;
-    for (let j = Math.max(0, i - R); j <= Math.min(n - 1, i + R); j++) if (Number.isNaN(deck[j])) { s += g[j]; c++; }
-    p.y[i] = Math.max(s / c, g[i] - 0.15);
-  }
-  rampUp(p.x, p.z, p.y, (i) => !Number.isNaN(deck[i]));
-  const ys = Float32Array.from(p.y);
-  liftUp(p.x, p.z, ys);
-  for (let i = 0; i < n; i++) if (Number.isNaN(deck[i])) p.y[i] = ys[i];
-  return p;
+  log(`[railways] embankment lifts: ${lifts.map((l) => `${l.road} (${l.x.toFixed(0)}, ${l.z.toFixed(0)}) ${l.y.toFixed(2)}`).join('; ')}`);
+  return lifts;
 }
 
 // Where along a path, `s` metres from its start: position and direction
@@ -187,8 +70,8 @@ function sample(p, s, out) {
   return out;
 }
 
-// The track along one path: a ballast bed (a trapezoid, on a bridge a steel deck), and two rails
-function trackGeometry(p, bridge, quads, railsOnly = false, steel = 0x3a3836) {
+// Open steel decks and the retaining walls of raised approaches.
+function trackGeometry(p, bridge, quads, steel) {
   const n = p.x.length;
   const side = (i) => {
     const a = Math.max(0, i - 1), b = Math.min(n - 1, i + 1);
@@ -202,23 +85,12 @@ function trackGeometry(p, bridge, quads, railsOnly = false, steel = 0x3a3836) {
       quads.push([P(i, [ax, az], off0, h0), P(i + 1, [bx, bz], off0, h0), P(i + 1, [bx, bz], off1, h1), P(i, [ax, az], off1, h1), hex]);
     }
   };
-  // (Lamp) the ballast: a bed of dark grey-brown crushed stone as the photos show it, its top a little wider than the
-  // ties, its shoulders sloping down to the ground (it was a flat near-white slab 4.4 m wide, the ties sitting on it)
-  const ballast = () => {
-    strip(-2.3, -1.6, -0.05, 0.2, 0x48413a);
-    strip(-1.6, 1.6, 0.2, 0.2, 0x3d3730);
-    strip(1.6, 2.3, 0.2, -0.05, 0x48413a);
-  };
-  if (railsOnly) {
-    // (rails and ties only; on a river bridge's deck, river.js's, its ballast bed)
-    if (p.river) ballast();
-  } else if (bridge) {
+  if (bridge) {
     strip(-2.1, 2.1, 0.12, 0.12, 0x4d4a46);       // the deck
     strip(-2.1, -2.1, -1.3, 0.12, steel);         // its girders' sides (Lamp: their own steel's colour)
     strip(2.1, 2.1, 0.12, -1.3, steel);
     strip(-2.1, 2.1, -1.3, -1.3, 0x2f2d2b);
   } else {
-    ballast();
     // where the track is raised up to a bridge, a concrete retaining wall either side from the ballast's edge straight
     // down to the ground (a sloped fill folds over itself on a curve), capped along its top
     if (p.g) {
@@ -238,89 +110,8 @@ function trackGeometry(p, bridge, quads, railsOnly = false, steel = 0x3a3836) {
       }
     }
   }
-  for (const r of [-GAUGE / 2, GAUGE / 2]) {
-    strip(r - 0.035, r + 0.035, TOP, TOP, 0xb8b4ae); // the polished top
-    strip(r - 0.035, r - 0.035, 0.32, TOP, 0x5a4636); // rusty sides
-    strip(r + 0.035, r + 0.035, TOP, 0.32, 0x5a4636);
-  }
 }
 
-// --- The rolling stock, each car a merged mesh in vertex colours, its length along +z
-function box(w, h, l, x, y, z, hex) { return tinted(new THREE.BoxGeometry(w, h, l).translate(x, y, z), hex); }
-function trucks(len, parts) {
-  for (const s of [-1, 1]) {
-    parts.push(box(2.6, 0.7, 2.8, 0, 0.55, s * (len / 2 - 2.6), 0x222222));
-    for (const w of [-0.9, 0.9]) {
-      const wheel = new THREE.CylinderGeometry(0.46, 0.46, 0.14, 12).rotateZ(Math.PI / 2);
-      for (const sx of [-0.72, 0.72]) parts.push(tinted(wheel.clone().translate(sx, 0.46, s * (len / 2 - 2.6) + w), 0x1a1a1a));
-    }
-  }
-}
-function windows(len, y, h, parts, hex = 0x1c2630, every = 2.2, wide = 1.3) {
-  for (let z = -len / 2 + 2; z <= len / 2 - 2; z += every) {
-    for (const s of [-1, 1]) parts.push(box(0.04, h, wide, s * 1.56, y, z, hex));
-  }
-}
-const CAR_KINDS = {
-  // Amtrak's Charger: dark grey with a blue and silver nose
-  charger(parts) {
-    const L = 21.5;
-    trucks(L, parts);
-    parts.push(box(3.1, 3.2, L - 3, 0, 2.75, -1.5, 0x3a3f46));
-    parts.push(box(3.1, 1.8, 3, 0, 2.05, L / 2 - 1.5, 0x2b5aa0));
-    parts.push(box(3.0, 1.5, 2.4, 0, 3.6, L / 2 - 2.2, 0x9aa2ab));
-    parts.push(box(3.02, 0.7, 1.6, 0, 3.75, L / 2 - 1.9, 0x111820));
-    parts.push(box(3.14, 0.35, L - 3, 0, 2.0, -1.5, 0x2b5aa0));
-    parts.push(box(3.14, 0.12, L - 3, 0, 2.3, -1.5, 0xc8202f));
-    return L;
-  },
-  // Amfleet and Horizon coaches: brushed steel with a band of windows and red, white and blue stripes
-  coach(parts) {
-    const L = 25.9;
-    trucks(L, parts);
-    parts.push(box(3.1, 3.0, L, 0, 2.65, 0, 0xb9bec4));
-    parts.push(box(2.9, 0.4, L - 0.6, 0, 4.3, 0, 0x9da3a9));
-    windows(L, 3.0, 0.75, parts, 0x1c2630, 2.3, 1.4);
-    parts.push(box(3.14, 0.14, L, 0, 2.3, 0, 0xc8202f));
-    parts.push(box(3.14, 0.14, L, 0, 2.1, 0, 0x1f4f99));
-    return L;
-  },
-  // Freight diesels: the Ann Arbor Railroad's blue with a yellow stripe
-  diesel(parts) {
-    const L = 19.8;
-    trucks(L, parts);
-    parts.push(box(3.1, 0.35, L, 0, 1.35, 0, 0x1d1d1d));
-    parts.push(box(2.3, 2.6, L - 6, 0, 2.85, -2.2, 0x1f3f78));
-    parts.push(box(3.0, 3.1, 3.2, 0, 3.1, L / 2 - 4.3, 0x1f3f78));
-    parts.push(box(2.4, 1.2, 2.0, 0, 2.1, L / 2 - 1.3, 0x1f3f78));
-    parts.push(box(3.04, 0.6, 3.0, 0, 3.9, L / 2 - 4.3, 0x111820));
-    parts.push(box(3.14, 0.22, L - 0.4, 0, 1.6, 0, 0xf2c200));
-    parts.push(box(0.6, 0.5, 0.9, 0, 4.4, -2, 0x222222));
-    return L;
-  },
-  boxcar(parts, hex = 0x7a3b28) {
-    const L = 17.4;
-    trucks(L, parts);
-    parts.push(box(3.1, 3.6, L, 0, 3.0, 0, hex));
-    parts.push(box(3.16, 2.8, 3.2, 0, 2.8, 0, 0x5e2d1f));
-    parts.push(box(3.0, 0.1, L, 0, 4.85, 0, 0x6a6a6a));
-    return L;
-  },
-  hopper(parts, hex = 0x8c8c84) {
-    const L = 16;
-    trucks(L, parts);
-    parts.push(box(3.1, 2.6, L - 1, 0, 3.0, 0, hex));
-    for (const z of [-4.5, 0, 4.5]) parts.push(tinted(new THREE.ConeGeometry(1.4, 1.4, 4).rotateY(Math.PI / 4).rotateX(Math.PI).translate(0, 1.2, z), hex));
-    return L;
-  },
-  tank(parts) {
-    const L = 17.8;
-    trucks(L, parts);
-    parts.push(tinted(new THREE.CylinderGeometry(1.45, 1.45, L - 1.2, 16).rotateX(Math.PI / 2).translate(0, 2.75, 0), 0x202224));
-    parts.push(box(1.0, 0.5, 1.0, 0, 4.35, 0, 0x2a2a2a));
-    return L;
-  }
-};
 // Ann Arbor's station on Depot Street (city-config.js's landmark), and how long before and after its stop a train is
 // looked for on the line (time enough to cross the town at line speed)
 const STATION = { x: 432, z: -905 };
@@ -346,9 +137,6 @@ const TRAINS = {
     from: 'north', runs: [{ arr: 14 * 3600 + 30 * 60, dwell: 1200, days: '1111100' }],
     label: 'short freight', drive: { top: 11, pull: 0.38, power: 6, brake: 0.45, emergency: 0.75 } }
 };
-// how far back from the nose its cab's driving seat is, for the locomotives (and where they're climbed into from)
-const CAB_BACK = { charger: 2.2, diesel: 4.3 };
-
 // (Lamp) A railway's bridge over a street stands on embankments, grass and brush behind its abutments as the real ones
 // are (the Ann Arbor Railroad over W Washington, W Huron, Miller and Felch); the town's ground layers there were a
 // block's paving draped up the embankment, white mounds either side of the street. Turf over them: 36 m out along the
@@ -605,11 +393,15 @@ function spanGeometry(p, c, quads, steel, art, girders = true, outer = 2.1) {
 
 // (Lamp) The track over a railway bridge's embankment, between its spans over the streets: ballast as on the ground, and
 // grass down the embankment's sides to the ground either side
-function fillGeometry(p, s0, s1, quads, turf) {
+function fillGeometry(p, s0, s1, bed, turf) {
   if (s1 - s0 < 0.5) return;
   const sub = { x: [], y: [], z: [] }, at = {};
   for (let s = s0; ; s = Math.min(s1, s + 2)) { sample(p, s, at); sub.x.push(at.x); sub.y.push(at.y); sub.z.push(at.z); if (s >= s1) break; }
-  trackGeometry(sub, false, quads, false);
+  sub.start = s0;
+  sub.seams = [];
+  if (s0 === 0) sub.seams[0] = p.seams[0];
+  if (s1 === p.length) sub.seams[sub.x.length - 1] = p.seams[p.x.length - 1];
+  bed.run(sub, true, false);
   slopeTurf(sub, turf);
 }
 
@@ -638,41 +430,20 @@ function slopeTurf(sub, turf, on = null) {
 
 function buildRailways(group, crossings = [], wolverine = null) {
   const rail = GEO.rail;
-  const result = { group, trains: [], update() {}, trackTop: () => -Infinity };
+  const result = { group, cabView, trains: [], update() {}, trackTop: () => -Infinity };
   if (!rail) return result;
-  const bridges = [];
+  const sites = levelCrossings(crossings, rail);
+  const profiles = railProfiles(rail.tracks, bridgeDecks(), streetLifts(), groundUnderStreets, sites);
 
-  // The track: one merged mesh of ballast, decks and rails, and the ties as one instanced mesh
+  const bed = railBed(group, cityUniforms, groundUnderStreets, TIER.name === 'full' || TIER.name === 'light');
   const quads = [];
   const ties = [];
   const turf = []; // (Lamp) the banks off a bridge over a street (bankTurf)
   const art = bridgeArt(); // (Lamp) the murals, tags and clearance signs on its bridges over the streets
   const cells = new Map(), CELL = 20, cellKey = (ix, iz) => ix * 100003 + iz;
-  // the ground's pieces first, so each bridge can run level with the track at its two ends
-  const groundPaths = new Map(), ends = [];
-  for (const [flat, bridge] of rail.tracks) {
-    if (bridge || flat.length < 4) continue;
-    const p = railPath(flat, false);
-    groundPaths.set(flat, p);
-    const n = p.x.length - 1;
-    ends.push([p.x[0], p.z[0], p.y[0]], [p.x[n], p.z[n], p.y[n]]);
-  }
-  const endAt = (x, z) => {
-    let best = null, bd = 4;
-    for (const [ex, ez, ey] of ends) {
-      const d = Math.hypot(ex - x, ez - z);
-      if (d < bd) { bd = d; best = ey; }
-    }
-    return best;
-  };
   for (const [flat, bridge] of rail.tracks) {
     if (flat.length < 4) continue;
-    const p = groundPaths.get(flat)
-      || railPath(flat, true, 5, [endAt(flat[0], flat[1]), endAt(flat[flat.length - 2], flat[flat.length - 1])]);
-    if (bridge) {
-      p.box = [Math.min(...p.x) - 4, Math.max(...p.x) + 4, Math.min(...p.z) - 4, Math.max(...p.z) + 4];
-      bridges.push(p);
-    }
+    const p = profiles.lines.get(flat);
     // (over the river, river.js draws the deck and its piers: just the ties and rails on it here)
     // (Lamp) a bridge over the streets: a short girder span over each street, the track on its embankment between
     // (streetCrossings); over the river, river.js draws the deck and its piers: just the ties and rails on it here, and
@@ -682,12 +453,13 @@ function buildRailways(group, crossings = [], wolverine = null) {
       p.spans = over;
       const steel = girderSteel(over);
       let s0 = 0;
-      for (const c of over) { fillGeometry(p, s0, c.s0 - 0.6, quads, turf); spanGeometry(p, c, quads, steel, art); s0 = c.s1 + 0.6; }
-      fillGeometry(p, s0, p.length, quads, turf);
-      trackGeometry(p, true, quads, true);
+      for (const c of over) { fillGeometry(p, s0, c.s0 - 0.6, bed, turf); spanGeometry(p, c, quads, steel, art); s0 = c.s1 + 0.6; }
+      fillGeometry(p, s0, p.length, bed, turf);
+      bed.run(p, false);
       bankTurf(p, turf);
     } else {
-      trackGeometry(p, bridge && !p.river, quads, bridge && p.river, 0x1d1c1b);
+      bed.run(p, !bridge || p.river);
+      if (!p.river) trackGeometry(p, bridge, quads, 0x1d1c1b);
       if (bridge && p.river) {
         for (const c of over) {
           if (!BRIDGE_ART[c.road]) continue;
@@ -697,17 +469,15 @@ function buildRailways(group, crossings = [], wolverine = null) {
       }
     }
     if (!bridge && p.lifted?.some((v) => v)) slopeTurf(p, turf, (i) => p.lifted[i] || p.lifted[i + 1]);
-    // its stretches on the ground, indexed for trackTop
-    if (!bridge) {
-      for (let i = 0; i + 1 < p.x.length; i++) {
-        const seg = [p.x[i], p.z[i], p.x[i + 1], p.z[i + 1], p.y[i], p.y[i + 1]];
-        const ix0 = Math.floor((Math.min(seg[0], seg[2]) - 3) / CELL), ix1 = Math.floor((Math.max(seg[0], seg[2]) + 3) / CELL);
-        const iz0 = Math.floor((Math.min(seg[1], seg[3]) - 3) / CELL), iz1 = Math.floor((Math.max(seg[1], seg[3]) + 3) / CELL);
-        for (let ix = ix0; ix <= ix1; ix++) for (let iz = iz0; iz <= iz1; iz++) {
-          const k = cellKey(ix, iz);
-          if (!cells.has(k)) cells.set(k, []);
-          cells.get(k).push(seg);
-        }
+    // Include elevated walkable rail decks without blocking the street below.
+    for (let i = 0; i + 1 < p.x.length; i++) {
+      const seg = [p.x[i], p.z[i], p.x[i + 1], p.z[i + 1], p.y[i], p.y[i + 1], bridge, p.pad[i]];
+      const ix0 = Math.floor((Math.min(seg[0], seg[2]) - 3) / CELL), ix1 = Math.floor((Math.max(seg[0], seg[2]) + 3) / CELL);
+      const iz0 = Math.floor((Math.min(seg[1], seg[3]) - 3) / CELL), iz1 = Math.floor((Math.max(seg[1], seg[3]) + 3) / CELL);
+      for (let ix = ix0; ix <= ix1; ix++) for (let iz = iz0; iz <= iz1; iz++) {
+        const k = cellKey(ix, iz);
+        if (!cells.has(k)) cells.set(k, []);
+        cells.get(k).push(seg);
       }
     }
     const at = {};
@@ -715,10 +485,7 @@ function buildRailways(group, crossings = [], wolverine = null) {
       sample(p, s, at);
       const b = {};
       sample(p, Math.min(p.length, s + 0.5), b);
-      // (on a bridge's embankment between its spans, in the ballast as on the ground)
-      // (ties set into the ballast, their tops a hand over it; on a span's open floor, on it)
-      const onDeck = bridge && !p.river && (!p.spans || p.spans.some((c) => s > c.s0 - 0.6 && s < c.s1 + 0.6));
-      ties.push(at.x, at.y + (onDeck ? 0.12 : 0.13), at.z, Math.atan2(b.x - at.x, b.z - at.z));
+      ties.push(at.x, at.y + .19, at.z, Math.atan2(b.x - at.x, b.z - at.z));
     }
     // piers under a bridge, every 18 m, down to the ground
     if (bridge && !p.spans) {
@@ -734,55 +501,56 @@ function buildRailways(group, crossings = [], wolverine = null) {
       }
     }
   }
-  // How high something driving or walking over the track rides at (x, z): up on its ties and rails between the
-  // ballast's shoulders, sloping down off them to the ground, or -Infinity away from it (controllers.js)
-  // whether (x, z) is within r m of a track's middle (parked-cars.js keeps its cars off them)
-  result.nearTrack = (x, z, r) => {
+  // Ground-level clearance for parked cars. Track height queries also
+  // include bridges, but only if the traveller is up on the deck.
+  result.nearTrack = railGrid(rail);
+  result.trackTop = (x, z, at) => {
     const list = cells.get(cellKey(Math.floor(x / CELL), Math.floor(z / CELL)));
-    if (!list) return false;
-    for (const [x0, z0, x1, z1] of list) {
-      const dx = x1 - x0, dz = z1 - z0, L2 = dx * dx + dz * dz || 1;
-      const t = Math.max(0, Math.min(1, ((x - x0) * dx + (z - z0) * dz) / L2));
-      if (Math.hypot(x - x0 - dx * t, z - z0 - dz * t) < r) return true;
-    }
-    return false;
-  };
-  result.trackTop = (x, z) => {
-    const list = cells.get(cellKey(Math.floor(x / CELL), Math.floor(z / CELL)));
-    if (!list) return -Infinity;
-    let top = -Infinity;
-    for (const [x0, z0, x1, z1, y0, y1] of list) {
+    let top = platformTop(x, z);
+    if (!list) return top;
+    for (const [x0, z0, x1, z1, y0, y1, elevated, pad] of list) {
       const dx = x1 - x0, dz = z1 - z0, L2 = dx * dx + dz * dz || 1;
       const t = Math.max(0, Math.min(1, ((x - x0) * dx + (z - z0) * dz) / L2));
       const o = Math.hypot(x - x0 - dx * t, z - z0 - dz * t);
-      if (o >= 2.2) continue;
-      const h = o <= 1.3 ? 0.36 : 0.36 * (2.2 - o) / 0.9;
-      top = Math.max(top, y0 + (y1 - y0) * t + h);
+      const reach = pad ? 2.95 : 2.2;
+      if (o >= reach) continue;
+      const h = y0 + (y1 - y0) * t + (pad ? TOP - .01 : .34);
+      if (elevated && !(at >= h - 1)) continue;
+      const edge = pad ? 1.15 : 1.3;
+      const drop = o <= edge ? 0 : (o - edge) / (reach - edge);
+      top = Math.max(top, h - drop * (pad ? Math.max(0, h - groundUnderStreets(x, z)) : .34));
     }
     return top;
   };
-  const trackMat = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.9, side: THREE.DoubleSide });
+  bed.finish();
+  const trackMat = bridgeSteel(attribute('color', 'vec3'), cityUniforms);
+  const concrete = pouredConcrete(cityUniforms);
   const TRACK_CELL = 600, trackCells = new Map();
   for (const [a, b, c, d, hex] of quads) {
-    const key = Math.floor(a[0] / TRACK_CELL) * 10000 + Math.floor(a[2] / TRACK_CELL);
+    const wall = hex === 0x9b978e || hex === 0xa8a49b || hex === 0x8d877c || hex === 0x8f8b83;
+    const key = 2 * (Math.floor(a[0] / TRACK_CELL) * 10000 + Math.floor(a[2] / TRACK_CELL)) + +wall;
     let cell = trackCells.get(key);
-    if (!cell) trackCells.set(key, (cell = { pos: [], col: [] }));
-    const k = C(hex);
-    cell.pos.push(...a, ...b, ...c, ...a, ...c, ...d);
-    for (let i = 0; i < 6; i++) cell.col.push(k.r, k.g, k.b);
+    if (!cell) trackCells.set(key, cell = { pos: [], attr: [], mat: wall ? concrete : trackMat });
+    const high = Math.max(a[1], b[1], c[1], d[1]), k = C(hex);
+    for (const p of [a, b, c, a, c, d]) {
+      cell.pos.push(...p);
+      if (wall) cell.attr.push(high - p[1], 20);
+      else cell.attr.push(k.r, k.g, k.b);
+    }
   }
-  let firstTrack = null;
-  for (const { pos, col } of trackCells.values()) {
+  const first = new Map();
+  for (const { pos, attr, mat } of trackCells.values()) {
     const trackGeo = new THREE.BufferGeometry();
     trackGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    trackGeo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    if (mat === concrete) trackGeo.setAttribute('datum', new THREE.Float32BufferAttribute(attr, 2));
+    else trackGeo.setAttribute('color', new THREE.Float32BufferAttribute(attr, 3));
     trackGeo.computeVertexNormals();
-    const track = new THREE.Mesh(trackGeo, trackMat);
+    const track = new THREE.Mesh(trackGeo, mat);
     track.name = 'RailTrack';
     track.receiveShadow = true;
     track.userData.cullDistance = 900;
-    if (firstTrack) track.userData.sharesPipelineWith = firstTrack;
-    else firstTrack = track;
+    if (first.has(mat)) track.userData.sharesPipelineWith = first.get(mat);
+    else first.set(mat, track);
     group.add(track);
   }
   if (turf.length) {
@@ -797,49 +565,25 @@ function buildRailways(group, crossings = [], wolverine = null) {
   }
   const artMesh = art.mesh();
   if (artMesh) { artMesh.name = 'RailBridgeArt'; group.add(artMesh); }
-  const tieGeo = new THREE.BoxGeometry(2.6, 0.16, 0.24).translate(0, 0.1, 0);
-  const tieMesh = new THREE.InstancedMesh(tieGeo, new THREE.MeshStandardNodeMaterial({ color: 0x4a3b2e, roughness: 0.95 }), ties.length / 4);
+  const tieMesh = sleepers(ties.length / 4, cityUniforms);
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), one = new THREE.Vector3(1, 1, 1), v = new THREE.Vector3();
   for (let i = 0; i < ties.length / 4; i++) {
     q.setFromAxisAngle(up, ties[i * 4 + 3]);
     tieMesh.setMatrixAt(i, m.compose(v.set(ties[i * 4], ties[i * 4 + 1], ties[i * 4 + 2]), q, one));
   }
-  tieMesh.name = 'RailTies';
-  tieMesh.receiveShadow = true;
-  tieMesh.userData.cullDistance = 350;
   group.add(tieMesh);
 
   // The trains, one on each long line
-  const material = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.25 });
-  const made = {};
-  const carGeometry = (spec) => {
-    if (made[spec]) return made[spec];
-    const [kind, hex] = spec.split(':');
-    const parts = [];
-    // ':rev' a car turned round (the Wolverine's tail locomotive); else ':0x…' its colour
-    const rev = hex === 'rev';
-    const L = hex && !rev ? CAR_KINDS[kind](parts, Number(hex)) : CAR_KINDS[kind](parts);
-    const geo = mergeGeometries(parts.map((g) => { for (const k of Object.keys(g.attributes)) if (!['position', 'normal', 'color'].includes(k)) g.deleteAttribute(k); return g; }), false);
-    if (rev) geo.rotateY(Math.PI);
-    return (made[spec] = { geo, L });
-  };
   const trainsGroup = new THREE.Group();
   trainsGroup.name = 'Trains';
   group.add(trainsGroup);
+  const stock = rollingStock(trainsGroup, cityUniforms, TIER.name === 'full' || TIER.name === 'light', sample);
   for (const [name, flat] of rail.routes || []) {
     const spec = TRAINS[name];
     if (!spec) continue;
     // a bridge on the route keeps its level deck, so the train doesn't dip under it
-    const path = routePath(flat, bridges);
-    const cars = spec.cars.map((c) => {
-      const { geo, L } = carGeometry(c);
-      const mesh = new THREE.Mesh(geo, material);
-      mesh.castShadow = true;
-      mesh.matrixAutoUpdate = true;
-      trainsGroup.add(mesh);
-      const kind = c.split(':')[0];
-      return { mesh, L, kind, cab: CAB_BACK[kind] };
-    });
+    const path = profiles.route(flat);
+    const cars = spec.cars.map((c, i) => stock.make(c, name, i));
     const length = cars.reduce((s, c) => s + c.L + 1, 0);
     const train = { name, path, cars, length, speed: spec.speed, wait: spec.wait, horn: spec.horn, label: spec.label, drive: spec.drive,
       order: cars.slice(), pushPull: !spec.runs,
@@ -860,6 +604,8 @@ function buildRailways(group, crossings = [], wolverine = null) {
       sample(path, Math.min(path.length, train.platform + 50), b);
       train.west = b.x < a.x ? 1 : -1;
       train.timetable = wolverine.trips;
+      train.lastDay = train.timetable.reduce((m, row) => row[7] > m ? row[7] : m, '');
+      train.board = departureBoard(group, train);
       train.moving = false;
     }
     if (spec.runs) {
@@ -871,10 +617,13 @@ function buildRailways(group, crossings = [], wolverine = null) {
     train.hornAt = { x: 0, y: 0, z: 0, seed: 0.7 }; // where its horn is: the lead locomotive's cab
     train.blown = new Set(); // the crossings ahead it has sounded its horn for
     train.hornEnd = -Infinity;
+    train.instruments = cabDisplay(train);
+    train.roofFollow = roofFollow(train, deckTop);
     result.trains.push(train);
   }
-  const at = {}, front = {}, back = {};
+  const at = {};
   const place = (train) => {
+    train.instruments();
     // the train's head is at s, its cars behind it the other way from where it's going
     let s = train.s;
     for (const car of train.cars) {
@@ -883,15 +632,7 @@ function buildRailways(group, crossings = [], wolverine = null) {
       // a car past either end of the line isn't there yet (or any more): hidden one by one as each passes the end,
       // rather than heaped on its last point
       car.mesh.visible = mid >= 0 && mid <= train.path.length;
-      if (!car.mesh.visible) continue;
-      sample(train.path, mid + car.L * 0.35, front);
-      sample(train.path, mid - car.L * 0.35, back);
-      const fy = front.y, by = back.y; // (the route's own profile, its bridges' decks in it)
-      const dx = front.x - back.x, dz = front.z - back.z, h = Math.hypot(dx, dz) || 1;
-      car.mesh.position.set((front.x + back.x) / 2, (fy + by) / 2 + TOP - 0.02, (front.z + back.z) / 2);
-      // facing the way it was built, or turned round to lead the other way (settle: `turned`)
-      if (train.turned) car.mesh.rotation.set(Math.atan2(fy - by, h), Math.atan2(dx, dz) + Math.PI, 0, 'YXZ');
-      else car.mesh.rotation.set(-Math.atan2(fy - by, h), Math.atan2(dx, dz), 0, 'YXZ');
+      if (car.mesh.visible) stock.pose(train, car, mid);
     }
   };
   // Braking into a stop and pulling away from it: how far from the stop the head is `tau` seconds before (ahead) or
@@ -934,14 +675,9 @@ function buildRailways(group, crossings = [], wolverine = null) {
   const runTimetable = (t, dt, onHorn) => {
     const now = localTime(Date.now());
     let stop = null, into = Infinity;
-    // (once the timetable's last day has passed, its trains keep running on their weekdays as they did, not none)
-    // (the last of its service periods)
-    const last = t.lastDay ??= t.timetable.reduce((m, trip) => (trip[7] > m ? trip[7] : m), '');
-    const lapsed = now.date > last;
     for (const trip of t.timetable) {
-      const [, , , arr, dep, days, from, to] = trip;
-      if (lapsed ? to !== last : now.date < from || now.date > to) continue;
-      if (days[now.weekday] !== '1') continue;
+      if (!runsOn(trip, now, t.lastDay)) continue;
+      const [, , , arr, dep] = trip;
       // seconds after its arrival (negative before it), looked at within the time it takes to cross the line
       const since = now.sec - arr;
       if (since < -RUN_WINDOW || now.sec - dep > RUN_WINDOW) continue;
@@ -984,7 +720,7 @@ function buildRailways(group, crossings = [], wolverine = null) {
     settle(t, dt, s, v, dir, run, now.sec, false, onHorn);
   };
   for (const t of result.trains) place(t);
-  const gates = buildCrossingGates(group, crossings, rail, result.trains);
+  const gates = buildCrossingGates(group, sites, result.trains, result.nearTrack);
   result.crossings = gates.list || [];
 
   // The horn for the crossings ahead (49 CFR 222.21; Ann Arbor has no quiet zone): 15 to 20 s before the lead engine
@@ -1084,6 +820,7 @@ function buildRailways(group, crossings = [], wolverine = null) {
   result.flipped = (t) => t.cars[0] !== t.order[0];
   result.release = (t, stand = true) => {
     t.driven = false;
+    t.instruments();
     t.v = 0;
     t.waiting = 1;
     t.standing = stand;
@@ -1195,6 +932,7 @@ function buildRailways(group, crossings = [], wolverine = null) {
     clock += dt;
     const theirs = result.trains.some((t) => t.driven || t.standing);
     result.trains.forEach((t, k) => {
+      t.board?.(near);
       if (t.standing && near && Math.hypot(near.x - t.hornAt.x, near.z - t.hornAt.z) > STAND_AWAY) {
         t.standing = false;
         t.stopKey = null;
@@ -1243,10 +981,9 @@ function buildRailways(group, crossings = [], wolverine = null) {
 // red lamps and a red and white striped arm across the lanes. When a train comes within about 160 m, the lamps flash
 // in turn and the arms come down; once it has passed they go up again.
 const ARM_UP = 1.45, ARM_DOWN = 0.03, LEAD = 160;
-function buildCrossingGates(group, crossings, rail, trains) {
-  const none = { update() {} };
+function levelCrossings(crossings, rail) {
   const G = GEO.roadGraph;
-  if (!crossings.length || !G) return none;
+  if (!crossings.length || !G) return [];
   // the streets' and the main tracks' straight pieces near each crossing
   const N = G.nodes;
   const near = (x, z, x0, z0, x1, z1) => {
@@ -1273,19 +1010,38 @@ function buildCrossingGates(group, crossings, rail, trains) {
     if (cls === 0) continue;
     streets.push({ pts: [N[a * 2], N[a * 2 + 1], ...flat, N[b * 2], N[b * 2 + 1]], data: w });
   }
-  const tracks = rail.tracks.filter(([flat, bridge]) => !bridge && flat.length >= 4).map(([flat]) => ({ pts: flat, data: 0 }));
+  const tracks = rail.tracks.filter(([flat, bridge]) => !bridge && flat.length >= 4).map(([flat]) => ({ pts: flat, data: flat }));
 
-  const posts = [], list = [];
+  const sites = [];
   for (let i = 0; i + 2 < crossings.length; i += 3) {
     const x = crossings[i], z = crossings[i + 1], gated = crossings[i + 2];
     const road = closest(x, z, streets, 14), track = closest(x, z, tracks, 10);
     if (!road || !track) continue;
-    if (list.some((c) => Math.hypot(c.x - x, c.z - z) < 18)) continue; // two tracks side by side: one pair of gates
     const sin = Math.abs(road.dx * track.dz - road.dz * track.dx);
     if (sin < 0.25) continue;
-    const half = Math.min(9, Math.max(3.5, road.data / 2));
-    const D = Math.min(16, 4.2 / sin + 1.5);
-    const rx = -road.dz, rz = road.dx; // the right of travel along the street's direction
+    sites.push({ x, z, gated, road, flat: track.data, sin, half: Math.max(3.5, road.data / 2) });
+  }
+  return sites;
+}
+
+function buildCrossingGates(group, sites, trains, nearTrack) {
+  const none = { update() {} };
+  const posts = [], list = [];
+  for (const { x, z, gated, road, sin, half } of sites) {
+    if (list.some(c => Math.hypot(c.x - x, c.z - z) < 18)) continue; // parallel tracks share gates
+    const rx = -road.dz, rz = road.dx;
+    // On an oblique crossing the curbside post and the tip of the
+    // lowered arm can be much closer to the train than the lane centre.
+    // Leave room for a second track beside the first one, too.
+    const fouls = (d, sign) => {
+      const cx = x - sign * road.dx * d, cz = z - sign * road.dz * d;
+      for (let off = half + .7; off > -.35; off -= .9) {
+        if (nearTrack(cx + sign * rx * off, cz + sign * rz * off, 2.88)) return true;
+      }
+      return false;
+    };
+    let D = Math.min(16, 4.2 / sin + 1.5);
+    while (D < 40 && (fouls(D, -1) || fouls(D, 1))) D += .5;
     // (D: how far either side of the crossing along the street its gates stand, where traffic.js holds cars and walkers)
     const c = { x, y: groundHeight(x, z), z, gated, on: false, t: 0, arm: ARM_UP, at: trains.map(() => null), first: posts.length, D, dx: road.dx, dz: road.dz };
     for (const side of [1, -1]) {
@@ -1308,52 +1064,7 @@ function buildCrossingGates(group, crossings, rail, trains) {
   }
   if (!list.length) return none;
 
-  // the masts: a pole, a crossbuck, a crossbar with two lamps' hoods, and the arm's counterweight box
-  const parts = [
-    box(0.16, 4.0, 0.16, 0, 2.0, 0, 0xd9d9d6),
-    box(0.5, 0.5, 0.4, 0.15, 1.05, 0, 0x3a3a3a),
-    box(1.1, 0.12, 0.08, 0, 2.45, -0.1, 0x1c1c1c),
-    box(0.34, 0.34, 0.06, -0.38, 2.45, -0.15, 0x111111),
-    box(0.34, 0.34, 0.06, 0.38, 2.45, -0.15, 0x111111),
-    box(0.4, 0.35, 0.1, 0, 3.05, -0.1, 0x111111),
-    tinted(new THREE.BoxGeometry(1.5, 0.22, 0.03).rotateZ(Math.PI / 4).translate(0, 3.6, -0.12), 0xf4f4f0),
-    tinted(new THREE.BoxGeometry(1.5, 0.22, 0.03).rotateZ(-Math.PI / 4).translate(0, 3.6, -0.13), 0xf4f4f0)
-  ];
-  const strip = (g) => { for (const k of Object.keys(g.attributes)) if (!['position', 'normal', 'color'].includes(k)) g.deleteAttribute(k); return g; };
-  const postGeo = mergeGeometries(parts.map(strip), false);
-  const mat = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.6 });
-  const postMesh = new THREE.InstancedMesh(postGeo, mat, posts.length);
-  // the arm: 1 m long from its pivot along +x, in red and white stripes, stretched to each street's width
-  const armParts = [];
-  for (let k = 0; k < 8; k++) armParts.push(box(0.125, 0.09, 0.07, (k + 0.5) / 8, 0, 0, k % 2 ? 0xf4f4f0 : 0xc81e1e));
-  const armMesh = new THREE.InstancedMesh(mergeGeometries(armParts.map(strip), false), mat, posts.length);
-  // the lamps, lit by their own colour
-  const lampMesh = new THREE.InstancedMesh(new THREE.CircleGeometry(0.15, 12), new THREE.MeshBasicNodeMaterial(), posts.length * 2);
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), q2 = new THREE.Quaternion(), v = new THREE.Vector3();
-  const up = new THREE.Vector3(0, 1, 0), zAxis = new THREE.Vector3(0, 0, 1), one = new THREE.Vector3(1, 1, 1), sc = new THREE.Vector3();
-  const OFF = new THREE.Color(0x2a0606), ON = new THREE.Color(0xff3020).multiplyScalar(8);
-  posts.forEach((p, i) => {
-    q.setFromAxisAngle(up, p.yaw);
-    postMesh.setMatrixAt(i, m.compose(v.set(p.x, p.y, p.z), q, one));
-    for (const s of [0, 1]) {
-      const lx = s ? 0.38 : -0.38;
-      v.set(lx, 2.45, -0.19).applyQuaternion(q).add(new THREE.Vector3(p.x, p.y, p.z));
-      q2.copy(q).multiply(new THREE.Quaternion().setFromAxisAngle(up, Math.PI));
-      lampMesh.setMatrixAt(i * 2 + s, m.compose(v, q2, one));
-      lampMesh.setColorAt(i * 2 + s, OFF);
-    }
-  });
-  const placeArm = (i, angle) => {
-    const p = posts[i];
-    q.setFromAxisAngle(up, p.yaw).multiply(q2.setFromAxisAngle(zAxis, angle));
-    v.set(0.35, 1.05, 0).applyAxisAngle(up, p.yaw);
-    armMesh.setMatrixAt(i, m.compose(v.set(p.x + v.x, p.y + 1.05, p.z + v.z), q, sc.set(p.len, 1, 1)));
-  };
-  posts.forEach((p, i) => placeArm(i, ARM_UP));
-  for (const mesh of [postMesh, armMesh, lampMesh]) { mesh.castShadow = mesh !== lampMesh; mesh.receiveShadow = true; group.add(mesh); }
-  postMesh.name = 'CrossingGates';
-  armMesh.name = 'CrossingArms';
-  lampMesh.name = 'CrossingLamps';
+  const { placeArm, armMesh, lampMesh, ON, OFF } = crossingHardware(group, posts, cityUniforms, ARM_UP);
 
   let clock = 0;
   return {

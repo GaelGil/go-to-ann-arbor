@@ -127,7 +127,7 @@ const hash = (x, z, k) => {
   return s - Math.floor(s);
 };
 
-function buildCurbCarts(group, data, addresses) {
+function buildCurbCarts(group, data, addresses, busBays = []) {
   group.name = 'CurbCarts';
   const { day, compost, leafBags, name } = today();
   const rings = data?.zones?.[day] || [];
@@ -147,6 +147,8 @@ function buildCurbCarts(group, data, addresses) {
     };
     // kept out of the stalls a parked car stands in and out of the driveways' mouths (parked-cars.js)
     const { spots, nearCut } = curbParking();
+    // Keep bins out of the boarding area even when a stall is empty.
+    for (const st of busBays) spots.push(st);
     const stallCells = new Map();
     for (const st of spots) {
       const k = Math.floor(st.x / 20) * 100000 + Math.floor(st.z / 20);

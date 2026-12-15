@@ -9,7 +9,7 @@
 //   footbridges' planks (GEO.riverBridges kind 2), and the
 //   mountain bike trails (data/mtb-trails.json). Everything else is plain pavement.
 import { GEO } from './city-geodata.js';
-import { riverBridges } from './terrain.js';
+import { bridgeDecks } from './terrain.js';
 import { cityUniforms } from './tsl-materials.js';
 import { asset, log } from '../lamp-game.js';
 
@@ -70,9 +70,9 @@ async function load() {
   }
   // Lamp: and the river's footbridges (river.js), plank decks like the boardwalks: the Border to Border Trail's over the
   // Huron and its ponds knock under the wheels too
-  for (const b of riverBridges()) {
-    if (b[0] !== 2 || b.length < 6) continue;
-    addLine(SURFACE.boards, b[1] / 2 + 0.2, b, 2);
+  for (const b of bridgeDecks()) {
+    if (b.kind !== 2) continue;
+    addLine(SURFACE.boards, b.half + .2, b.points.flatMap(p => [p[0], p[1]]), 0);
     n++;
   }
   const json = async (path) => {

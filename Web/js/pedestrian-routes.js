@@ -1,5 +1,49 @@
 import { CROSSWALK } from './road-network.js';
-import { alongOpenSpan } from './terrain.js';
+import { alongOpenSpan, footbridgeTop, groundUnderStreets, riverBridges, riverDepth, waterLevel } from './terrain.js';
+
+// The survey ends most park paths at a bridge and starts them again
+// on the opposite bank. Connect those exact ends only where the
+// constructed deck actually supports the path along its entire length.
+export function pathsAcrossWater(paths) {
+  const ends = new Map(), routes = [];
+  const key = (x, z) => x + ',' + z;
+  const submerged = (t, i, j) => {
+    const x = t[i], z = t[i + 1];
+    if (riverDepth(x, z) <= .1) return false;
+    const h = waterLevel(x, z) ?? -Infinity;
+    if (groundUnderStreets(x, z) >= h - .1) return false;
+    const dx = t[j] - x, dz = t[j + 1] - z, l = Math.hypot(dx, dz) || 1;
+    return footbridgeTop(x, z, dx / l, dz / l) < h + .15;
+  };
+  for (const t of paths) {
+    if (t.length < 6 || t[0] > 2) continue;
+    // Two dirt paths at the foot of the cascades now end in the
+    // widened channel. Keep their walkers on the dry approach.
+    let a = 2, b = t.length - 2;
+    while (a < b && submerged(t, a, a + 2)) a += 2;
+    while (a < b && submerged(t, b, b - 2)) b -= 2;
+    if (b <= a) continue;
+    const path = a === 2 && b === t.length - 2 ? t : [t[0], t[1], ...t.slice(a, b + 2)];
+    routes.push(path);
+    ends.set(key(t[a], t[a + 1]), path);
+    ends.set(key(t[b], t[b + 1]), path);
+  }
+  next: for (const b of riverBridges()) {
+    if (b[0] !== 2 || b.length < 6) continue;
+    const first = ends.get(key(b[2], b[3])), last = ends.get(key(b.at(-2), b.at(-1)));
+    if (!first || !last || first === last) continue;
+    for (let i = 2; i + 3 < b.length; i += 2) {
+      const dx = b[i + 2] - b[i], dz = b[i + 3] - b[i + 1], l = Math.hypot(dx, dz);
+      const steps = Math.max(1, Math.ceil(l / 2));
+      if (l < .05) continue next;
+      for (let k = 0; k <= steps; k++) {
+        if (!Number.isFinite(footbridgeTop(b[i] + dx * k / steps, b[i + 1] + dz * k / steps, dx / l, dz / l))) continue next;
+      }
+    }
+    routes.push([0, ...b.slice(1)]);
+  }
+  return routes;
+}
 
 // Lazily connected sidewalk tracks; junctions stay on the same curb island. Crosswalk tracks are separate,
 // and pedestrian-system.js checks traffic permissions before entering them.
@@ -280,8 +324,7 @@ function createPedestrianRoutes({ walkable, onSidewalk }, blockAt, trails = null
   function buildTrails() {
     trailGrid = new Map(); pointGrid = new Map();
     const push = (grid, k, v) => { let c = grid.get(k); if (!c) grid.set(k, (c = [])); c.push(v); };
-    for (const t of trails || []) {
-      if (t.length < 6 || t[0] > 2) continue;
+    for (const t of pathsAcrossWater(trails || [])) {
       const kind = t[0], chain = [];
       let previous = null;
       for (let i = 4; i < t.length; i += 2) {

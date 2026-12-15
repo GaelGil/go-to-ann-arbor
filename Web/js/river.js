@@ -1,11 +1,16 @@
 import * as THREE from 'three/webgpu';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
-import { Fn, attribute, color, float, mix, smoothstep, positionWorld, vertexColor, mx_noise_float, mx_worley_noise_float } from 'three/tsl';
-import { nearDrop } from './cascades.js';
-import { riverbedHeight, riverDepth, waterLevel, bridgeDecks } from './terrain.js';
+import { waterReads } from './water-reads.js';
+import { riverbedMaterial } from './river-finish.js';
+import { compactVertices } from './gpu-only.js';
+import { nearDrop, nearDamWall } from './cascades.js';
+import { girders, plateJoints, railwayPier } from './bridge-structure.js';
+import { concreteDatum, pouredConcrete, bridgeSteel } from './bridge-finishes.js';
+import { timberMaterial } from './timber.js';
+import { riverbedHeight, riverBanks, riverDepth, waterLevel, bridgeDecks, deckTop, footbridgeTop } from './terrain.js';
 import { overpassBuries } from './ground-core.js';
 import { GEO } from './city-geodata.js';
-import { createParkLawnMaterial, createRoadSurfaceMaterial } from './tsl-materials.js';
+import { cityUniforms, createParkLawnMaterial, createRoadSurfaceMaterial } from './tsl-materials.js';
 import { bridgeArt, rng } from './rail-bridge-art.js';
 import { TIER } from './device-tier.js';
 
@@ -36,13 +41,13 @@ function subdivide(geometry, tooBig) {
 const longest = (a, b, c) => Math.max((a[0] - b[0]) ** 2 + (a[2] - b[2]) ** 2, (b[0] - c[0]) ** 2 + (b[2] - c[2]) ** 2,
   (c[0] - a[0]) ** 2 + (c[2] - a[2]) ** 2);
 
-function meshOf(pos, material, name, colors = null, wet = null, smooth = false) {
-  let g = new THREE.BufferGeometry();
+function meshOf(pos, material, name, bank = null) {
+  const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  if (colors) g.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  if (wet) g.setAttribute('wet', new THREE.Float32BufferAttribute(wet, 1));
-  // (the banks shaded smooth across their triangles, not each one a flat facet: their corners joined first)
-  if (smooth) g = mergeVertices(g, 0.01);
+  if (bank) {
+    g.setIndex(bank.index);
+    g.setAttribute('rise', new THREE.Float32BufferAttribute(bank.rise, 1));
+  }
   g.computeVertexNormals();
   const m = new THREE.Mesh(g, material);
   m.name = name;
@@ -51,85 +56,19 @@ function meshOf(pos, material, name, colors = null, wet = null, smooth = false) 
   return m;
 }
 
-// The banks' colors, and under the water a river bottom of dirt: dark brown silt, mottled with lighter and darker
-// mud a few meters across, faint ripples the current leaves in it, and now and then a small stone sunk in it
-function riverbedMaterial() {
-  const mat = new THREE.MeshStandardNodeMaterial({ roughness: 0.98 });
-  // pushed back a hair in depth, so along the flat shallows, where the bank lies within centimetres of the water's
-  // surface, the water wins cleanly instead of the two flickering through each other
-  mat.polygonOffset = true;
-  mat.polygonOffsetFactor = 2;
-  mat.polygonOffsetUnits = 4;
-  mat.colorNode = Fn(() => {
-    const p = positionWorld.xz;
-    const wet = attribute('wet', 'float');
-    const broad = mx_noise_float(p.mul(0.07)).mul(0.5).add(0.5);
-    const mottle = mx_noise_float(p.mul(0.45).add(5.7)).mul(0.5).add(0.5);
-    const grain = mx_noise_float(p.mul(3.1).add(11.2)).mul(0.5).add(0.5);
-    // ripples: soft ridges a hand apart, bent by the noise so they never run ruler-straight
-    const ripple = p.x.mul(0.9).add(p.y.mul(1.7)).add(mx_noise_float(p.mul(0.3)).mul(3.0)).sin().mul(0.5).add(0.5);
-    const silt = mix(color(0x2e251a), color(0x4a3a27), broad);
-    const dirt = mix(silt, mix(color(0x3a2e1f), color(0x5b4830), grain), smoothstep(0.35, 0.75, mottle).mul(0.55));
-    const ridged = dirt.mul(ripple.mul(0.16).add(0.9));
-    // a few pebbles: only the brightest of small cells, half buried
-    const cells = mx_worley_noise_float(p.mul(1.9));
-    const pick = mx_noise_float(p.mul(1.9).floor().add(3.1)).mul(0.5).add(0.5);
-    const pebble = smoothstep(0.82, 0.9, pick).mul(float(1).sub(smoothstep(0.18, 0.3, cells)));
-    const bed = mix(ridged, color(0x5e5648), pebble.mul(0.8));
-    // Read the bank colour once. A second multiplication also darkened the bed.
-    return mix(vertexColor().rgb.mul(grain.mul(0.36).add(0.82)), bed, wet);
-  })();
-  return mat;
-}
-
 // The banks and bed, and the water over them. `geos` are the water's polygons, flat at y = 0
 function buildRiver(group, geos, waterMat) {
   const river = new THREE.Group();
   river.name = 'HuronRiver';
   river.userData.terrain = 'set';
-  // The banks: cut fine (3 m) where the ground slopes down to the bed, coarse (40 m) over the bed itself
-  const bankPos = [], bankCol = [], bankWet = [];
-  // the lawn's own green on the top, a deeper, shaggier green down the bank, a narrow strip of mud at the water
-  // (already linear: three converts a hex color as it's set)
-  const lawn = new THREE.Color(0x4b6630), grass = new THREE.Color(0x3d5426);
-  const mud = new THREE.Color(0x5a4c35);
-  const silt = new THREE.Color(0x3a2e20), c = new THREE.Color();
-  const sloped = (p) => { const d = riverDepth(p[0], p[2]); return d > 0.001 && d < 0.999; };
+  const bankMat = riverbedMaterial(cityUniforms);
+  for (const tile of riverBanks()) river.add(meshOf(tile.pos, bankMat, 'RiverBanks', tile));
   // around the Argo Cascades (cascades.js), where the channel's levels step down beside land the map calls water
   const byCascades = (a, b, k) => Math.max(a[0], b[0], k[0]) > 140 && Math.min(a[0], b[0], k[0]) < 660
     && Math.max(a[2], b[2], k[2]) > -1300 && Math.min(a[2], b[2], k[2]) < -1030;
   const dry = (x, z) => { const lv = waterLevel(x, z); return lv === null || riverbedHeight(x, z) > lv + 0.1; };
   const waterPos = [];
   for (const geo of geos) {
-    const bank = subdivide(geo, (a, b, k) => {
-      const l = longest(a, b, k);
-      if (l > 1600) return true;
-      if (l > 9 && byCascades(a, b, k)) return true; // following the ground there, every 3 m
-      if (l <= 144) return false;
-      const m = [(a[0] + b[0] + k[0]) / 3, 0, (a[2] + b[2] + k[2]) / 3];
-      return sloped(a) || sloped(b) || sloped(k) || sloped(m);
-    });
-    for (let i = 0; i < bank.length; i += 3) {
-      const x = bank[i], z = bank[i + 2], y = riverbedHeight(x, z), lv = waterLevel(x, z) ?? y;
-      // none on the land beside the cascades, which the ground there draws itself
-      if (i % 9 === 0) {
-        const a = [x, 0, z], b = [bank[i + 3], 0, bank[i + 5]], k = [bank[i + 6], 0, bank[i + 8]], high = (p) => {
-          const g = riverbedHeight(p[0], p[2]), l = waterLevel(p[0], p[2]); return l === null || g > l + 0.6;
-        };
-        if (byCascades(a, b, k) && high(a) && high(b) && high(k)) { i += 6; continue; }
-      }
-      // Keep the bank just over the town-wide asphalt at the same terrain height; eased to nothing at the waterline,
-      // so the flat shallows, within centimetres of the surface, stay under the water
-      bankPos.push(x, y + (lv === y ? 0.045 : 0.045 * Math.min(1, Math.max(0, (y - lv) / 0.3))), z); // (no water here: the full lift)
-      const above = y - lv;
-      if (above > 1.0) c.copy(grass).lerp(lawn, Math.min(1, (above - 1.0) / 0.4));
-      else if (above > 0.25) c.copy(grass);
-      else if (above > -0.3) c.copy(mud).lerp(grass, (above + 0.3) / 0.55);
-      else c.copy(silt).lerp(mud, Math.max(0, (above + 1.2) / 0.9));
-      bankCol.push(c.r, c.g, c.b);
-      // how far under the water this point is, for the bed's dirt (riverbedMaterial)
-      bankWet.push(Math.max(0, Math.min(1, (0.05 - above) / 0.35)));
-    }
     // The water: flat at the river's level, cut every 20 m so it follows the level down the river
     // and every 60 cm over the Argo Cascades' drops, so each step shows (cascades.js)
     const water = subdivide(geo, (a, b, k) => {
@@ -140,7 +79,16 @@ function buildRiver(group, geos, waterMat) {
       // and every 3 m down the rest of the channel, so its pools lie at their own levels
       // (any piece reaching over it, not only those with a corner in it, so none lies across a step)
       if (l > 9 && byCascades(a, b, k)) return true;
-      return [a, b, k, [(a[0] + b[0] + k[0]) / 3, 0, (a[2] + b[2] + k[2]) / 3]].some((p) => nearDrop(p[0], p[2], reach));
+      // Keep the level transition hidden inside the wall's footprint.
+      if (nearDamWall(a[0], a[2], 2.6 + reach)) return true;
+      const x = (a[0] + b[0] + k[0]) / 3, z = (a[2] + b[2] + k[2]) / 3;
+      if (nearDrop(x, z, reach) || nearDrop(a[0], a[2], reach) ||
+          nearDrop(b[0], b[2], reach) || nearDrop(k[0], k[2], reach)) return true;
+      // A single long triangle can dam up a narrow inlet or leave
+      // the visible edge well below the level used by a kayak.
+      if (l <= 2.25) return false;
+      const avg = (waterLevel(a[0], a[2]) + waterLevel(b[0], b[2]) + waterLevel(k[0], k[2])) / 3;
+      return Math.abs(waterLevel(x, z) - avg) > .044;
     });
     for (let i = 0; i < water.length; i += 9) {
       const a = [water[i], 0, water[i + 2]], b = [water[i + 3], 0, water[i + 5]], k = [water[i + 6], 0, water[i + 8]];
@@ -149,21 +97,8 @@ function buildRiver(group, geos, waterMat) {
       for (const [x, , z] of [a, b, k]) waterPos.push(x, waterLevel(x, z) ?? riverbedHeight(x, z) + 0.05, z);
     }
   }
-  if (bankPos.length) {
-    // in tiles, so only what's in view is drawn
-    const bankMat = riverbedMaterial();
-    const TILE = 700, tiles = new Map();
-    for (let i = 0; i < bankPos.length; i += 9) {
-      const key = Math.floor((bankPos[i] + bankPos[i + 3] + bankPos[i + 6]) / 3 / TILE) * 1000
-        + Math.floor((bankPos[i + 2] + bankPos[i + 5] + bankPos[i + 8]) / 3 / TILE);
-      if (!tiles.has(key)) tiles.set(key, [[], [], []]);
-      const [tp, tc, tw] = tiles.get(key);
-      for (let k = 0; k < 9; k++) { tp.push(bankPos[i + k]); tc.push(bankCol[i + k]); }
-      for (let k = 0; k < 3; k++) tw.push(bankWet[i / 3 + k]);
-    }
-    for (const [tp, tc, tw] of tiles.values()) river.add(meshOf(tp, bankMat, 'RiverBanks', tc, tw, true));
-  }
   if (waterPos.length) {
+    if (waterMat.outputNode) waterMat.userData.needsViewport = waterReads(waterPos);
     // in tiles, so only what's in view is drawn
     const TILE = 700, tiles = new Map();
     for (let i = 0; i < waterPos.length; i += 9) {
@@ -179,6 +114,9 @@ function buildRiver(group, geos, waterMat) {
       // flat, but for the cascades' drops, which keep their slope (the water's shading tilts with it)
       const ps = m.geometry.attributes.position;
       for (let i = 0; i < n.count; i++) if (!nearDrop(ps.getX(i), ps.getZ(i), 0)) n.setXYZ(i, 0, 1, 0);
+      // Reuse exact positions and normals, preserving the split
+      // normals at a weir. Water shades its vertices in both passes.
+      m.geometry = compactVertices(m.geometry) || m.geometry;
       river.add(m);
     }
   }
@@ -254,8 +192,8 @@ function buildBridges(group) {
   piers = new Map();
   const decks = bridgeDecks(), colliders = [];
   if (!decks.length) return colliders;
-  const concrete = [], steel = [], wood = [], rail = [], rust = [];
-  const steelGrey = steel;
+  const concrete = [], steel = [], rust = [];
+  const steelGrey = steel, fine = TIER.name !== 'phone' && TIER.name !== 'slow';
   // (Lamp) a railway deck over N Main (the Ann Arbor Railroad's, by the river)
   const mains = (GEO.roads || []).filter((r) => r[0] === 'N Main St').map((r) => r[r.length - 1]);
   const overMain = (d) => d.points.some((q) => q[5] && mains.some((m) => {
@@ -305,7 +243,8 @@ function buildBridges(group) {
       const steel = overMain(d) ? rust : steelGrey;
       along(concrete, -hw, -0.15, hw, -0.15, false);      // the deck under the ballast
       along(steel, hw, -0.15, hw, under);
-      along(concrete, -hw, under, hw, under, false);
+      girders(steel, concrete, P, T, hw, -under, null, fine);
+      plateJoints(steel, P, T, hw, -under, fine);
       // plate girders along both sides, standing above the deck
       along(steel, hw - 0.1, -0.15, hw - 0.1, 1.5);
       along(steel, hw - 0.1, 1.5, hw + 0.25, 1.5);
@@ -314,6 +253,8 @@ function buildBridges(group) {
       // as riveted plate girders, not one dark slab
       along(steel, hw + 0.25, under, hw + 0.45, under);
       along(steel, hw + 0.25, 1.5, hw + 0.4, 1.5);
+      along(steel, hw + 0.45, under, hw + 0.45, under + .055);
+      along(steel, hw + 0.4, 1.5, hw + 0.4, 1.45);
       for (let s = 1; s < d.length - 0.5; s += 2) {
         let i = 0;
         while (i + 2 < P.length && P[i + 1][2] < s) i++;
@@ -374,25 +315,47 @@ function buildBridges(group) {
     const first = wet.indexOf(true), last = wet.lastIndexOf(true);
     if (first < 0) continue;
     const span = P[last][2] - P[first][2];
-    const piers = span > 34 ? Math.floor(span / 25) : 0;
+    // The narrow boardwalk turns over the pond. Support the bend on a
+    // pair of piles, leaving both straight kayak passages open.
+    const piers = d.boardwalk ? 1 : span > 34 ? Math.floor(span / 25) : 0;
     for (let k = 1; k <= piers; k++) {
       const s = P[first][2] + (span * k) / (piers + 1);
       let i = first;
       while (i < last && P[i][2] < s) i++;
+      if (d.kind === 1) {
+        // At Argo the nearest pier used to cut through the crest
+        // walkway. Seat it one station back on the same span, moving
+        // the shaft, bearing, tide mark and boat obstruction together.
+        const clear = j => !nearDamWall(P[j][0], P[j][1], Math.hypot(hw - .6, .65) + .3, 2);
+        if (!clear(i)) {
+          const seat = [i - 1, i + 1].find(j => j > first && j < last && !P[j][5] && wet[j] && clear(j));
+          if (seat != null) i = seat;
+        }
+      }
       const top = P[i][3] + under, bed = riverbedHeight(P[i][0], P[i][1]) - 0.4;
       if (top - bed > 1 && !P[i][5]) {
         if (d.kind === 2) {
           footPier(fb, P[i], T[i], hw, bed, P[i][3] - 0.62);
           for (const s of [-1, 1]) addPier({ x: P[i][0] - T[i][1] * s * (hw - 0.4), z: P[i][1] + T[i][0] * s * (hw - 0.4), r: 0.26 });
         } else {
-          pier(concrete, i, hw * 2 - 1.2, 1.3, bed, top);
+          railwayPier(concrete, overMain(d) ? rust : steelGrey, P[i], T[i], hw, bed, top, waterLevel(P[i][0], P[i][1]));
           addPier({ x: P[i][0], z: P[i][1], ux: T[i][0], uz: T[i][1], across: hw - 0.6, along: 0.65 });
         }
       }
     }
     // (an abutment never stands in a road the bridge crosses: it moves out past the road, terrain.js roadsUnder)
     const clearOfRoad = (i, way) => { while (P[i]?.[5] && i + way >= 0 && i + way < P.length) i += way; return P[i]?.[5] ? -1 : i; };
-    for (const i of [clearOfRoad(Math.max(0, first - 1), -1), clearOfRoad(Math.min(P.length - 1, last + 1), 1)]) {
+    const seat = (i, way) => {
+      if (!d.seat) return clearOfRoad(i, way);
+      // A path set back on dry ground may still bury the entire
+      // girder at the first section. Bear on the bank just beyond.
+      const end = way < 0 ? 0 : P.length - 1;
+      for (let k = end - way; Math.abs(P[k][2] - P[end][2]) < d.length * .37; k -= way) {
+        if (P[k][3] - .62 - riverbedHeight(P[k][0], P[k][1]) > .16) return k;
+      }
+      return i;
+    };
+    for (const i of [seat(Math.max(0, first - 1), -1), seat(Math.min(P.length - 1, last + 1), 1)]) {
       if (i < 0) continue;
       const top = P[i][3] + under, bed = riverbedHeight(P[i][0], P[i][1]) - 0.5;
       if (d.kind === 2) {
@@ -411,13 +374,14 @@ function buildBridges(group) {
   const graffiti = street.art.mesh();
   if (graffiti) { graffiti.name = 'BridgeGraffiti'; group.add(graffiti); }
   if (overpasses.n) console.log(`[river] ${overpasses.n} freeway overpasses: ${Math.round(overpasses.tris / 1000)}k triangles in the bridges' merged meshes`);
+  const stone = pouredConcrete(cityUniforms, TIER.name !== 'phone');
   const mat = (color, rough, metal = 0) => new THREE.MeshStandardNodeMaterial({ color, roughness: rough, metalness: metal, side: THREE.DoubleSide });
   // the lamps' glass lit softly (their light is the streetlights' own, lighting.js; this is only the glow of the globe)
   const glass = new THREE.MeshStandardNodeMaterial({ color: 0xfff1d6, emissive: 0xffd9a0, emissiveIntensity: 0.9, roughness: 0.3 });
   // (Lamp: a bridge's road is the street's own asphalt, grain, wear and wet sheen and all, not a flat gray that showed
   // where the street ran onto the deck and off it again)
-  for (const [pos, m, name] of [[concrete, mat(0xb3ada3, 0.9), 'BridgeConcrete'], [steel, mat(0x4d5a5e, 0.6, 0.3), 'BridgeSteel'], [rust, mat(0x5e3523, 0.7, 0.3), 'BridgeRust'],
-    [wood, mat(0x8a7356, 0.9), 'BridgeDecks'], [rail, mat(0x2f3436, 0.5, 0.4), 'BridgeRailings'],
+  for (const [pos, m, name] of [[concrete, stone, 'BridgeConcrete'],
+    [steel, bridgeSteel(0x46575c, cityUniforms), 'BridgeSteel'], [rust, bridgeSteel(0x522f21, cityUniforms, true), 'BridgeRust'],
     [street.asphalt, Object.assign(createRoadSurfaceMaterial(), { side: THREE.DoubleSide }), 'BridgeRoad'], [street.glass, glass, 'BridgeLamps'], [street.grass, Object.assign(createParkLawnMaterial(false), { side: THREE.DoubleSide }), 'BridgeBanks']]) {
     if (!pos.length) continue;
     // in 700 m squares as the banks are, so a square out of view or far off (meshOf's cullDistance) isn't drawn
@@ -430,14 +394,15 @@ function buildBridges(group) {
     }
     for (const t of tiles.values()) {
       const mesh = meshOf(t, m, name);
+      if (m === stone) concreteDatum(mesh.geometry, deckTop, waterLevel, riverbedHeight);
       // (Lamp: a street bridge's road doesn't cast its own shadow, which banded it: the deck under it casts the bridge's)
       mesh.castShadow = name !== 'BridgeRoad' && name !== 'BridgeBanks';
       group.add(mesh);
     }
   }
   // merged in 250 m squares, so the fine parts (the railings above all) of the footbridges further off are hidden
-  for (const [list, m, name, cull] of [[fb.planks, mat(0x94785a, 0.85), 'FootbridgePlanks', 1100], [fb.beams, mat(0x6e5640, 0.8), 'FootbridgeBeams', 600],
-    [fb.rails, mat(0x33393c, 0.45, 0.6), 'FootbridgeRailings', 380], [fb.concrete, mat(0xa9a49b, 0.9), 'FootbridgeConcrete', 1500]]) {
+  for (const [list, m, name, cull] of [[fb.planks, timberMaterial(cityUniforms, 0x866444, false, { compact: true, screw: .38 }), 'FootbridgePlanks', 1100], [fb.beams, mat(0x6e5640, 0.8), 'FootbridgeBeams', 600],
+    [fb.rails, mat(0x33393c, 0.45, 0.6), 'FootbridgeRailings', 380], [fb.concrete, stone, 'FootbridgeConcrete', 1500]]) {
     const cells = new Map(), c = new THREE.Vector3();
     for (const g of list) {
       const shape = g.place || g;
@@ -451,6 +416,7 @@ function buildBridges(group) {
     for (const parts of cells.values()) {
       const geo = mergePlaced(parts);
       if (!geo) continue;
+      if (m === stone) concreteDatum(geo, footbridgeTop, waterLevel, riverbedHeight);
       const mesh = new THREE.Mesh(geo, m);
       mesh.name = name;
       mesh.castShadow = mesh.receiveShadow = true;
@@ -606,12 +572,25 @@ function streetBridge(d, P, T, out) {
     }
     one(hw - 0.35, 0.9, hw, 0.9);                // the coping
   }
-  // the deck's faces from the parapets' tops down to its underside, and the underside, where it stands clear of the
-  // ground (a fascia over open air; on fill the retaining walls carry the faces on down)
+  // The edge of the concrete slab stops above the exposed steelwork.
+  // Keep the full fascia over Broadway's arches and the buried runs.
+  if (!arched) girders(out.steel, out.concrete, P, T, hw, DECK_DEPTH, open, TIER.name !== 'phone' && TIER.name !== 'slow');
   for (let i = 0; i + 1 < n; i++) {
     if (Math.max(lift[i], lift[i + 1]) <= 0.15) continue;
-    for (const s of [1, -1]) quad(out.concrete, at(i, hw * s, 0.9), at(i, hw * s, -DECK_DEPTH), at(i + 1, hw * s, -DECK_DEPTH), at(i + 1, hw * s, 0.9));
-    quad(out.concrete, at(i, -hw, -DECK_DEPTH), at(i, hw, -DECK_DEPTH), at(i + 1, hw, -DECK_DEPTH), at(i + 1, -hw, -DECK_DEPTH));
+    const ribs = !arched && (open[i] || open[i + 1]);
+    const edge = ribs ? -.29 : -DECK_DEPTH;
+    for (const s of [1, -1]) {
+      const x = hw * s;
+      quad(out.concrete, at(i, x, .9), at(i, x, edge), at(i + 1, x, edge), at(i + 1, x, .9));
+      if (ribs) {
+        // Chamfer under the fascia catches the sky at grazing angles.
+        quad(out.concrete, at(i, x, edge), at(i, x + .062 * s, edge + .076),
+          at(i + 1, x + .062 * s, edge + .076), at(i + 1, x, edge));
+        quad(out.concrete, at(i, x + .062 * s, edge + .076), at(i, x, edge + .08),
+          at(i + 1, x, edge + .08), at(i + 1, x + .062 * s, edge + .076));
+      }
+    }
+    if (!ribs) quad(out.concrete, at(i, -hw, edge), at(i, hw, edge), at(i + 1, hw, edge), at(i + 1, -hw, edge));
     // a drip groove's shadow line along each face, a hand under the coping
     for (const s of [1, -1]) quad(out.concrete, at(i, (hw + 0.04) * s, 0.72), at(i, (hw + 0.04) * s, 0.62), at(i + 1, (hw + 0.04) * s, 0.62), at(i + 1, (hw + 0.04) * s, 0.72));
   }
@@ -828,10 +807,14 @@ function streetBridge(d, P, T, out) {
       if (span < 6) continue;
       const mid = pos((sa + sb) / 2);
       const floor = Math.max(mid.g, waterLevel(mid.x, mid.z) ?? -Infinity);
-      const rise = Math.min(span * 0.32, Math.max(0, (mid.y - floor) * 0.6));
-      if (rise < 0.8) continue;
+      // At the oblique crossing the rail sees the shoulder of the
+      // arch, well below its crown. Spring a shallow ring here so a
+      // double-height roofline clears it across the full train width.
+      const train = P.slice(a.i, b.i + 1).some(p => p[6]);
+      const rise = Math.min(span * .32, Math.max(0, (mid.y - floor) * .6), train ? .61 : Infinity);
+      if (rise < (train ? .3 : .8)) continue;
       const steps = Math.max(8, Math.ceil(span / 1.5));
-      const ring = (u) => { const q = pos(sa + span * u), t = 2 * u - 1; return { q, y: q.y - 0.35 - rise * t * t }; };
+      const ring = (u) => { const q = pos(sa + span * u), t = 2 * u - 1; return { q, y: q.y - (train ? .135 : .35) - rise * t * t }; };
       for (let m = 0; m < steps; m++) {
         const A = ring(m / steps), B = ring((m + 1) / steps);
         for (const s of [1, -1]) {
@@ -869,6 +852,7 @@ function mergePlaced(parts) {
   for (const g of parts) { const shape = g.place || g; verts += shape.attributes.position.count; idx += shape.index.count; }
   if (!verts) return null;
   const pos = new Float32Array(verts * 3), nor = new Float32Array(verts * 3), index = verts > 65535 ? new Uint32Array(idx) : new Uint16Array(idx);
+  const boards = parts[0].cut == null ? null : new Uint8Array(verts * 4);
   const v = new THREE.Vector3(), nm = new THREE.Matrix3();
   let at = 0, ai = 0;
   for (const g of parts) {
@@ -876,6 +860,13 @@ function mergePlaced(parts) {
     if (g.place) nm.getNormalMatrix(g.matrix);
     for (let k = 0; k < count; k++) {
       v.set(P[k * 3], P[k * 3 + 1], P[k * 3 + 2]);
+      if (boards) {
+        const j = (at + k) * 4;
+        boards[j] = v.x > 0 ? 255 : 0;
+        boards[j + 1] = v.z > 0 ? 255 : 0;
+        boards[j + 2] = g.cut;
+        boards[j + 3] = Math.round(shape.parameters.width * (255 / 4));
+      }
       if (g.place) v.applyMatrix4(g.matrix);
       pos[(at + k) * 3] = v.x; pos[(at + k) * 3 + 1] = v.y; pos[(at + k) * 3 + 2] = v.z;
       v.set(N[k * 3], N[k * 3 + 1], N[k * 3 + 2]);
@@ -888,6 +879,7 @@ function mergePlaced(parts) {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  if (boards) geo.setAttribute('board', new THREE.BufferAttribute(boards, 4, true));
   geo.setIndex(new THREE.BufferAttribute(index, 1));
   return geo;
 }
@@ -910,28 +902,45 @@ function mergeVerts(g) {
 // planks laid across it on two glulam beams with fascia boards, and railings of rounded posts, a rounded top rail, a
 // round handrail and a bottom rail with slender balusters between
 function footbridge(d, out) {
-  const P = d.points, hw = d.half;
-  const curve = new THREE.CatmullRomCurve3(P.map((p) => new THREE.Vector3(p[0], p[3], p[1])), false, 'centripetal');
-  const len = curve.getLength(), n = Math.max(4, Math.ceil(len / 0.5));
-  const Q = curve.getSpacedPoints(n);
+  const hw = d.half, { length: len, line: Q } = d.walk, n = Q.length - 1;
   // each sample's frame: forward along the deck (with its slope), left across it (level), up off it
   const F = Q.map((q, i) => new THREE.Vector3().subVectors(Q[Math.min(n, i + 1)], Q[Math.max(0, i - 1)]).normalize());
   const Lf = F.map((f) => new THREE.Vector3(-f.z, 0, f.x).normalize());
   const U = F.map((f, i) => new THREE.Vector3().crossVectors(Lf[i], f).normalize());
   const at = (i, o, y) => Q[i].clone().addScaledVector(Lf[i], o).addScaledVector(U[i], y);
-  // a cross-section (points [o, y], closed) swept along samples i0..i1 with smooth normals, its ends capped
-  const sweep = (prof, i0 = 0, i1 = n) => {
+  // Keep the half-metre samples for placing the deck and posts. Fuse
+  // collinear sections of the six rail and four beam profiles. Measure
+  // the worst deviation at the outside corners, including on a grade.
+  const edge = [-hw, hw].flatMap(o => [-.7, 1.1].map(y => Q.map((_, i) => at(i, o, y))));
+  const sweepAt = [0], v = new THREE.Vector3();
+  for (let i = 0; i < n;) {
+    let j = Math.min(i + 10, n);
+    for (; j > i + 1; j--) {
+      const straight = edge.every(line => {
+        for (let k = i + 1; k < j; k++) {
+          v.lerpVectors(line[i], line[j], (k - i) / (j - i));
+          if (v.distanceToSquared(line[k]) > .003 ** 2) return false;
+        }
+        return true;
+      });
+      if (straight) break;
+    }
+    sweepAt.push(j);
+    i = j;
+  }
+  // A closed profile in metres across and above each sample.
+  const sweep = (prof) => {
     const pos = [], idx = [], m = prof.length;
-    for (let i = i0; i <= i1; i++) {
+    for (const i of sweepAt) {
       const q = Q[i], l = Lf[i], u = U[i];
       for (const [o, y] of prof) pos.push(q.x + l.x * o + u.x * y, q.y + l.y * o + u.y * y, q.z + l.z * o + u.z * y);
     }
-    for (let i = 0; i < i1 - i0; i++) for (let j = 0; j < m; j++) {
+    const runs = sweepAt.length - 1;
+    for (let i = 0; i < runs; i++) for (let j = 0; j < m; j++) {
       const a = i * m + j, b = i * m + ((j + 1) % m), c = a + m, e = b + m;
       idx.push(a, c, b, b, c, e);
     }
-    // caps, fanned from the first point of the section
-    const last = (i1 - i0) * m;
+    const last = runs * m;
     for (let j = 1; j + 1 < m; j++) { idx.push(0, j, j + 1); idx.push(last, last + j + 1, last + j); }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -974,7 +983,7 @@ function footbridge(d, out) {
     R.makeRotationY((((k * 104729) % 7) - 3) * 0.0015);
     const f = F[i], l = Lf[i], u = U[i], p = at(i, 0, 0).addScaledVector(f, along);
     const m = new THREE.Matrix4().makeBasis(l.clone().negate(), u, f).setPosition(p).multiply(R).multiply(T);
-    out.planks.push({ place: plank, matrix: m });
+    out.planks.push({ place: plank, matrix: m, cut: Math.floor((k * .618034 % 1) * 255) });
   }
   // the beams under the deck, and the fascia boards along its edges
   for (const sgn of [1, -1]) {
@@ -1000,11 +1009,15 @@ function footbridge(d, out) {
       const post = new THREE.CylinderGeometry(0.045, 0.05, H + 0.25, lean ? 6 : 10).translate(0, (H + 0.25) / 2 - 0.25, 0);
       out.rails.push(vertical(post, i, o + sgn * 0.02, 0));
       out.rails.push(vertical(new THREE.SphereGeometry(0.06, lean ? 6 : 10, lean ? 4 : 6), i, o + sgn * 0.02, H + 0.03));
-      out.rails.push(put(new THREE.CylinderGeometry(0.012, 0.012, 0.1, 6).rotateZ(Math.PI / 2), i, o - sgn * 0.05, 0.92));
+      out.rails.push(put(new THREE.CylinderGeometry(0.012, 0.012, 0.1, 6, 1, true).rotateZ(Math.PI / 2), i, o - sgn * 0.05, 0.92));
     }
     // the balusters, every 11 cm (on a phone, short of memory, every 20 cm and three-sided: about 48 MB otherwise)
     const bstep = lean ? 0.2 : 0.11, bcount = Math.floor(len / bstep);
-    const baluster = clean(new THREE.CylinderGeometry(lean ? 0.011 : 0.009, lean ? 0.011 : 0.009, H - 0.17, lean ? 3 : 6, 1, true).translate(0, (H - 0.17) / 2 + 0.165, 0));
+    // Open ends buried in the rails. Share the first and last edge
+    // after dropping UVs instead of carrying two extra vertices per rod.
+    const r = lean ? .011 : .009;
+    const baluster = mergeVertices(clean(new THREE.CylinderGeometry(r, r, H - .17, lean ? 3 : 6, 1, true)
+      .translate(0, (H - .17) / 2 + .165, 0)));
     for (let k = 1; k < bcount; k++) {
       const s = k * bstep, i = Math.min(n - 1, Math.floor((s / len) * n)), along = s - (i / n) * len;
       const p = at(i, o, 0).addScaledVector(F[i], along);

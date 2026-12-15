@@ -1,5 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { cityUniforms } from './tsl-materials.js';
+import { carFittings, electricBody } from './coachwork.js';
+import { localReflections, streetRadiance } from './street-reflections.js';
 import {
   Fn,
   If,
@@ -27,7 +29,14 @@ import {
   smoothstep,
   length,
   fwidth,
+  frontFacing,
   normalView,
+  positionWorld,
+  normalWorldGeometry,
+  modelWorldMatrixInverse,
+  cameraPosition,
+  reflect,
+  normalize,
   positionViewDirection,
   uniform,
   texture,
@@ -39,6 +48,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { LoftGeometry } from 'three/addons/geometries/LoftGeometry.js';
 import { part, mirrorSection, roundedRectShape, roundedBox } from './vehicles.js';
 import { uploadOnce } from './device-tier.js';
+import { buildDriverWheel, driverWheelMaterial } from './driver-wheels.js';
 
 // Car geometry and materials, lofted with LoftGeometry and adapted from Three.js CarGenerator. The bus (bus.js) lofts
 // its body with the same machinery; the pieces every vehicle uses are in vehicles.js.
@@ -59,7 +69,9 @@ const CAR_PARTS = {
   MIRROR: 5,
   SIGN: 6,
   FRONT: 7,
-  REAR: 8
+  REAR: 8,
+  BRIGHTWORK: 9,
+  HARDWARE: 10
 };
 
 // Design tables. Curves are [z, value] control points (z = +front); nose / tail entries are [length, tip value,
@@ -391,6 +403,7 @@ BODY_SPECS.minivan = {
 // windshield and a short fastback roof, wide flared rear haunches, slim lamps and little ground clearance
 BODY_SPECS.sports = {
   name: 'sports',
+  fenderRise: .066,
   zFront: 2.2,
   zRear: -2.25,
   wheelRadius: 0.345,
@@ -497,6 +510,7 @@ BODY_SPECS.muscle = {
 
 BODY_SPECS.supercar = {
   name: 'supercar',
+  fenderRise: .176, fenderRun: .728,
   zFront: 2.25,
   zRear: -2.3,
   wheelRadius: 0.35,
@@ -507,8 +521,8 @@ BODY_SPECS.supercar = {
   tuck: 0.05,
   halfWidth: [[2.25, 0.92], [1.33, 0.98], [0.2, 0.96], [-1.33, 1.02], [-2.3, 0.96]],
   sill: [[2.25, 0.14], [1.2, 0.13], [-1.2, 0.14], [-2.3, 0.2]],
-  shoulder: [[2.25, 0.4], [1.6, 0.5], [1.33, 0.53], [0, 0.55], [-1.33, 0.64], [-2.3, 0.62]],
-  edge: [[2.12, 0.46], [1.6, 0.56], [1.0, 0.64], [0.6, 0.68], [-0.8, 0.84], [-1.4, 0.9], [-1.9, 0.88], [-2.2, 0.84]],
+  shoulder: [[2.25, .4], [2.0, .46], [1.62, .667], [1.33, .764], [1.03, .723], [.65, .627], [0, .55], [-1.33, .64], [-2.3, .62]],
+  edge: [[2.12, .46], [1.61, .591], [1.32, .647], [1.0, .682], [.62, .709], [-.8, .84], [-1.4, .9], [-1.9, .88], [-2.2, .84]],
   crown: [[2.12, 0.03], [1.0, 0.03], [0.75, 0.004], [-1.8, 0.004], [-2.3, 0.004]],
   tumble: [[2.25, 0.16], [0.9, 0.14], [-1.6, 0.13], [-2.3, 0.12]],
   nose: { halfWidth: [0.36, 0.62, 2.4], edge: [0.18, 0.4, 2.4], crown: [0.18, 0.008, 2], sill: [0.18, 0.18, 2], shoulder: [0.24, 0.36, 2.4] },
@@ -532,7 +546,7 @@ BODY_SPECS.supercar = {
   },
   doors: [0.75, -0.75],
   handles: [-0.6],
-  headlight: [0.64, 0.46, 0.2, 0.025],
+  headlight: [0.64, .382, 0.2, 0.025],
   taillight: [0.58, 0.68, 0.34, 0.025],
   grille: [0.4, 0.05, 0.01],
   intake: [0.26, 0.7, 0.08],
@@ -583,7 +597,7 @@ BODY_SPECS.roadster = {
   },
   doors: [0.3, -0.85],
   handles: [-0.7],
-  headlight: [0.56, 0.58, 0.16, 0.04],
+  headlight: [0.56, .528, 0.16, 0.04],
   taillight: [0.56, 0.68, 0.2, 0.04],
   grille: [0.42, 0.22, 0.04],
   intake: [0.3, 0.4, 0.05],
@@ -637,7 +651,7 @@ BODY_SPECS.coupe = {
   },
   doors: [0.62, -0.48, -1.2],
   handles: [-0.32, -1.04],
-  headlight: [0.62, 0.74, 0.2, 0.042],
+  headlight: [0.62, .719, 0.2, 0.042],
   taillight: [0.6, 0.86, 0.22, 0.05],
   grille: [0.72, 0.42, 0.03],
   intake: [0.4, 0.6, 0.085],
@@ -719,7 +733,7 @@ BODY_SPECS.evsedan = Object.assign({}, BODY_SPECS.sedan, {
     pillars: [-0.42],
     glassEnd: -1.62
   }),
-  headlight: [0.64, 0.64, 0.2, 0.026],
+  headlight: [0.64, .613, 0.2, 0.026],
   taillight: [0.58, 0.83, 0.28, 0.04],
   grille: [0.64, 0.001, 0.001],
   intake: [0.36, 0.5, 0.045],
@@ -781,7 +795,7 @@ BODY_SPECS.wedgetruck = Object.assign({}, BODY_SPECS.pickup, {
   }),
   doors: [1.36, -0.1, -1.0],
   handles: [0.3, -0.62],
-  headlight: [0.47, 1.05, 0.47, 0.011],
+  headlight: [0.47, .988, 0.47, 0.011],
   taillight: [0.47, 1.2, 0.47, 0.018],
   grille: [0.9, 0.001, 0.001],
   intake: [0.7, 0.5, 0.04],
@@ -938,8 +952,17 @@ function bodyProfile(spec) {
         yB = Math.max(yB, ySill + (spec.wheelRadius + archR - ySill) * Math.pow(1 - Math.pow(d / archR, archPow), 1 / archPow));
       }
     }
-    const yE = rounded(z, E0(z), 'edge');
-    const yT = yE + Math.max(0, rounded(z, C0(z), 'crown'));
+    // On low noses the wheel arches rise above the hood centre.
+    // Keep the cowl and hood where they are and flare each wing up
+    // over its own tyre. Otherwise the outer loft folds back on itself.
+    const edge = rounded(z, E0(z), 'edge');
+    // Finish the rise by the cowl. Its glass is cut to the hood
+    // crown at that station and must meet it across the full width.
+    const run = spec.fenderRun || archR + .165;
+    const tail = spec.fenderRise ? Math.min(run, spec.wheelZ - spec.cabin.cowl) : run;
+    const f = (z - spec.wheelZ) / (z < spec.wheelZ ? tail : run);
+    const yE = spec.fenderRise && Math.abs(f) < 1 ? edge + spec.fenderRise * (1 - f * f) ** 2 : edge;
+    const yT = edge + Math.max(0, rounded(z, C0(z), 'crown'));
     const yS = Math.min(Math.max(rounded(z, S0(z), 'shoulder'), yB + 0.035), yE - 0.035);
     const xE = Math.max(W - T0(z), W * 0.55);
     return { z, W, yB, ySill, yS, yE, yT, xE, xB: W - spec.tuck };
@@ -1040,7 +1063,14 @@ function bodyHalfProfile(s, detail, spec = {}) {
     const th = (a * Math.PI) / 2;
     right.push([s.xE + (s.W - s.xE) * Math.pow(Math.cos(th), 2 / n2), s.yS + (s.yE - s.yS) * Math.pow(Math.sin(th), 2 / n2)]);
   }
-  for (const f of top) right.push([s.xE * f, s.yE + (s.yT - s.yE) * (1 - f * f)]);
+  if (s.yE > s.yT) {
+    // A ledge over the inboard tyre shoulder, then the concave
+    // transition to the low bonnet. Preserve the station's vertex count.
+    right.push([s.xE * .822, lerp(s.yE, s.yT, .065)]);
+    if (detail) right.push([s.xE * .555, lerp(s.yE, s.yT, .965)]);
+  } else {
+    for (const f of top) right.push([s.xE * f, s.yE + (s.yT - s.yE) * (1 - f * f)]);
+  }
   return right;
 }
 
@@ -1160,23 +1190,55 @@ function buildTipCap(right, top, z, rake, front, columns) {
   return g;
 }
 
-function buildBodyLoft(spec, detail = 1) {
+function buildBodyLoft(spec, detail = 1, driven = false) {
   const body = bodyProfile(spec);
   const rake = bodyRake(spec);
   const stations = bodyStations(spec, detail);
   const sections = stations.map((z) => {
     const s = body(z);
     const section = mirrorSection(bodyHalfProfile(s, detail, spec), [0, s.yT], z);
+    // The player needs a tub below the windows. Keep a narrow
+    // painted ledge on each door where the sill meets the glass.
+    if (driven && z <= spec.cabin.cowl + .004 && z >= spec.cabin.deck - .004) {
+      const mid = (section.length - 1) / 2;
+      for (const side of [-1, 1]) {
+        section[mid + side * 2].set(side * (s.xE - spec.cabin.inset - .022), s.yE - .006, z);
+      }
+    }
     if (rake) for (const p of section) p.z = rake(p.x, p.y, z);
     return section;
   });
-  if (!rake) return new LoftGeometry(sections, { capStart: true, capEnd: true });
+  if (!rake) return new LoftGeometry(sections, { closed: !spec.openFloor, capStart: true, capEnd: true });
   const loft = new LoftGeometry(sections, { closed: false });
-  const under = new LoftGeometry(sections.map((sec) => [sec[sec.length - 1], sec[0]]), { closed: false });
+  const under = new LoftGeometry(sections.map((sec, i) => {
+    const right = sec[sec.length - 1], left = sec[0];
+    if (!spec.fenderRise) return [right, left];
+    // Close the wheel wells independently. A flat sheet at arch
+    // height here would show through the dipped centre of the hood.
+    const s = body(stations[i]);
+    const w = Math.min(right.x * .93, spec.wheelX - spec.wheelRadius * .36);
+    const inner = (x, y) => new THREE.Vector3(x, y, right.z);
+    return [right, inner(w, right.y), inner(w - .053, s.ySill),
+      inner(.053 - w, s.ySill), inner(-w, right.y), left];
+  }), { closed: false });
   const cols = detail ? 4 : 1;
   const ring = sections[0].length;
   const row = cols + 1;
   const nRight = (ring - 1) / 2;
+  if (driven) {
+    // Open only the top four strips between cowl and parcel shelf.
+    // The opaque sheet is still useful under the fleet's dark glass.
+    const ix = loft.index.array, keep = [];
+    for (let i = 0; i < ix.length; i += 6) {
+      const row = Math.floor(ix[i] / ring);
+      const col = ix[i] % ring - nRight;
+      if (col >= -2 && col < 2 && stations[row] <= spec.cabin.cowl + .004 &&
+          stations[row + 1] >= spec.cabin.deck - .004) continue;
+      for (let j = i; j < i + 6; j++) keep.push(ix[j]);
+    }
+    loft.setIndex(keep);
+    loft.computeVertexNormals();
+  }
   const lNorm = loft.attributes.normal;
   const caps = [0, stations.length - 1].map((si) => {
     const s = body(stations[si]);
@@ -1201,8 +1263,8 @@ function buildBodyLoft(spec, detail = 1) {
   return mergeGeometries([part(loft, CAR_PARTS.BODY), ...caps, part(under, CAR_PARTS.TRIM)]);
 }
 
-function buildCarBody(spec, detail = 1) {
-  const g = buildBodyLoft(spec, detail);
+function buildCarBody(spec, detail = 1, driven = false) {
+  const g = buildBodyLoft(spec, detail, driven);
   return g.getAttribute('partId') ? g : part(g, CAR_PARTS.BODY);
 }
 
@@ -1444,7 +1506,8 @@ function buildWheelWell(spec, side, z) {
   return part(mergeGeometries([makeHalf(side * Math.PI * 0.5), makeHalf(-side * Math.PI * 0.5)]), CAR_PARTS.TRIM);
 }
 
-function buildSteerableWheelGeo(spec, side) {
+function buildSteerableWheelGeo(spec, side, driverStyle = null) {
+  if (localReflections && driverStyle !== null) return buildDriverWheel(spec, side, driverStyle);
   return mergeGeometries(buildWheelParts(spec, side, false));
 }
 
@@ -1546,9 +1609,47 @@ function buildBedCover(spec) {
   return [part(new LoftGeometry(sections, { closed: false, capStart: false, capEnd: true }), CAR_PARTS.TRIM)];
 }
 
+// Details on the low two-door car seen from the chase camera. All the
+// parts join the body draw and follow its suspension, including the
+// turned exhaust rims and the little lip that follows the curve of the boot.
+function sportsTrim(parts, spec) {
+  const rake = bodyRake(spec);
+  const dark = (g) => parts.push(part(g, CAR_PARTS.TRIM));
+  const silver = (g) => parts.push(part(g, CAR_PARTS.BRIGHTWORK));
+  const tip = (x, y) => rake(x, y, spec.zRear);
+  const sections = [];
+  for (let i = -8; i <= 8; i++) {
+    const x = i * 0.094, t = (i / 8) ** 2;
+    const y = 0.838 - 0.032 * t;
+    const z = tip(x, 0.81) + 0.041 + 0.05 * t;
+    sections.push([[-0.138,-0.019],[-0.101,0.015],[0.047,0.058],[0.07,0.054],[0.071,0.032],[0.015,0.013],[-0.021,-0.029]]
+      .map(([dz, dy]) => new THREE.Vector3(dz * (1 - 0.32 * t) - z, y + dy * (1 - 0.46 * t), x)));
+  }
+  dark(new LoftGeometry(sections, { closed: true, capStart: true, capEnd: true }).rotateY(Math.PI / 2));
+  const badgeZ = tip(0, 0.712) - 0.006;
+  dark(roundedBox(0.055, 0.024, 0.012, 0.019, 0.003).translate(0, 0.712, badgeZ));
+  for (const s of [-1, 1]) {
+    silver(roundedBox(0.019, 0.005, 0.007, 0.004, 0.002).rotateZ(s * 0.47)
+      .translate(s * 0.016, 0.712, badgeZ - 0.009));
+    const x = s * 0.5, y = spec.tail.sill[1] + 0.022, z = tip(x, y) - 0.019;
+    const bore = new THREE.CylinderGeometry(1, 1, 0.078, 24).rotateX(Math.PI / 2);
+    dark(bore.scale(0.064, 0.029, 1).translate(x, y, z + 0.04));
+    silver(new THREE.TorusGeometry(1, 0.1, 6, 24).scale(0.063, 0.03, 0.102).translate(x, y, z));
+    for (const w of [0.124, 0.322]) {
+      dark(new THREE.BoxGeometry(0.014, 0.084, 0.27).rotateX(-0.18)
+        .translate(s * w, 0.296, tip(w, 0.286) + 0.122));
+    }
+    // The rocker sits just proud of the side of the body.
+    dark(roundedBox(0.045, 0.022, 1.905, 0.014, 0.006).translate(0.858 * s, 0.207, 0));
+  }
+}
+
 // Bumpers are part of the body loft (the raked nose & tail): body-coloured fascias, like modern cars'
-function buildCarGeometry(spec, includeWheels = true) {
-  const parts = [buildCarBody(spec, 1), buildCarCabin(spec, 1), ...buildMirrors(spec)];
+function buildCarGeometry(spec, includeWheels = true, driven = false) {
+  const parts = [buildCarBody(spec, 1, driven), buildCarCabin(spec, 1), ...buildMirrors(spec)];
+  const level = localReflections ? (driven ? 2 : 1) : (driven ? 1 : 0);
+  parts.push(carFittings(spec, carLayout(spec), parts[0], CAR_PARTS.HARDWARE, level));
+  if (driven && spec === BODY_SPECS.sports && localReflections) sportsTrim(parts, spec);
   for (const side of [-1, 1]) {
     for (const z of [-spec.wheelZ, spec.wheelZ]) {
       if (includeWheels) parts.push(...buildWheelParts(spec, side, true, z));
@@ -1638,32 +1739,57 @@ function createLightbarMaterial(ambulance = false) {
   return mat;
 }
 
-// IQ polynomial smooth maximum: rounds the corners of max()-combined half-plane distances
-const smax = (a, b, k) => {
-  const h = max(float(k).sub(abs(a.sub(b))), 0.0).div(k);
-  return max(a, b).add(h.mul(h).mul(k * 0.25));
+// Explicit layouts put each of these repeated masks in the shader just once.
+const cov = Fn(([d, w]) => smoothstep(w.mul(0.5), w.mul(-0.5), d), { d: 'float', w: 'float', return: 'float' });
+const band = Fn(([d, h, w]) =>
+  clamp(min(d.add(h), w.mul(0.5)).sub(max(d.sub(h), w.mul(-0.5))).div(w), 0, 1),
+  { d: 'float', h: 'float', w: 'float', return: 'float' });
+
+// Distance to a rounded rectangle and the footprint across its nearest edge.
+const rectDistance = Fn(([pt, hs, rad, fw2]) => {
+  const q = abs(pt).sub(hs).add(rad);
+  const d = length(max(q, vec2(0.0))).add(min(max(q.x, q.y), 0.0)).sub(rad);
+  return vec2(d, mix(fw2.y, fw2.x, step(q.y, q.x)));
+}, { pt: 'vec2', hs: 'vec2', rad: 'float', fw2: 'vec2', return: 'vec2' });
+const rrectEdge = (pt, hs, rad, fw2) => {
+  const edge = rectDistance(pt, hs, rad, fw2);
+  return { d: edge.x, w: edge.y };
+};
+const rrect = (pt, hs, rad, fw2) => {
+  const e = rrectEdge(pt, hs, rad, fw2);
+  return cov(e.d, e.w);
 };
 
-// Signed distance (approximate outside, exact inside) to a convex polygon given as outward half-planes [nx, ny, c],
-// and the screen footprint across its nearest edge: the per-axis footprints (fu, fv) of the polygon's coordinates
-// weighted by the normal of the half-plane that dominates the distance
-const polygonEdge = (px, py, planes, k, fu, fv) => {
-  let d = null;
-  let w = null;
-  let nearest = null;
-  for (const [nx, ny, c] of planes) {
-    const e = px.mul(nx).add(py.mul(ny)).sub(c);
-    const we = fu.mul(Math.abs(nx)).add(fv.mul(Math.abs(ny)));
-    if (d === null) {
-      d = nearest = e;
-      w = we;
-    } else {
-      d = smax(d, e, k);
-      w = mix(w, we, step(nearest, e));
-      nearest = max(nearest, e);
+// Distance to a convex pane and the pixel footprint across its nearest edge.
+// The side has five planes, the windscreen and rear glass four. Each layout
+// is shared by the paint, seals, reflections and high brake light.
+function glassOutline(sides) {
+  const layout = { pos: 'vec2', fw: 'vec2', k: 'float', return: 'vec2' };
+  for (let i = 0; i < sides; i++) layout['edge' + i] = 'vec3';
+  return Fn(([pos, fw, k, ...planes]) => {
+    let d = null, w, nearest;
+    for (const edge of planes) {
+      const e = pos.x.mul(edge.x).add(pos.y.mul(edge.y)).sub(edge.z);
+      const we = fw.x.mul(abs(edge.x)).add(fw.y.mul(abs(edge.y)));
+      if (d === null) {
+        d = nearest = e;
+        w = we;
+      } else {
+        // IQ's smooth maximum rounds the corners where two planes meet.
+        const h = max(k.sub(abs(d.sub(e))), 0).div(k);
+        d = max(d, e).add(h.mul(h).mul(k.mul(0.25)));
+        w = mix(w, we, step(nearest, e));
+        nearest = max(nearest, e);
+      }
     }
-  }
-  return { d, w };
+    return vec2(d, w);
+  }, layout);
+}
+const sidePane = glassOutline(5), endPane = glassOutline(4);
+const polygonEdge = (px, py, planes, k, fu, fv) => {
+  const shape = planes.length === 5 ? sidePane : endPane;
+  const edge = shape(vec2(px, py), vec2(fu, fv), k, ...planes);
+  return { d: edge.x, w: edge.y };
 };
 
 // Outward half-planes of a counter-clockwise polygon, each edge moved in by its margin
@@ -1675,7 +1801,7 @@ function polygonPlanes(points, margins) {
     const len = Math.hypot(bx - ax, by - ay);
     const nx = (by - ay) / len;
     const ny = -(bx - ax) / len;
-    planes.push([nx, ny, ax * nx + ay * ny - margins[i]]);
+    planes.push(vec3(nx, ny, ax * nx + ay * ny - margins[i]));
   }
   return planes;
 }
@@ -1782,12 +1908,15 @@ function evalAlloyColor(wheelVec, rNorm, fwRing, fwSpoke, isPolice, isBlackout, 
   const brakeDisc = smoothstep(0.2, 0.24, rNorm).mul(smoothstep(0.5, 0.46, rNorm)).mul(one.sub(alloyMetal));
   const brakeCaliper = brakeDisc.mul(smoothstep(0.15, 0.25, wheelVec.x)).mul(smoothstep(0.05, 0.15, wheelVec.y));
   const wheelFinish = mix(
-    mix(color(0xd8e0e8), color(0x4a5058), max(isBlackout, step(abs(wheelCode.sub(3.0)), 0.25))),
+    mix(color(0xa1aab6), color(0x4a5058), max(isBlackout, step(abs(wheelCode.sub(3.0)), 0.25))),
     color(0x181b1f),
     isPolice.mul(one.sub(centerHub))
   );
   const rotorCol = mix(mix(color(0x0c0f13), color(0x3e444b), brakeDisc), color(0x8a1c20), brakeCaliper);
-  return mix(rotorCol, wheelFinish, alloyMetal);
+  const lip = smoothstep(0.024, 0.006, abs(rNorm.sub(0.653)));
+  const chamfer = smoothstep(0.71, 0.96, spokeVal).mul(inSpokeZone);
+  const polish = sin(wAngle.mul(3.0).add(rNorm.mul(5))).mul(0.21).add(0.72).add(lip.mul(0.43));
+  return mix(rotorCol, wheelFinish.mul(polish.mul(chamfer.mul(0.42).add(0.72))), alloyMetal);
 }
 
 function evalTyreColor(rNorm, fwRing) {
@@ -1804,6 +1933,7 @@ function evalTyreColor(rNorm, fwRing) {
  * wheel size for that player, its style set again each time they take another car, so it stays one shader.
  */
 function createCarWheelMaterial({ instanced = false, style = 0, wheelRadius = BODY_SPECS.sedan.wheelRadius, slot = null } = {}) {
+  if (localReflections && slot !== null && !instanced) return driverWheelMaterial();
   const cacheKey = `${instanced ? 'instanced' : slot !== null ? `slot${slot}` : `fixed_${style}`}_${wheelRadius}`;
   if (_carWheelMaterialCache.has(cacheKey)) {
     const made = _carWheelMaterialCache.get(cacheKey);
@@ -2004,6 +2134,15 @@ function ambulanceDecalTexture() {
   return _ambulanceDecal;
 }
 
+// All three traffic systems and the parking lots use the same instanced body shader.
+// A moving car always has zero snow. A parked one's snow can be shaken off independently
+// of its lights (including a wreck still lit). Bikes have their own material and no snow.
+function carAttributes(geometry, count, snow = 0) {
+  geometry.setAttribute('paintColor', new THREE.InstancedBufferAttribute(new Float32Array(count * 3), 3));
+  geometry.setAttribute('carState', new THREE.InstancedBufferAttribute(new Float32Array(count * 4), 4));
+  if (snow !== null) geometry.setAttribute('carSnow', new THREE.InstancedBufferAttribute(new Float32Array(count).fill(snow), 1));
+}
+
 /**
  * Creates the TSL material for lofted vehicles.
  * Instanced traffic reads the per-instance `paintColor` (vec3) and `carState` (vec4: brake (-1: parked, lamps off), left (+x) & right (-x)
@@ -2019,10 +2158,8 @@ function ambulanceDecalTexture() {
 // ready in advance: main.js) builds and compiles nothing.
 // A fixed car's `style` (carStyleCode: livery, finish, trim, wheels, plate) is a uniform beside its paint, so a car
 // taken from traffic or a parking spot keeps its markings, roof, finish and plate without another shader.
-// `parked` gives the parked cars a material of their own, apart from the traffic's: the snow lies on theirs
-// (snow-cover.js), and a car out driving has none
-function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, style = 0, parked = false } = {}) {
-  const cacheKey = (slot !== null && fixedColorHex !== null ? `${spec.name}_slot${slot}` : `${spec.name}_${fixedColorHex ?? 'instanced'}`) + (parked ? '_parked' : '');
+function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, style = 0 } = {}) {
+  const cacheKey = slot !== null && fixedColorHex !== null ? `${spec.name}_slot${slot}` : `${spec.name}_${fixedColorHex ?? 'instanced'}`;
   if (_carMaterialCache.has(cacheKey)) {
     const made = _carMaterialCache.get(cacheKey);
     if (fixedColorHex !== null) made.userData.paint?.value.setHex(fixedColorHex);
@@ -2033,6 +2170,7 @@ function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, styl
   const L = carLayout(spec);
   const cab = spec.cabin;
   const fixed = fixedColorHex !== null;
+  const detailedTrim = fixed && spec === BODY_SPECS.sports && localReflections;
   const stateUniform = fixed ? uniform(new THREE.Vector4(0, 0, 0, 0)) : null;
   const state = fixed ? stateUniform : attribute('carState', 'vec4');
   const paintUniform = fixed ? uniform(new THREE.Color(fixedColorHex)) : null;
@@ -2073,9 +2211,15 @@ function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, styl
   const rm = L.rail.mid;
   const rr = L.rail.rear;
   const sidePoly = [[cab.cowl, bc.y], [cab.roofFront, rf.y], [L.rail.roofMid, rm.y], [cab.roofRear, rr.y], [glassEndZ, bEndY]];
-  const sideGlassPlanes = polygonPlanes(sidePoly, [0.048, 0.028, 0.028, rearEdgeMargin, 0.02]);
+  const driver = fixed && slot !== null;
+  const fitted = localReflections || driver;
+  // A full gasket on each edge of the rounded A pillar would put two
+  // strips of trim between the driver and crossing traffic.
+  const sideGlassPlanes = polygonPlanes(sidePoly, driver
+    ? [.009, .021, .022, rearEdgeMargin, .02]
+    : [.048, .028, .028, rearEdgeMargin, .02]);
   const frontPoly = [[-1, cab.cowl], [-1, cab.roofFront], [rf.x, cab.roofFront], [bc.x, cab.cowl]];
-  const frontGlassPlanes = polygonPlanes(frontPoly, [0, 0.042, 0.058, 0.048]);
+  const frontGlassPlanes = polygonPlanes(frontPoly, driver ? [0, .036, .011, .041] : [0, .042, .058, .048]);
   const rearPoly = [[-1, cab.roofRear], [-1, cab.deck], [bd.x, cab.deck], [rr.x, cab.roofRear]];
   const rearGlassPlanes = polygonPlanes(rearPoly, [0, 0.045, 0.062, 0.048]);
   const [hlX, hlY, hlW, hlH] = spec.headlight;
@@ -2101,6 +2245,9 @@ function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, styl
   const isTyre = isPart(CAR_PARTS.TYRE);
   const isAlloy = isPart(CAR_PARTS.ALLOY);
   const isMirror = isPart(CAR_PARTS.MIRROR);
+  const isBrightwork = isPart(CAR_PARTS.BRIGHTWORK);
+  const hardware = isPart(CAR_PARTS.HARDWARE);
+  const finish = attribute('uv', 'vec2');
   const isSign = isPart(CAR_PARTS.SIGN);
   const ax = abs(p.x);
   const isSide = smoothstep(0.45, 0.7, abs(n.x));
@@ -2122,18 +2269,6 @@ function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, styl
   const fadeMed = (w) => smoothstep(0.042, 0.012, w);
   // Edges ramp over one footprint (crisp but anti-aliased); bands |d| < h are box-filtered exactly, so thin lines
   // narrow and lighten smoothly below a pixel instead of being faded out. Only periodic patterns need the fades.
-  const cov = (d, w) => smoothstep(w.mul(0.5), w.mul(-0.5), d);
-  const band = (d, h, w) => clamp(min(d.add(h), w.mul(0.5)).sub(max(d.sub(h), w.mul(-0.5))).div(w), 0.0, 1.0);
-  // Rounded-rect distance and the footprint across its nearest edge (the box's dominant axis), from the per-axis
-  // footprints of its two coordinates
-  const rrectEdge = (pt, hs, rad, fw2) => {
-    const q = abs(pt).sub(hs).add(rad);
-    return { d: length(max(q, vec2(0.0))).add(min(max(q.x, q.y), 0.0)).sub(rad), w: mix(fw2.y, fw2.x, step(q.y, q.x)) };
-  };
-  const rrect = (pt, hs, rad, fw2) => {
-    const e = rrectEdge(pt, hs, rad, fw2);
-    return cov(e.d, e.w);
-  };
   // Footprint across the edge of max(a, b) / min(a, b) of two 1D distances with footprints wa, wb
   const maxEdgeW = (a, b, wa, wb) => mix(wa, wb, step(a, b));
   const minEdgeW = (a, b, wa, wb) => mix(wa, wb, step(b, a));
@@ -2161,16 +2296,17 @@ function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, styl
   const isTyreRubber = isTyre.sub(proxyAlloy);
 
   const paintLuma = dot(paint, vec3(0.299, 0.587, 0.114));
-  const whiteComp = mix(float(0.98), float(0.84), smoothstep(0.60, 0.92, paintLuma));
-  const paintFlop = mix(one, ndv.mul(0.22).add(0.82), isMetallic);
-  const basePaint = paint.mul(whiteComp).mul(paintFlop);
+  const whiteComp = mix(float(0.91), float(0.67), smoothstep(0.40, 0.86, paintLuma));
+  const paintFlop = mix(one, ndv.mul(0.36).add(0.69), isMetallic);
+  const shoulderLight = smoothstep(-0.25, 0.26, n.y).mul(0.33).add(0.67);
+  const basePaint = paint.mul(whiteComp).mul(paintFlop).mul(shoulderLight);
   const archLip = smoothstep(archR + 0.05, archR - 0.005, wheelDist).mul(smoothstep(0.6, 0.9, ax));
-  const ao = smoothstep(0.22, 0.66, p.y).mul(0.2).add(0.8).mul(one.sub(archLip.mul(0.55)));
+  const ao = smoothstep(sillY, belt, p.y).mul(0.38).add(0.62).mul(one.sub(archLip.mul(0.55)));
   const tlSize = vec2(tlW * 1.04, tlH * 1.2);
 
   // Shared glasshouse polygon evaluation (used by colorNode, roughnessNode & metalnessNode on CAR_PARTS.WINDOW only)
   const evalWindowGlass = () => {
-    const side = polygonEdge(p.z, p.y, sideGlassPlanes, 0.065, fwZ, fwY);
+    const side = polygonEdge(p.z, p.y, sideGlassPlanes, driver ? .039 : .065, fwZ, fwY);
     let dSideG = side.d;
     let wSideG = side.w;
     const pillarCut = (zp, halfWidth) => {
@@ -2180,7 +2316,7 @@ function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, styl
     };
     for (const zp of cab.pillars) pillarCut(zp, 0.038);
     if (cab.pillars.length === 1) pillarCut(cab.roofRear - 0.04, 0.014);
-    const front = polygonEdge(ax, p.z, frontGlassPlanes, 0.085, fwX, fwZ);
+    const front = polygonEdge(ax, p.z, frontGlassPlanes, driver ? .052 : .085, fwX, fwZ);
     const sideGlass = cov(dSideG, wSideG);
     const frontGlass = cov(front.d, front.w);
     const rear = spec.cargo || spec.noRearGlass ? null : polygonEdge(ax, p.z, rearGlassPlanes, 0.085, fwX, fwZ);
@@ -2194,40 +2330,140 @@ function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, styl
       dSeal = min(dSeal, o.d);
     }
     const seal = cov(dSeal.sub(0.016), wSeal);
-    return { glass, frontGlass, rearGlass, seal };
+    return { glass, frontGlass, rearGlass, seal, edge: dSeal };
+  };
+
+  // Silhouettes behind the glass. Trace into the car in its own frame so
+  // the seat backs and the far window move relative to the near pillars.
+  // Traffic uses its instance's heading, recovered from the two normals.
+  const cabinLight = (eye, normal) => {
+    const a = dot(n.xz, normal.xz), b = dot(vec2(n.z, n.x.negate()), normal.xz);
+    const ray = fixed
+      ? normalize(p.sub(modelWorldMatrixInverse.mul(vec4(cameraPosition, 1)).xyz))
+      : normalize(vec3(eye.x.mul(a).sub(eye.z.mul(b)), eye.y.mul(dot(n.xz, n.xz).max(0.001)), eye.x.mul(b).add(eye.z.mul(a))).negate());
+    const occ = (center, size) => {
+      const v = ray.div(size);
+      const o = p.sub(center).div(size);
+      const t = dot(o, v).negate().div(dot(v, v).max(0.001)).max(0);
+      const q = o.add(v.mul(t)).abs();
+      // Broad upholstered faces with rounded corners.
+      const extent = max(max(q.x, q.z), q.y);
+      return smoothstep(1.11, 0.88, mix(extent, length(q), 0.24));
+    };
+    const seatZ = Math.max(cab.roofRear + 0.18, cab.roofFront - 0.38);
+    const seatY = Math.min(rf.y - 0.164, bc.y + 0.26);
+    const pair = (side) => {
+      const x = side * bc.x * 0.53;
+      const head = occ(vec3(x, seatY - 0.053, seatZ), vec3(0.121, 0.091, 0.085));
+      const shoulder = occ(vec3(x, seatY - 0.371, seatZ + 0.04), vec3(0.238, 0.193, 0.107));
+      return max(head, shoulder);
+    };
+    const seat = max(pair(-1), pair(1));
+    const back = p.add(ray.mul(0.91));
+    const window = smoothstep(bc.y - 0.18, bc.y + 0.12, back.y).mul(smoothstep(rm.y + 0.05, rm.y - 0.11, back.y));
+    const day = smoothstep(1.54, 0.43, cityUniforms.uInteriorGlow);
+    const glow = mix(vec3(0.003, 0.004, 0.007), vec3(0.052, 0.068, 0.071), day);
+    return vec4(glow.mul(window.mul(0.44).add(0.082)).mul(one.sub(seat.mul(0.77))), seat);
   };
 
   // Lamp, roof-sign & CHMSL masks shared by the colour and emissive graphs (each evaluates them in its own branch)
+  // Give the filler (or charge port) enough room behind the wheel
+  // arch, and stamp its edge into both the paint and the clear coat.
+  const flapZ = Math.max(spec.zRear + .353, -spec.wheelZ - archR - .058);
+  const panel = L.body(flapZ);
+  const flapY = panel.yE - Math.min(.163, (panel.yE - panel.yB) * .41);
+  const flap = rrectEdge(vec2(p.z.sub(flapZ), p.y.sub(flapY)), vec2(.081, .071),
+    electricBody(spec) ? .032 : .069, fwZY);
+  const port = band(flap.d, .004, flap.w).mul(smoothstep(.49, .784, n.x));
+
+  const doorGaps = () => {
+    let gaps = float(0);
+    for (const z of spec.doors) gaps = max(gaps, band(p.z.sub(z), .0045, fwZ));
+    return gaps;
+  };
+
+  // Use the same cutouts for the lenses under daylight, the running
+  // lights, and the flashing turn indicator. All layout decisions are
+  // per model at build time. Filter in metres across the lens edge.
   const headlightMasks = () => {
-    const hlUV = vec2(ax.sub(hlX), p.y.sub(hlY).sub(ax.sub(hlX).mul(0.032)));
-    const headlight = rrect(hlUV, vec2(hlW, hlH), 0.014, fwXY).mul(smoothstep(0.02, 0.25, n.z));
-    const turnFront = smoothstep(hlW * 0.76, hlW * 0.83, hlUV.x).mul(headlight);
+    const wedge = spec.name === 'wedgetruck';
+    const vertical = hlH > hlW;
+    const round = spec.name === 'muscle' || spec.name === 'gt' || spec.name === 'roadster';
+    const cubes = spec.name === 'sports' || spec.name === 'supercar' || spec.name === 'coupe';
+    const x = ax.sub(hlX);
+    const y = p.y.sub(hlY).sub(x.mul(wedge ? 0 : .032));
+    const facing = smoothstep(.02, .24, n.z);
+    if (wedge) {
+      const edge = rrectEdge(vec2(p.x, y), vec2(hlX + hlW, .024), .013, fwXY);
+      const headlight = cov(edge.d, edge.w).mul(facing);
+      const end = smoothstep(.793, .821, ax);
+      const drl = band(y, hlH * .76, fwY).mul(headlight);
+      return { headlight, turnFront: headlight.mul(end), projBucket: drl, projRing: drl,
+        headlightLens: drl.mul(smoothstep(.55, .78, ax)), drl, lensUV: vec2(x, y) };
+    }
+
+    // Raked upper edge, rolled corner and a fluted amber side marker.
+    const flare = round ? .14 : .042;
+    const u = x.add(y.mul(flare));
+    const lamp = rrectEdge(vec2(u, y), vec2(hlW, hlH), Math.min(hlH * .53, .033), fwXY);
+    const headlight = cov(lamp.d, lamp.w).mul(facing);
+    const turnFront = smoothstep(hlW * .785, hlW * .855, u).mul(headlight);
     const lit = headlight.mul(one.sub(turnFront));
-    const projUV = vec2(abs(hlUV.x.add(hlW * 0.09)).sub(hlW * 0.25), hlUV.y.sub(hlH * 0.08));
-    const proj = rrectEdge(projUV, vec2(hlW * 0.165, hlH * 0.44), 0.009, fwXY);
-    const drlH = max(abs(hlUV.y.add(hlH * 0.60)), max(hlUV.x.sub(hlW * 0.67), float(-hlW * 0.82).sub(hlUV.x)));
-    const drlV = max(abs(hlUV.x.sub(hlW * 0.67)), max(hlUV.y.sub(hlH * 0.48), float(-hlH * 0.60).sub(hlUV.y)));
-    return {
-      headlight,
-      turnFront,
-      projBucket: cov(proj.d.sub(0.008), proj.w).mul(lit),
-      projRing: cov(proj.d.sub(0.002), proj.w).mul(lit),
-      headlightLens: cov(proj.d.add(0.004), proj.w).mul(lit),
-      drl: cov(min(drlH, drlV).sub(0.0045), minEdgeW(drlH, drlV, fwY, fwX)).mul(lit)
-    };
+    const offset = x.add(hlW * .088);
+    const fw = max(fwX, fwY);
+    let project, outer, rim, drl;
+    if (round) {
+      const radius = hlH * .858;
+      const d = length(vec2(offset, y)).sub(radius);
+      drl = band(d.add(.009), .0041, fw);
+      outer = cov(d.sub(.006), fw);
+      rim = band(d, .004, fw);
+      project = cov(d.add(radius * .574), fw);
+    } else if (vertical) {
+      const point = vec2(x, y.abs().sub(hlH * .35));
+      const d = length(point).sub(hlW * .398);
+      project = cov(d.add(.012), fw);
+      outer = cov(d.sub(.011), fw);
+      rim = band(d, .004, fw);
+      const edge = rrectEdge(vec2(x, y), vec2(hlW * .754, hlH * .87), .047, fwXY);
+      drl = band(edge.d, .0063, edge.w);
+    } else {
+      const centre = cubes
+        ? vec2(min(offset.abs(), offset.abs().sub(hlW * .425).abs()), y.sub(hlH * .09))
+        : vec2(offset.abs().sub(hlW * .291), y.sub(hlH * .095));
+      const radius = Math.min(hlH * .513, hlW * .208);
+      const lens = cubes
+        ? rrectEdge(centre, vec2(hlW * .14, radius), .007, fwXY)
+        : { d: length(centre).sub(radius), w: fw };
+      project = cov(lens.d.add(radius * .38), lens.w);
+      outer = cov(lens.d.sub(.01), lens.w);
+      rim = band(lens.d.add(.002), .0046, lens.w);
+      const trace = rrectEdge(vec2(x.add(hlW * .063), y), vec2(hlW * .745, hlH * .797),
+        Math.min(.021, hlH * .52), fwXY);
+      const open = smoothstep(hlH * .1, -hlH * .44, y).max(smoothstep(.44 * hlW, .61 * hlW, x));
+      drl = band(trace.d, Math.min(.0064, hlH * .196), trace.w).mul(open);
+      if (spec.name === 'pickup') drl = max(drl, band(trace.d, .0064, trace.w).mul(step(0, y)));
+    }
+    return { headlight, turnFront, projBucket: outer.mul(lit), projRing: rim.mul(lit),
+      headlightLens: project.mul(lit), drl: drl.mul(lit), lensUV: vec2(x, y) };
   };
   const taillightMasks = () => {
     const tlUV = vec2(ax.sub(tlX), p.y.sub(tlY));
-    const tail = rrectEdge(tlUV, tlSize, 0.018, fwXY);
+    const continuous = tlW === tlX;
+    const tail = continuous
+      ? rrectEdge(vec2(p.x, tlUV.y), vec2(tlX * 2.02, tlH * 1.24), .016, fwXY)
+      : rrectEdge(tlUV, tlSize, .018, fwXY);
     const taillight = cov(tail.d, tail.w).mul(smoothstep(0.02, 0.25, n.z.negate()));
     const lowerStrip = smoothstep(-tlH * 0.12, -tlH * 0.24, tlUV.y);
     return {
       tlUV,
       taillight,
       tailLens: cov(tail.d.add(0.0045), tail.w).mul(taillight),
-      turnRearSection: lowerStrip.mul(smoothstep(0.0, tlW * 0.08, tlUV.x)),
-      reverseRearSection: lowerStrip.mul(smoothstep(tlW * 0.04, -tlW * 0.04, tlUV.x)),
-      ledBar: max(band(tlUV.y.sub(tlH * 0.36), 0.0085, fwY), band(tlUV.y.add(tlH * 0.02), 0.0085, fwY))
+      turnRearSection: continuous ? smoothstep(.758, .82, ax) : lowerStrip.mul(smoothstep(0, tlW * .08, tlUV.x)),
+      reverseRearSection: continuous
+        ? lowerStrip.mul(band(ax.sub(.664), .077, fwX))
+        : lowerStrip.mul(smoothstep(tlW * .04, -tlW * .04, tlUV.x)),
+      ledBar: max(band(tlUV.y.sub(tlH * 0.56), 0.0055, fwY), band(tlUV.y.sub(tlH * 0.04), 0.0055, fwY))
     };
   };
   const signGlyphMask = () => smoothstep(0.25, 0.58, sin(p.x.mul(90.0)))
@@ -2335,12 +2571,16 @@ function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, styl
           bCol.assign(mix(mix(bCol, color(0x121417), badge), badgeFg, max(emblem, letters).mul(badge)));
         });
 
+        if (!spec.cargo) {
+          const rim = band(flap.d.add(.008), .003, flap.w).mul(smoothstep(.57, .83, n.x));
+          bCol.assign(bCol.mul(one.sub(port.mul(.84))).add(rim.mul(.083)));
+        }
+
         const frontOfSlide = spec.slidingDoor ? smoothstep(spec.slidingDoor[0] + 0.02, spec.slidingDoor[0] + 0.06, p.z) : one;
         const sideDoorMask = spec.slidingDoor ? max(frontOfSlide, step(p.x, 0.0)) : one;
         const topDoorFade = spec.slidingDoor ? mix(one, smoothstep(0.0, -0.015, p.y.sub(belt)), frontOfSlide) : smoothstep(0.0, -0.015, p.y.sub(belt));
         const onDoors = isSide.mul(smoothstep(sillY + 0.04, sillY + 0.07, p.y)).mul(topDoorFade).mul(sideDoorMask);
-        let seams = float(0.0);
-        for (const zd of spec.doors) seams = max(seams, band(p.z.sub(zd), 0.0035, fwZ));
+        const seams = doorGaps();
         let hDistZ = abs(p.z.sub(spec.handles[0]));
         for (let i = 1; i < spec.handles.length; i++) hDistZ = min(hDistZ, abs(p.z.sub(spec.handles[i])));
         const hUV = vec2(hDistZ, p.y.sub(belt.sub(0.092)));
@@ -2350,7 +2590,7 @@ function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, styl
         const handlePocket = cov(pocket.d.sub(0.004), pocket.w)
           .mul(one.sub(handleBar))
           .mul(onDoors);
-        bCol.assign(bCol.mul(one.sub(seams.mul(onDoors).mul(0.58))).mul(one.sub(handlePocket.mul(0.68))));
+        bCol.assign(bCol.mul(one.sub(seams.mul(onDoors).mul(.76))).mul(one.sub(handlePocket.mul(0.68))));
         bCol.assign(mix(bCol, mix(bCol.mul(1.12), color(0xd8dfe6), hasChrome.mul(0.75)), handleBar));
         if (spec.slidingDoor) {
           const sdRear = spec.slidingDoor[1];
@@ -2370,27 +2610,54 @@ function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, styl
         bCol.assign(bCol.mul(one.sub(hoodSeam.mul(0.52))));
 
         const g = rrectEdge(vec2(p.x, p.y.sub(grY)), vec2(grW, grH), 0.015, fwXY);
-        const grille = cov(g.d, g.w).mul(front);
-        const grilleOuter = cov(g.d.sub(0.013), g.w).mul(front);
-        const grilleWing = band(p.y.sub(grY + grH * 0.12), 0.0045, fwY).mul(grille);
+        const grille = grW > .07 ? cov(g.d, g.w).mul(front) : float(0);
+        const grilleOuter = grW > .07 ? cov(g.d.sub(.012), g.w).mul(front) : float(0);
+        const grilleWing = fitted ? float(0) : band(p.y.sub(grY + grH * .12), .0045, fwY).mul(grille);
         const grilleFrame = max(grilleOuter.sub(grille), grilleWing.mul(0.75));
         const emblemFront = rrect(vec2(p.x, p.y.sub(grY + grH * 0.12)), vec2(0.032, 0.015), 0.008, fwXY).mul(grille);
         const intake = rrect(vec2(p.x, p.y.sub(inY)), vec2(inW, inH), 0.032, fwXY).mul(front);
-        const airCurtain = rrect(vec2(ax.sub(hlX + hlW * 0.42), p.y.sub(inY + 0.03)), vec2(0.042, inH * 0.85), 0.014, fwXY).mul(front);
-        const meshWave = smoothstep(-0.1, 0.35, sin(p.x.add(p.y).mul(110.0)).mul(sin(p.x.sub(p.y).mul(110.0))));
-        const meshPattern = mix(float(0.68), meshWave.mul(0.38).add(0.52), fadeFine(max(fwX, fwY)));
-        const slatWave = smoothstep(0.3, 0.6, fract(p.y.mul(52.0)));
-        const intakeSlats = mix(float(0.72), slatWave.mul(0.35).add(0.55), fadeFine(fwY));
-        const frameCol = mix(color(0x181b20), color(0xd2d8de), hasChrome);
+        const ventW = Math.min(.099, (.804 - inW) * .44);
+        const ventH = Math.min((hlY - hlH - inY) * .44, Math.max(.076, inH));
+        const ventY = p.y.sub(inY + .032);
+        const ventX = ax.sub(Math.max(.709, inW + ventW + .04)).sub(ventY.mul(.149));
+        const slotEdge = rrectEdge(vec2(ventX, ventY), vec2(ventW, ventH), .019, fwXY);
+        const airCurtain = cov(slotEdge.d, slotEdge.w).mul(front);
+        const ventLip = band(slotEdge.d.sub(.002), .004, slotEdge.w).mul(front);
+        const fog = rrect(vec2(ventX, ventY.sub(ventH * .49)), vec2(ventW * .74, .009), .007, fwXY).mul(front);
+        const rib = sin(p.x.add(p.y).mul(125)).mul(sin(p.x.sub(p.y).mul(125)));
+        const web = smoothstep(.19, .37, rib).mul(fadeFine(max(fwX, fwY)));
+        const mesh = mix(color(0x393d45), color(0x0b0e12), web);
+        const louver = cos(p.y.mul(292)).mul(.31).mul(fadeFine(fwY)).add(.67);
+        const frameCol = mix(color(0x272c31), color(0xb9c0c7), hasChrome);
         bCol.assign(mix(bCol, frameCol, grilleFrame));
-        bCol.assign(mix(bCol, color(0x101317).mul(meshPattern), grille.mul(one.sub(grilleWing))));
-        bCol.assign(mix(bCol, color(0xd4dbe2), emblemFront));
-        bCol.assign(mix(bCol, color(0x0f1216).mul(intakeSlats), max(intake, airCurtain)));
+        bCol.assign(mix(bCol, mesh, grille.mul(one.sub(grilleWing))));
+        if (!fitted) bCol.assign(mix(bCol, color(0xd4dbe2), emblemFront));
+        bCol.assign(mix(bCol, color(0x1e2126).mul(louver), max(intake, airCurtain)));
+        bCol.assign(mix(bCol, color(0x4e535a), ventLip));
+        if (hlY - inY > .21) bCol.assign(mix(bCol, color(0xa7b7c3), fog));
+        const coverY = p.y.sub(Math.min(inY + inH + .063, hlY - hlH - .024))
+          .sub(smoothstep(.54, .92, ax).mul(.047));
+        const ends = smoothstep(grW, grW + .024, ax).mul(front);
+        const chin = band(coverY, .004, fwY).mul(ends);
+        const bevel = band(coverY.add(.009), .0042, fwY).mul(ends);
+        bCol.assign(bCol.mul(one.sub(chin.mul(.74))).add(bevel.mul(.059)));
+        const slot = band(p.y.sub(inY - inH), .0055, fwY).mul(cov(ax.sub(inW), fwX)).mul(front);
+        bCol.assign(mix(bCol, color(0x696f79), slot));
 
-        const { headlight, turnFront, projBucket, projRing, headlightLens, drl } = headlightMasks();
-        const lampBezel = mix(mix(color(0x13171d), color(0x4a535e), projBucket), color(0x9ea8b2), projRing.mul(0.78));
-        const lampColor = mix(mix(lampBezel, color(0xf4f8ff), headlightLens), color(0xffffff), drl);
-        bCol.assign(mix(bCol, mix(lampColor, color(0xb85e16), turnFront), headlight));
+        // Recessed projector cups, a fluted corner marker and a clear
+        // cover. A parked car keeps the hardware behind the unlit lens.
+        const { headlight, turnFront, projBucket, projRing, headlightLens, drl, lensUV } = headlightMasks();
+        const flare = band(lensUV.y.sub(hlH * .359), hlH * .142, fwY);
+        const glint = smoothstep(0, hlH, lensUV.y).mul(.155).add(.013).add(flare.mul(.13));
+        const chrome = mix(vec3(.13, .168, .214), vec3(.893, .918, .98), smoothstep(hlH * .5, -hlH * .41, lensUV.y));
+        const bucket = mix(vec3(.021, .032, .046), vec3(.217, .29, .362), smoothstep(hlH * .43, -hlH * .38, lensUV.y));
+        const assembly = mix(mix(color(0x121820), bucket, projBucket), chrome, projRing);
+        const focus = smoothstep(hlH * .27, -.02, lensUV.y);
+        const lens = mix(vec3(.062, .11, .14), vec3(.82, .872, .93), focus);
+        const lamp = mix(assembly, lens, headlightLens).add(glint);
+        const grooves = cos(lensUV.x.mul(450)).mul(fadeFine(fwX)).mul(.23).add(.89);
+        const jewel = mix(lamp, color(0xe2f1ff), drl);
+        bCol.assign(mix(bCol, mix(jewel, color(0xe98b32).mul(grooves), turnFront), headlight));
 
       }).ElseIf(p.z.lessThan(rearZone).and(n.z.lessThan(-0.02)), () => {
         // Rear fascia: wraparound tail lamps, diffuser, exhausts & the rear Michigan license plate
@@ -2413,7 +2680,7 @@ function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, styl
           const trunkW = maxEdgeW(trunkBottom, trunkSide, fwY, fwX);
           trunkSeam = band(max(trunkSide, trunkBottom), 0.003, trunkW).mul(rear).mul(one.sub(platePocket));
         }
-        bCol.assign(bCol.mul(one.sub(trunkSeam.mul(0.56))));
+        bCol.assign(mix(bCol, color(0x101318), trunkSeam.mul(.83)));
 
         const pocketShade = smoothstep(plateR - 0.09, plateR + 0.115, p.y).mul(-0.25).add(0.9);
         bCol.assign(mix(bCol, bCol.mul(pocketShade), platePocket));
@@ -2425,11 +2692,20 @@ function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, styl
             ? rrect(vec2(p.x.add(0.072), p.y.sub(1.04)), vec2(0.013, 0.056), 0.005, fwXY).mul(rear)
             : float(0.0);
         const ledBar = ledBarMask.mul(tailLens).mul(one.sub(max(turnRearSection, reverseRearSection)));
-        const tailFacet = smoothstep(-tlH, tlH, tlUV.y).mul(0.28).add(0.78);
-        const tailRuby = mix(color(0x981018).mul(tailFacet), color(0xff2834), ledBar);
-        const tailColor = mix(mix(tailRuby, color(0xf07818), turnRearSection), color(0xe4edf4), reverseRearSection);
+        // Fluted reflectors behind a smoked cover and two rows of
+        // emitters. Filter the small prisms away before they flicker.
+        const groove = cos(tlUV.x.mul(392)).mul(0.146).add(cos(tlUV.y.mul(513)).mul(0.052));
+        const flute = groove.mul(fadeFine(max(fwX, fwY))).add(1);
+        const divider = band(tlUV.y.add(tlH * 0.18), 0.003, fwY);
+        const endDist = tlW === tlX ? ax.div(tlW * 2.08) : abs(tlUV.x).div(tlW * 1.04);
+        const lensEdge = smoothstep(.71, .97, max(endDist, abs(tlUV.y).div(tlH * 1.2)));
+        const tailFacet = smoothstep(-tlH, tlH, tlUV.y).mul(0.56).add(0.43).mul(flute);
+        const tailRuby = mix(color(0x540516), color(0xd21423), ledBar).mul(tailFacet);
+        const tailBase = mix(mix(tailRuby, color(0x9b3a0b).mul(flute), turnRearSection), color(0x9199a0).mul(flute), reverseRearSection);
+        const tailColor = tailBase.mul(max(lensEdge, divider).mul(-0.84).add(1));
 
-        const rearValance = smoothstep(rearSill + 0.075, rearSill + 0.02, p.y).mul(rear);
+        const lipY = ax.sub(0.4).max(0).mul(0.064).add(rearSill + (spec === BODY_SPECS.sports ? 0.077 : 0.051));
+        const rearValance = cov(p.y.sub(lipY), fwY).mul(rear);
         const exhaust = rrectEdge(vec2(ax.sub(0.5), p.y.sub(rearSill + 0.036)), vec2(0.052, 0.017), 0.008, fwXY);
         const exhaustRim = cov(exhaust.d, exhaust.w).mul(rearValance);
         const exhaustBore = cov(exhaust.d.add(0.006), exhaust.w).mul(rearValance);
@@ -2438,12 +2714,15 @@ function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, styl
           ? float(0.0)
           : rrect(vec2(p.x, p.y.sub(tlY - tlH * 0.12)), vec2(0.022, 0.01), 0.009, fwXY).mul(rear);
 
-        bCol.assign(mix(bCol, color(0x14171b), max(rearValance, tailgateHandle)));
-        bCol.assign(mix(mix(bCol, color(0x828a92), exhaustRim), color(0x060709), exhaustBore));
+        const lip = band(p.y.sub(lipY.sub(0.01)), 0.005, fwY);
+        const fin = band(abs(ax.sub(0.224)).sub(0.099), 0.009, fwX).mul(smoothstep(rearSill + 0.079, rearSill + 0.035, p.y));
+        const valance = mix(color(0x17191e).mul(one.sub(fin.mul(0.68))), color(0x484c50), lip);
+        bCol.assign(mix(bCol, valance, max(rearValance, tailgateHandle)));
+        if (!electricBody(spec) && !spec.cargo && !(driver && localReflections)) bCol.assign(mix(mix(bCol, color(0x828a92), exhaustRim), color(0x060709), exhaustBore));
         bCol.assign(mix(bCol, color(0x8a0c14), reflector));
         bCol.assign(mix(bCol, color(0x16090c), taillight));
         bCol.assign(mix(bCol, tailColor, tailLens));
-        bCol.assign(mix(bCol, color(0xb8c0c8), emblemRear));
+        if (!fitted) bCol.assign(mix(bCol, color(0xb8c0c8), emblemRear));
 
         const plateRecessR = cov(rearPlateEdge.d.sub(0.02), rearPlateEdge.w).mul(rear);
         const plateRear = cov(rearPlateEdge.d, rearPlateEdge.w).mul(rear);
@@ -2465,7 +2744,7 @@ function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, styl
         ? rrect(vec2(p.x.add(0.15), p.z.sub(cab.deck + 0.075)), vec2(0.22, 0.006), 0.003, fwXZ).mul(rearGlass)
         : float(0.0);
 
-      const glassBase = mix(color(0x0a1016), color(0x1a2632), max(smoothstep(0.2, 0.9, n.y), fresnel.mul(0.55)));
+      const glassBase = mix(color(0x070b0d), color(0x10191e), max(smoothstep(0.2, 0.9, n.y), fresnel.mul(0.55)));
       const tlcSticker = rrect(vec2(p.x.add(bc.x - 0.16), p.z.sub(cab.cowl - 0.14)), vec2(0.045, 0.03), 0.008, fwXZ)
         .mul(frontGlass)
         .mul(isTLC);
@@ -2492,7 +2771,11 @@ function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, styl
         const barnSplitW = band(p.x, 0.0045, fwX).mul(cov(barnTopD, fwY));
         const barnSeamW = max(barnOutlineW, barnSplitW).mul(rearWall);
         const barnHinge = rrect(vec2(ax.sub(barnW), abs(p.y.sub(1.78)).sub(0.34)), vec2(0.022, 0.03), 0.005, fwXY).mul(rearWall);
-        roofPaint = mix(roofPaint.mul(one.sub(barnSeamW.mul(0.58))), color(0x14171b), barnHinge);
+        const recess = rrectEdge(vec2(ax.sub(.408), p.y.sub(1.748)), vec2(.336, .454), .082, fwXY);
+        const crease = band(recess.d, .009, recess.w).mul(rearWall);
+        const rim = band(recess.d.add(.015), .006, recess.w).mul(rearWall);
+        const channel = max(crease.mul(.46), barnSeamW);
+        roofPaint = mix(roofPaint.add(rim.mul(.061)), color(0x101319), max(channel, barnHinge));
       }
       const wCol = mix(
         mix(mix(mix(roofPaint, color(0x111315), max(seal, beltStrip)), glassCol, glass), color(0xd2d8de), chromeBelt),
@@ -2510,14 +2793,16 @@ function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, styl
         .mul(band(p.y.sub(bc.y + 0.082), 0.006, fwY))
         .mul(cov(float(0.88).sub(ax), fwX));
       const mirrorCapPaint = mix(basePaint, color(0x121519), max(isTwoTone, isBlackout));
-      outCol.assign(mix(mix(mirrorCapPaint, color(0x8896a2), mirrorGlass), color(0x98a4ae), mirrorTurn));
+      outCol.assign(mix(mix(mirrorCapPaint, color(driver ? 0x121920 : 0x8896a2), mirrorGlass), color(0x98a4ae), mirrorTurn));
     }).ElseIf(isSign.greaterThan(0.5), () => {
       const signFace = smoothstep(0.55, 0.75, abs(n.z));
       const signGlyph = signGlyphMask();
       outCol.assign(mix(color(0xf3efe2), mix(color(0xfff1b8), color(0x15181b), signGlyph), signFace));
     });
 
-    return outCol;
+    const metal = vec3(.918, .963, 1.036).mul(finish.x).mul(isBlackout.mul(-.53).add(1));
+    outCol.assign(mix(outCol, metal, hardware));
+    return detailedTrim ? mix(outCol, color(0xc2cad1), isBrightwork) : outCol;
   });
 
   // ---- Roughness & metalness (glossy clearcoat with tight sun highlight & strong SSR/IBL reflection) ---------------
@@ -2571,8 +2856,8 @@ function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, styl
       If(isBody.greaterThan(0.5), () => {
         If(p.z.greaterThan(frontZone).and(n.z.greaterThan(0.02)), () => {
           const { turnFront, headlightLens, drl } = headlightMasks();
-          const headlamps = color(0xfff8ec)
-            .mul(headlightLens.mul(nightHeadlamp.mul(1.35).add(1.45)).add(drl.mul(nightHeadlamp.mul(0.75).add(1.65))))
+          const headlamps = color(electricBody(spec) ? 0xd3eeff : 0xfff8ec)
+            .mul(headlightLens.mul(nightHeadlamp.mul(3.04).add(.162)).add(drl.mul(nightHeadlamp.mul(.89).add(1.19))))
             .mul(one.sub(max(turnFront, drl).mul(blink)));
           const turn = color(0xff9812).mul(max(turnFront, drl.mul(0.75)).mul(blink).mul(2.4));
           emit.assign(headlamps.add(turn));
@@ -2581,8 +2866,8 @@ function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, styl
           const turnRear = turnRearSection.mul(tailLens);
           const redArea = tailLens.mul(one.sub(max(turnRearSection, reverseRearSection)));
           const ledBar = ledBarMask.mul(redArea);
-          const redLens = max(redArea.mul(0.58), ledBar);
-          const tail = color(0xff0c16).mul(redLens.mul(brake.mul(2.3).add(nightHeadlamp.mul(0.55)).add(0.24)));
+          const redLens = max(redArea.mul(0.19), ledBar);
+          const tail = color(0xff0713).mul(redLens.mul(brake.mul(2.8).add(nightHeadlamp.mul(0.94)).add(0.18)));
           const turn = color(0xff9812).mul(turnRear.mul(blink).mul(2.4));
           let rearEmit = tail.add(turn);
           if (fixed) rearEmit = rearEmit.add(color(0xf0f6ff).mul(tailLens).mul(reverseRearSection).mul(state.w).mul(1.8));
@@ -2603,14 +2888,102 @@ function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, styl
     return emit;
   });
 
-  const mat = new THREE.MeshStandardNodeMaterial();
-  mat.envMapIntensity = 1.35;
-  if (fixed) { mat.userData.carState = stateUniform; mat.userData.paint = paintUniform; mat.userData.style = styleUniform; }
-  mat.colorNode = colorFn();
-  mat.roughnessNode = roughFn();
-  mat.metalnessNode = metalFn();
-  mat.emissiveNode = emissiveFn();
+  // Reflections from the street reach even the back of the car. Use
+  // the local height over the wheels so a steep road doesn't turn into sky.
+  const coat = Fn(() => {
+    const light = vec3(0).toVar();
+    const toEye = cameraPosition.sub(positionWorld);
+    const dist = length(toEye);
+    const glossy = max(isBody, max(isWindow, isMirror));
+    If(hardware.greaterThan(.5), () => {
+      const glint = normalWorldGeometry.y.mul(.46).add(.54).mul(finish.y.oneMinus())
+        .mul(finish.x.sqrt()).mul(isBlackout.mul(-.57).add(1));
+      light.assign(cityUniforms.uSkyHorizonColor.mul(glint.mul(.46)));
+    }).ElseIf(glossy.greaterThan(0.5).and(dist.lessThan(54)), () => {
+      const eye = normalize(toEye).toVar();
+      const entry = normalize(normalWorldGeometry).toVar();
+      const r = reflect(eye.negate(), entry).toVar();
+      const street = streetRadiance(cityUniforms, positionWorld, r, p.y);
+      const base = fresnel.mul(0.44).add(0.101).mul(smoothstep(sillY, sillY + 0.3, p.y));
+      const amount = base.toVar();
+      If(isWindow.greaterThan(0.5), () => {
+        const { glass, rearGlass, seal, edge } = evalWindowGlass();
+        amount.assign(base.mul(one.sub(seal)));
+        if (spec.cargo) {
+          // The box is painted sheet metal. Break the reflection at
+          // the pressed ribs, hinges and rubber weather seals.
+          const [w, h] = spec.barnDoors;
+          const x = ax.sub(w);
+          const d = p.y.sub(h);
+          const top = band(max(x, d), .008, maxEdgeW(x, d, fwX, fwY));
+          const centre = band(p.x, .009, fwX).mul(cov(d, fwY));
+          const rear = max(top, centre).mul(smoothstep(-.33, -.74, n.z));
+          const [a, b, high] = spec.slidingDoor;
+          const door = rrectEdge(vec2(p.z.sub((a + b) * .5), p.y.sub(1.3)), vec2((a - b) * .5, high - 1.3), .039, fwZY);
+          const join = band(door.d, .009, door.w).mul(step(p.x, -.2));
+          const press = rrectEdge(vec2(p.z.add(1.31), p.y.sub(1.794)), vec2(1.548, .432), .129, fwZY);
+          const edge = band(press.d, .02, press.w).mul(.42);
+          const side = max(join, edge).mul(isSide);
+          const matte = smoothstep(.5, .22, p.z).mul(.4);
+          amount.mulAssign(one.sub(max(rear, side)).mul(one.sub(matte)));
+        }
+        If(glass.greaterThan(0), () => {
+          const cabin = cabinLight(eye, entry).toVar();
+          const rear = rearGlass.mul(smoothstep(-0.1, -0.32, n.z));
+          const lines = band(fract(p.y.mul(25)).sub(0.5).mul(0.04), 0.00095, fwY).mul(fadeFine(fwY)).mul(rear);
+          const frit = smoothstep(-0.052, -0.006, edge);
+          const pass = glass.mul(frit.mul(-0.8).add(1)).mul(lines.mul(-0.58).add(1));
+          light.assign(cabin.rgb.mul(pass));
+          const silver = fresnel.mul(0.51).add(0.123).mul(cabin.a.mul(-0.064).add(1));
+          amount.assign(mix(amount, silver.mul(frit.mul(-0.6).add(1)).mul(lines.mul(-0.34).add(1)), glass));
+        });
+      }).ElseIf(isMirror.greaterThan(0.5), () => {
+        amount.assign(mix(base, driver ? .062 : .72, smoothstep(0.45, 0.65, n.z.negate())));
+      }).ElseIf(p.z.lessThan(rearZone), () => {
+        const plate = rrect(vec2(p.x, p.y.sub(plateR)), vec2(0.18, 0.08), 0.009, fwXY);
+        const lens = rrect(vec2(ax.sub(tlX), p.y.sub(tlY)), tlSize, 0.018, fwXY);
+        const split = spec.barnDoors ? band(p.x, .009, fwX) : float(0);
+        amount.mulAssign(one.sub(max(plate, max(split, lens.mul(.78)))));
+      }).ElseIf(p.z.greaterThan(frontZone), () => {
+        amount.mulAssign(smoothstep(grY + grH, grY + grH + .135, p.y).mul(.91).add(.09));
+      }).ElseIf(abs(n.x).greaterThan(.46), () => {
+        const side = isSide.mul(smoothstep(sillY + .04, sillY + .063, p.y)).mul(smoothstep(.0, -.018, p.y.sub(belt)));
+        const doors = spec.slidingDoor ? max(step(.31, p.z), step(p.x, -.1)) : one;
+        amount.mulAssign(one.sub(side.mul(doorGaps()).mul(doors).mul(.92)));
+      });
+      if (!spec.cargo) amount.mulAssign(one.sub(port.mul(isBody)));
+      light.assign(light.add(street.mul(amount)).mul(smoothstep(54, 28, dist)));
+    });
+    return light;
+  });
 
+  const mat = new THREE.MeshStandardNodeMaterial();
+  mat.envMapIntensity = localReflections ? 0.68 : 1.15;
+  if (fixed) { mat.userData.carState = stateUniform; mat.userData.paint = paintUniform; mat.userData.style = styleUniform; }
+  else mat.userData.snow = attribute('carSnow', 'float');
+  mat.colorNode = colorFn();
+  mat.roughnessNode = mix(roughFn(), finish.y, hardware);
+  mat.metalnessNode = mix(metalFn(), finish.y.oneMinus(), hardware);
+  if (detailedTrim) {
+    mat.roughnessNode = mix(mat.roughnessNode, 0.21, isBrightwork);
+    mat.metalnessNode = mix(mat.metalnessNode, 0.92, isBrightwork);
+  }
+  mat.emissiveNode = localReflections ? emissiveFn().add(coat()) : emissiveFn();
+
+  if (driver) {
+    // Cut the real panes out of the same outlines as the fleet. Keep
+    // the seals, pillars and high stop lamp. The backs of the roof
+    // and pillars are matt lining, even on metallic and white cars.
+    const { glass, rearGlass, edge } = evalWindowGlass();
+    const cut = glass.mul(chmslMask(() => rearGlass).oneMinus()).mul(isWindow);
+    mat.side = THREE.DoubleSide;
+    mat.maskNode = cut.lessThan(.5);
+    const inside = mix(color(0x14161b), color(0x474950), smoothstep(.012, .043, edge));
+    mat.colorNode = frontFacing.select(mat.colorNode, inside);
+    mat.roughnessNode = frontFacing.select(mat.roughnessNode, float(.87));
+    mat.metalnessNode = frontFacing.select(mat.metalnessNode, float(0));
+    mat.emissiveNode = frontFacing.select(mat.emissiveNode, vec3(.006, .007, .008));
+  }
   _carMaterialCache.set(cacheKey, mat);
   return mat;
 }
@@ -2626,6 +2999,7 @@ export {
   buildSteerableWheelGeo,
   buildCarGeometry,
   buildCarProxyGeometry,
+  carAttributes,
   createLoftedCarMaterial,
   createCarWheelMaterial,
   carStyleCode,
@@ -2633,5 +3007,6 @@ export {
   withPlate,
   buildLightbarGeometry,
   createLightbarMaterial,
+  buildCarCabin,
   buildBodyLoft
 };

@@ -26,6 +26,16 @@ export function installNodeFrameIds(renderer) {
   proto.updateNode.lampIds = true;
   const updateBeforeNode = proto.updateBeforeNode;
   proto.updateBeforeNode = function (node) {
+    // The river samples scene colour and depth. During compileAsync
+    // the render target exists but there is no framebuffer to copy.
+    // Bind the right texture and leave the copy to its first draw.
+    if (node.isOutputTextureNode) {
+      const needsViewport = this.material?.userData?.needsViewport;
+      if (this.renderer?._precompilationState || (needsViewport && !needsViewport(this))) {
+        node.updateReference(this);
+        return;
+      }
+    }
     if (node.getUpdateBeforeType(this) === RENDER && node.updateReference(this) === node) {
       if (node._lampBeforeFrame === this && node._lampBeforeId === this.renderId) return;
       const frame = node._lampBeforeFrame, id = node._lampBeforeId;

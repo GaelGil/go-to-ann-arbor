@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { texture, uv, mix, smoothstep, float, vec3 } from 'three/tsl';
+import { texture, uv, mix, smoothstep, float, vec3, uniform } from 'three/tsl';
 import { log } from '../lamp-game.js';
 import { groundHeight } from './terrain.js';
 import { ROUNDABOUTS } from './roundabout-data.js';
@@ -124,7 +124,7 @@ function stoneMaterial(map, dry, wetRough) {
   const mat = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: dry, side: THREE.DoubleSide });
   const wet = smoothstep(0.12, 0.8, cityUniforms.uRoadWetness);
   mat.colorNode = texture(map, uv()).rgb.mul(mix(float(1), float(0.62), wet));
-  mat.roughnessNode = mix(float(dry), float(wetRough), wet);
+  mat.roughnessNode = mix(uniform(dry), uniform(wetRough), wet);
   return mat;
 }
 

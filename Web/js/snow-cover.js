@@ -1,6 +1,9 @@
-import { Fn, vec2, vec3, float, mix, smoothstep, fract, sin, dot, floor, abs, max, clamp, mod, positionWorld, normalWorldGeometry, materialColor, vertexColor } from 'three/tsl';
+import { Fn, vec2, vec3, float, mix, smoothstep, fract, sin, dot, floor, abs, max, clamp, mod, positionWorld, normalWorldGeometry, materialColor, vertexColor, texture, uniform } from 'three/tsl';
 import { log } from '../lamp-game.js';
 import { cityUniforms } from './tsl-materials.js';
+import { TIER } from './device-tier.js';
+import { settleSnow, powderTile } from './snow-surface.js';
+import { laneWearAt } from './lane-wear.js';
 
 // Lamp: snow lying on Ann Arbor after real snowfall. Open-Meteo's snow depth for the town at this hour (its forecast
 // model for today and the last days, its ERA5 archive for a day further back, as Lamp's preview's fixed day is) sets
@@ -11,12 +14,21 @@ import { cityUniforms } from './tsl-materials.js';
 const AT = { lat: 42.2808, lon: -83.743 };
 const SNOW = vec3(0.86, 0.89, 0.93);
 
+// Use the same shader for different amounts of snow on otherwise identical surfaces.
+// Cars and banks can also supply a varying amount, evaluated at each point.
+const snowShares = new Map();
+function snowShare(value) {
+  if (typeof value !== 'number') return value;
+  if (!snowShares.has(value)) snowShares.set(value, uniform(value));
+  return snowShares.get(value);
+}
+
 const hash = (p) => fract(sin(dot(p, vec2(127.1, 311.7))).mul(43758.5453));
 const vnoise = Fn(([p]) => {
   const i = floor(p), f = fract(p);
   const u = f.mul(f).mul(float(3).sub(f.mul(2)));
   return mix(mix(hash(i), hash(i.add(vec2(1, 0))), u.x), mix(hash(i.add(vec2(0, 1))), hash(i.add(vec2(1, 1))), u.x), u.y);
-});
+}, { p: 'vec2', return: 'float' });
 
 // How white this point is: faces up, and inside the patches the cover reaches
 const snowAt = Fn(([share]) => {
@@ -28,14 +40,9 @@ const snowAt = Fn(([share]) => {
   return smoothstep(edge.sub(0.12), edge.add(0.04), patch).mul(up).mul(smoothstep(0.0, 0.05, cover));
 });
 
-// The plowed streets' leftover slush, one field in world space for the asphalt, the brick and concrete streets laid
-// over it and the paint on all three, so a street keeps its look across a change of paving: wet gray slush a stride or
-// two across, breaking up finely at its edges, over about a quarter of the roadway at full cover and none at a dusting.
-// Where a surface knows its place across the street (`frame`: x the offset from the street's middle, y its half width,
-// z how far to follow the lanes, 0 to 1; brick-streets.js), the slush lies as traffic and the plows leave it: windrows
-// whiter and fuller along the gutters, a little along the middle, some between each lane's wheel paths, and the wheel
-// paths themselves clear. Elsewhere (the asphalt, which is one sheet under the whole town) it lies in the same field
-// at the average of those
+// One field over the plowed road and its paint. The local map adds
+// the actual wheel paths and curbs, including intersections. Further
+// away simpler strips follow a brick or concrete road's cross-section.
 const SLUSH = vec3(0.56, 0.575, 0.6);
 function plowedSlush(frame) {
   const cover = cityUniforms.uSnow;
@@ -52,6 +59,19 @@ function plowedSlush(frame) {
     const shaped = clamp(gutter.mul(0.95).add(middle.mul(0.3)).add(float(1).sub(track).mul(0.24)).sub(track.mul(0.35)), 0, 1);
     lie = mix(lie, shaped, frame.z);
   }
+  const lane = laneWearAt(wp);
+  if (lane) {
+    const powder = texture(powderTile(), wp.mul(0.31));
+    const ice = texture(powderTile(), vec2(wp.y.negate(), wp.x).mul(0.069));
+    const patches = ice.r.mul(0.42).add(ice.g.mul(0.24)).add(powder.r.mul(0.24)).add(powder.g.mul(0.1));
+    const flecks = powder.b.sub(0.5);
+    const bank = clamp(lie.mul(0.86).add(lane.g.mul(0.68)).sub(lane.r.mul(0.59)), 0, 1);
+    const layer = patches.mul(0.61).add(bank.mul(0.39)).add(flecks.mul(0.23)).add(cover.mul(0.48));
+    const mask = smoothstep(0.93, 1.075, layer).mul(smoothstep(0.55, 0.85, normalWorldGeometry.y))
+      .mul(smoothstep(0, 0.06, cover));
+    const dirty = mix(vec3(0.31, 0.327, 0.35), vec3(0.79, 0.84, 0.91), smoothstep(0.39, 0.94, bank));
+    return { mask, color: dirty.mul(flecks.mul(0.39).add(0.94)) };
+  }
   const t = float(1).sub(cover.mul(0.42));
   const mask = smoothstep(t.sub(0.12), t.add(0.08), broad.mul(0.62).add(lie.mul(0.38)))
     .mul(smoothstep(0.55, 0.85, normalWorldGeometry.y)).mul(smoothstep(0.0, 0.05, cover)).mul(0.88);
@@ -59,14 +79,16 @@ function plowedSlush(frame) {
 }
 
 // Every lit material under root gets the snow over its own color (a plowed street's, and its paint's, the slush) (not where each copy brings its own color, which
-// three.js multiplies in after it: parked cars). A vertex-colored material (house and survey roofs, the river banks)
+// three.js multiplies in after it). A vertex-colored material (house and survey roofs, the river banks)
 // takes its vertex color into the mix itself and stops three.js multiplying it in again after, so its roofs whiten
 // too; a mesh without the colors reads them as white
-function dressForSnow(root) {
+function dressForSnow(root, streamed) {
   let n = 0;
   root.traverse((o) => {
-    if (!o.isMesh || o.instanceColor) return;
-    for (const mat of Array.isArray(o.material) ? o.material : [o.material]) {
+    if (o.instanceColor) return;
+    const material = o.isMesh ? o.material : streamed?.get(o);
+    if (!material) return;
+    for (const mat of Array.isArray(material) ? material : [material]) {
       if (!mat?.isMeshStandardNodeMaterial || (mat.transparent && !mat.userData.plowed) || mat.alphaTest > 0 || mat.alphaTestNode || mat.userData.snowDressed) continue;
       const share = mat.userData.snow ?? 1;
       if (typeof share === 'number' && share <= 0) continue;
@@ -79,7 +101,9 @@ function dressForSnow(root) {
       if (mat.userData.plowed) {
         const slush = plowedSlush(mat.userData.roadFrame || null);
         mat.colorNode = mix(base, slush.color, slush.mask);
-      } else mat.colorNode = mix(base, SNOW, snowAt(float(share)));
+      } else if (mat.userData.snowSurface && (TIER.name === 'full' || TIER.name === 'light')) {
+        settleSnow(mat, base, cityUniforms.uSnow.mul(share));
+      } else mat.colorNode = mix(base, SNOW, snowAt(snowShare(share)));
       mat.needsUpdate = true;
       n++;
     }

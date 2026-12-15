@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { addBuildingDetails } from './building-details.js';
+import { airHandler, roofFittings } from './roof-fittings.js';
 import {
   Fn,
   vec2,
@@ -26,6 +27,7 @@ import {
   avenueX
 } from './city-config.js';
 import {
+  cityUniforms,
   createPreWarBuildingMaterial,
   createCurtainWallMaterial,
   createBillboardMaterial,
@@ -168,7 +170,7 @@ class Quadtree {
   }
 }
 
-function buildCityBlocks(scene, landmarkColliders = [], addresses = null, gasStations = null) {
+function buildCityBlocks(scene, landmarkColliders = [], addresses = null, gasStations = null, openRoofs = []) {
   const group = new THREE.Group();
   group.name = 'CityBlocks';
   const colliders = [];
@@ -345,6 +347,9 @@ function buildCityBlocks(scene, landmarkColliders = [], addresses = null, gasSta
   // (a landmark on the survey's own outline names the block it replaces, and its colliders keep off the rest)
   // (`replaces` is one block, or a list where one collider stands for several, as the stadium's wall)
   const replaced = new Set(landmarkColliders.flatMap((c) => c.replaces ?? []));
+  // Park roofs are open to walkers. Their supports have their own
+  // colliders in street-details, with no wall across the entrances.
+  for (const roof of openRoofs) replaced.add(roof);
   // (and one it runs into, as the parking structure down Graffiti Alley, gives the block cut back to its own face; a
   // block that's replaced is left out before it's reshaped)
   const reshaped = new Map(landmarkColliders.filter((c) => c.reshapes).map((c) => [c.reshapes.from, c.reshapes.to]));
@@ -570,6 +575,7 @@ function buildCityBlocks(scene, landmarkColliders = [], addresses = null, gasSta
     }
     surveyedBuckets[mat].push(record);
     const detail = {
+      facade: mat,
       cx: b.cx, cz: b.cz, minX: b.minX, maxX: b.maxX, minZ: b.minZ, maxZ: b.maxZ,
       cornices: [], waterTowers: [], hvacUnits: [], fireEscapes: [], awnings: [], scaffoldSheds: [], footprints: []
     };
@@ -586,9 +592,10 @@ function buildCityBlocks(scene, landmarkColliders = [], addresses = null, gasSta
     allBlocks.push(detail);
   }
   // Reserve every fire escape before placing storefronts on neighbouring buildings.
+  const roofDetail = TIER.name === 'full' || TIER.name === 'light';
   for (const { b, detail, masonry, rand } of detailsToPlace) {
     const neighbours = nearbyReserves(b, 6);
-    for (const reserve of addBuildingDetails(b, detail, { masonry, rand, neighbours })) addReserve(reserve);
+    for (const reserve of addBuildingDetails(b, detail, { masonry, rand, neighbours, roofDetail })) addReserve(reserve);
     // Lamp: details were placed from street level (y = 0); lift them onto the building's ground, sheds onto the
     // sidewalk's where they stand
     for (const list of [detail.cornices, detail.waterTowers, detail.hvacUnits, detail.fireEscapes, detail.awnings]) {
@@ -621,7 +628,7 @@ function buildCityBlocks(scene, landmarkColliders = [], addresses = null, gasSta
     if (!items.length) return;
     for (const r of items) r.signFronts = !r.storefronts && r.kind !== 5 && r.kind !== 6 && (i < 5 || i > 7) && r.height >= 3.1;
     for (const r of items) r.facade = i; // (its look, for the far city's block: far-city.js)
-    group.add(createBuildingFootprints(materials[i], items, i < 2 || i >= 5 ? b => nearbyReserves(b, 2) : undefined));
+    group.add(createBuildingFootprints(materials[i], items, b => nearbyReserves(b, 2), groundHeight));
   });
   {
     const s = shopBayStats();
@@ -837,7 +844,9 @@ function buildCityBlocks(scene, landmarkColliders = [], addresses = null, gasSta
     const sideCol = mix(color(0x7c848c), color(0x282e36), max(louverSlat.mul(0.72), panelSeam.mul(0.35)));
     return mix(sideCol, topCol, isTop);
   })();
-  const hvacInst = new THREE.InstancedMesh(unitBox, hvacMat, MAX_HVAC);
+  const handler = roofDetail ? airHandler() : { geo: unitBox, mat: hvacMat };
+  const hvacInst = new THREE.InstancedMesh(handler.geo, handler.mat, MAX_HVAC);
+  hvacInst.name = 'AirHandlers';
   hvacInst.castShadow = hvacInst.receiveShadow = true;
   hvacInst.frustumCulled = false;
   group.add(hvacInst);
@@ -893,6 +902,8 @@ function buildCityBlocks(scene, landmarkColliders = [], addresses = null, gasSta
     attribute.needsUpdate = true;
   }
 
+  const updateRoofs = roofDetail ? roofFittings(group, cityUniforms.uInteriorGlow, flagRange) : null;
+
   // (focus2X, focus2Z: the second player's, in split screen, whose half shows the details round them too)
   let lastStream2X = NaN;
   let lastStream2Z = NaN;
@@ -921,6 +932,7 @@ function buildCityBlocks(scene, landmarkColliders = [], addresses = null, gasSta
       return two ? Math.min(d, (blk.cx - focus2X) * (blk.cx - focus2X) + (blk.cz - focus2Z) * (blk.cz - focus2Z)) : d;
     };
     nearbyBlocks.sort((a, b) => away(a) - away(b));
+    updateRoofs?.(nearbyBlocks, away);
 
     let corniceCount = 0;
     let wtCount = 0;
@@ -963,9 +975,10 @@ function buildCityBlocks(scene, landmarkColliders = [], addresses = null, gasSta
       // 3. Rooftop HVAC & mechanical bulkheads
       for (let i = 0; i < blk.hvacUnits.length && hvacCount < MAX_HVAC; i++) {
         const u = blk.hvacUnits[i];
-        dummy.rotation.set(0, u.ry || 0, 0);
+        const turn = roofDetail && u.w < u.d;
+        dummy.rotation.set(0, (u.ry || 0) + (turn ? Math.PI / 2 : 0), 0);
         dummy.position.set(u.x, u.y + u.h * 0.5, u.z);
-        dummy.scale.set(u.w, u.h, u.d);
+        dummy.scale.set(turn ? u.d : u.w, u.h, turn ? u.w : u.d);
         dummy.updateMatrix();
         hvacInst.setMatrixAt(hvacCount++, dummy.matrix);
       }

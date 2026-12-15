@@ -1,6 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { color, float, mix, smoothstep } from 'three/tsl';
-import { cityUniforms } from './tsl-materials.js';
+import { landmarkGlass } from './landmark-glass.js';
 import { groundHeight } from './terrain.js';
 import { REAL_BUILDINGS } from './building-geodata.js';
 import { polygonContains } from './building-collision.js';
@@ -901,14 +900,6 @@ function buildCampusLandmarks(group, colliders, sites) {
   const hands = burtonHands();
   if (hands) group.add(hands);
   return built;
-}
-
-// The hand-modeled landmarks' glass: dark by day, lit warm from inside at dusk and night as the survey buildings'
-// windows round them are (cityUniforms.uInteriorGlow)
-function landmarkGlass() {
-  const mat = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.15, metalness: 0.5, side: THREE.DoubleSide });
-  mat.emissiveNode = color(0xffcf8a).mul(mix(float(0.012), float(0.75), smoothstep(0.35, 1.3, cityUniforms.uInteriorGlow)));
-  return mat;
 }
 
 export { buildCampusLandmarks, builder, groundOf, strips, landmarkGlass };

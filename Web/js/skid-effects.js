@@ -2,6 +2,7 @@ import * as THREE from 'three/webgpu';
 import { random } from '../lamp-game.js';
 import { uv, smoothstep, attribute } from 'three/tsl';
 import { drawOver } from './terrain.js';
+import { createPuffMaterial } from './tsl-materials.js';
 import { blockAt } from './city-config.js';
 import { ROAD_LAYER_PULL, LIFT } from './ground-lifts.js';
 
@@ -51,13 +52,7 @@ function createSkidEffects(scene) {
   const fade = new THREE.InstancedBufferAttribute(new Float32Array(MAX_SMOKE), 1);
   fade.setUsage(THREE.DynamicDrawUsage);
   smokeGeo.setAttribute('fade', fade);
-  const smokeMat = new THREE.MeshStandardNodeMaterial({ color: 0xe4e4e2, roughness: 1, metalness: 0, transparent: true,
-    depthWrite: false });
-  {
-    const d = uv().sub(0.5).length().mul(2);
-    smokeMat.opacityNode = smoothstep(1, 0, d).pow(1.6).mul(attribute('fade', 'float')).mul(0.42);
-    smokeMat.emissive = new THREE.Color(0x101010);
-  }
+  const smokeMat = createPuffMaterial(0xe4e4e2, 0x101010, 1.6, 0.42);
   const smoke = new THREE.InstancedMesh(smokeGeo, smokeMat, MAX_SMOKE);
   smoke.frustumCulled = false;
   smoke.count = 0;

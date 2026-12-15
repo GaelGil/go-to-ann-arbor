@@ -1,10 +1,13 @@
 import * as THREE from 'three/webgpu';
-import { attribute } from 'three/tsl';
+import { cameraPosition, positionWorld, smoothstep, uniform } from 'three/tsl';
+import { carCasters, shadeCapacity, SHADE_REACH } from './car-shade.js';
+import { SHADOW_PROXY_LAYER } from './scene-culling.js';
+import { footprint, instancedFootprints, parkedFootprint } from './axle-contact.js';
 import { log } from '../lamp-game.js';
-import { curbCuts } from './yards.js';
+import { curbCuts, curbCutTest } from './yards.js';
 import { PARKING_LOTS } from './city-config.js';
 import { GEO } from './city-geodata.js';
-import { BODY_SPECS, buildCarGeometry, buildCarProxyGeometry, buildSteerableWheelGeo, createLoftedCarMaterial, createCarWheelMaterial, annArborCar, kindNow } from './cars.js';
+import { BODY_SPECS, buildCarGeometry, buildCarProxyGeometry, buildSteerableWheelGeo, carAttributes, createLoftedCarMaterial, createCarWheelMaterial, annArborCar, kindNow } from './cars.js';
 import { MOTO_SPECS, buildMotoGeometry, createMotoMaterial } from './motorcycles.js';
 import { groundHeight, groundTilt } from './terrain.js';
 import { curbStalls } from './curb-parking.js';
@@ -26,7 +29,7 @@ import { OTHER_TUMBLE_DV, createTumble, kickTumble, pushTumble, stepTumble, pose
 // where they stood.
 
 const STALL_W = 2.7, MODULE = 18;
-const NEAR = 55, FAR = Math.round(320 * (TIER.farCut || 1));
+const NEAR = 55, FAR = Math.round(320 * (TIER.farCut || 1)), SORT_STEP = 12;
 // (on a phone, not the Xbox, made within 350 m and let go past 450: beyond about 60 m they're the light stand-ins anyway)
 const SMALL = TIER.name === 'phone' && !XBOX;
 const CELL = 250, STREAM_R = SMALL ? 350 : 550, LET_GO = SMALL ? 450 : 750;
@@ -147,30 +150,12 @@ function lotCars(out, free = null) {
   }
 }
 
-// Whether (x, z) is within `r` of a curb cut (a driveway's or an alley's mouth)
-function curbCutTest() {
-  const cutGrid = new Map();
-  const C = curbCuts();
-  for (let i = 0; i < C.length; i += 5) {
-    const k = `${Math.floor(C[i] / 20)},${Math.floor(C[i + 1] / 20)}`;
-    if (!cutGrid.has(k)) cutGrid.set(k, []);
-    cutGrid.get(k).push(C[i], C[i + 1]);
-  }
-  return (x, z, r = 4.5) => {
-    const gx = Math.floor(x / 20), gz = Math.floor(z / 20);
-    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
-      const c = cutGrid.get(`${gx + i},${gz + j}`);
-      if (c) for (let k = 0; k < c.length; k += 2) if (Math.hypot(c[k] - x, c[k + 1] - z) < r) return true;
-    }
-    return false;
-  };
-}
-
-function streetCars(out, nearCut = curbCutTest(), free = null) {
+function streetCars(out, nearCut = curbCutTest(), free = null, busBays = null) {
   // about seven in ten of the stalls marked along the parking lanes (curb-parking.js), facing the way traffic goes;
   // on a residential street's unmarked curb about half, most driveways having room for the household's cars
   // (`free`: the stalls left empty, parked-life.js; `curb`: which way the curb is from the stall)
   for (const st of curbStalls()) {
+    if (busBays?.has(st)) continue;
     const empty = hash(st.x, st.z, 3) > (st.marked === false ? 0.5 : 0.72);
     if ((empty && !free) || nearCut(st.x, st.z)) continue;
     const yaw = st.side > 0 ? Math.atan2(st.tx, st.tz) : Math.atan2(-st.tx, -st.tz);
@@ -247,10 +232,10 @@ function drivewayCars(out) {
 // `blocked(x, z)`: whether a building stands there (main.js, from the player's colliders), asked of a driveway's car
 // when its cell is made: the map's garage doors aren't all where a car can pull up, so one that would stand in a house
 // isn't parked
-function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, rigs = [], blocked = null) {
+function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, rigs = [], blocked = null, busBays = null) {
   let spots = [], empty = [];
   lotCars(spots, empty);
-  streetCars(spots, undefined, empty);
+  streetCars(spots, undefined, empty, busBays);
   drivewayCars(spots);
   if (keepOut) spots = spots.filter((s) => !keepOut(s.x, s.z));
   if (keepOut) empty = empty.filter((s) => !keepOut(s.x, s.z));
@@ -391,14 +376,10 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
   const setFor = (kind, cars = []) => {
     const spec = specOf(kind);
     // traffic's material; each car's state turns its lamps off (put)
-    const mat = spec.moto ? createMotoMaterial(null, { parked: true }) : createLoftedCarMaterial(spec, null, { parked: true });
-    // Lamp: how much of the snow lying on each car is still on it (snow-cover.js), 1 till it's hit (shake)
-    if (!spec.moto) mat.userData.snow = attribute('carSnow', 'float');
+    const mat = spec.moto ? createMotoMaterial(null, { parked: true }) : createLoftedCarMaterial(spec);
     const capacity = (streamed ? (most[kind] || 0) * (SMALL ? 1 : 2) : cars.length) + SPARE; // (a phone plays alone)
     const make = (geo, shadow = true) => {
-      geo.setAttribute('paintColor', new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3), 3));
-      geo.setAttribute('carState', new THREE.InstancedBufferAttribute(new Float32Array(capacity * 4), 4));
-      if (!spec.moto) geo.setAttribute('carSnow', new THREE.InstancedBufferAttribute(new Float32Array(capacity).fill(1), 1));
+      carAttributes(geo, capacity, spec.moto ? null : 1);
       const m = new THREE.InstancedMesh(geo, mat, capacity);
       m.count = 0;
       m.frustumCulled = false;
@@ -408,7 +389,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
       group.add(m);
       return m;
     };
-    return { kind, capacity, cars, left: [], moto: !!spec.moto,
+    return { kind, capacity, cars, left: [], moto: !!spec.moto, contact: footprint(spec),
       near: make(spec.moto ? buildMotoGeometry(spec, true) : buildCarGeometry(spec, false), true),
       far: make(spec.moto ? buildMotoGeometry(spec, false) : buildCarProxyGeometry(spec), false) };
   };
@@ -429,11 +410,20 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
     return m;
   };
   const wheelL = wheelMesh(-1), wheelR = wheelMesh(1);
-  // A single draw for the soft contact patches. Carry each one on its car's
-  // transform so it follows the grade, the garage floor and a car shoved out of place.
-  // (only where the sun's shadows aren't drawn, an Xbox, a phone, split screen: main.js shade(), as ground-shade.js's
-  // blobs; over the sun's own shadow it darkened a parked car's underside twice)
-  const patches = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), createContactShadowMaterial(), 320);
+  // Keep the footprint when a car changes detail and when the sun is
+  // hidden by a building. With sun shadows, ease its strength a little.
+  // Fade only at the far end of the street, in world space per view, well
+  // before the camera's next 12 m sort can drop it. On short ranges the
+  // car and its footprint travel together all the way to the draw limit.
+  const reach = Math.min(FAR, SHADE_REACH);
+  const room = shadeCapacity(spots, reach, SMALL ? 1 : 2);
+  const casters = TIER.shadows ? carCasters(group, room, SHADOW_PROXY_LAYER) : null;
+  const strength = uniform(TIER.shadows ? .74 : 1);
+  const end = reach - SORT_STEP - 4; // include the length of the footprint beyond the car centre
+  const weight = reach < 150 ? null : smoothstep(end * .68, end,
+    positionWorld.xz.sub(cameraPosition.xz).length()).oneMinus();
+  const { geometry, axles, sizes, bends } = instancedFootprints(room, strength, true);
+  const patches = new THREE.InstancedMesh(geometry, createContactShadowMaterial({ axles, weight }), room);
   patches.name = 'ParkedCarShade';
   patches.count = 0;
   patches.renderOrder = 997;
@@ -442,8 +432,14 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
   group.add(patches);
   const patch = new THREE.Matrix4();
   function placePatch(c) {
+    let bend = 0;
     if (c.tumble) patch.makeScale(0, 0, 0);
-    else patch.makeScale(c.halfW * 2 + 0.42, 1, c.halfL * 2 + 0.45).setPosition(0, 0.032, c.mid).premultiply(c.mat);
+    else if (c.wheelMats) bend = parkedFootprint(patch, c.set.contact, c.wheelMats);
+    else {
+      const { w, l } = c.set.contact;
+      patch.makeScale(2 * w, 1, 2 * l).setPosition(0, .032, 0).premultiply(c.mat);
+    }
+    bends.setX(c.patch, bend);
     patches.setMatrixAt(c.patch, patch);
   }
   const decor = createCarDecor(group, 120), DECOR_FAR = 200;
@@ -601,13 +597,14 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
     if (!roofsCleared) clearRoofs();
     const px = camera.position.x, pz = camera.position.z;
     const qx = camera2 ? camera2.position.x : Infinity, qz = camera2 ? camera2.position.z : Infinity;
-    const moved2 = camera2 ? !(Math.hypot(qx - last2X, qz - last2Z) < 12) : last2X !== Infinity;
-    if (Math.hypot(px - lastX, pz - lastZ) < 12 && !moved2) return;
+    const moved2 = camera2 ? !(Math.hypot(qx - last2X, qz - last2Z) < SORT_STEP) : last2X !== Infinity;
+    if (Math.hypot(px - lastX, pz - lastZ) < SORT_STEP && !moved2) return;
     lastX = px; lastZ = pz; last2X = qx; last2Z = qz;
     const at = camera2 ? [[px, pz], [qx, qz]] : [[px, pz]];
     if (streamed) streamCells(at);
     const far2 = FAR * FAR, near2 = NEAR * NEAR;
     wheelL.count = 0; wheelR.count = 0; patches.count = 0;
+    casters?.begin();
     decor.begin();
     carBikes.begin();
     carCargo.begin();
@@ -616,15 +613,18 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
       set.near.count = 0; set.far.count = 0;
       for (let k = 0; k < set.cars.length; k++) {
         const c = set.cars[k];
-        c.slot = null; c.wn = -1; c.patch = -1; c.set = set; c.k = k;
+        c.slot = null; c.wn = -1; c.patch = -1; c.caster = -1; c.set = set; c.k = k;
         // (the box stays on the wall when the car's taken)
         if (c.charge && Math.min((c.charge.x - px) ** 2 + (c.charge.z - pz) ** 2, (c.charge.x - qx) ** 2 + (c.charge.z - qz) ** 2) < CHARGE_FAR * CHARGE_FAR) drawCharge(c);
         if (c.gone) continue;
         const d2 = camera2 ? Math.min((c.x - px) ** 2 + (c.z - pz) ** 2, (c.x - qx) ** 2 + (c.z - qz) ** 2) : (c.x - px) ** 2 + (c.z - pz) ** 2;
         if (d2 > far2) continue;
         put(d2 < near2 ? set.near : set.far, 0, set, k);
-        if (d2 < 115 * 115 && patches.count < patches.instanceMatrix.count) {
+        if (d2 <= reach * reach && patches.count < room) {
+          if (casters && d2 >= near2 && !set.moto) c.caster = casters.add(BODY_SPECS[c.kind], c.mat);
           c.patch = patches.count++;
+          const { w, l, x, z } = set.contact;
+          sizes.setXYZW(c.patch, w, l, x, z);
           placePatch(c);
         }
         if (c.deco && d2 < DECOR_FAR * DECOR_FAR) decor.add(c.kind, c.deco, c.mat);
@@ -652,7 +652,13 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
     carBikes.end();
     carCargo.end();
     for (const m of [boxes, lamps, cords]) { m.visible = m.count > 0; if (m.count) m.instanceMatrix.needsUpdate = true; }
-    if (patches.count) flagRange(patches.instanceMatrix, patches.count);
+    casters?.end();
+    patches.visible = patches.count > 0;
+    if (patches.count) {
+      flagRange(patches.instanceMatrix, patches.count);
+      flagRange(sizes, patches.count);
+      flagRange(bends, patches.count);
+    }
     wheelL.visible = wheelR.visible = wheelL.count > 0;
     if (wheelL.count) {
       flagRange(wheelL.instanceMatrix, wheelL.count);
@@ -908,8 +914,11 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
           st.needsUpdate = true;
         }
       }
+      if (c.caster >= 0) casters.move(c.caster, BODY_SPECS[c.kind], c.mat);
       if (c.patch >= 0) {
         placePatch(c);
+        bends.addUpdateRange(c.patch, 1);
+        bends.needsUpdate = true;
         patches.instanceMatrix.addUpdateRange(c.patch * 16, 16);
         patches.instanceMatrix.needsUpdate = true;
       }
@@ -1123,7 +1132,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
   }
 
   console.info(`[parked] ${spots.length} parked cars, ${spots.filter((s) => s.street).length} on the streets`);
-  const shade = (on) => { patches.visible = on; };
+  const shade = (noSunShadows) => { strength.value = noSunShadows ? 1 : .74; };
   return { group, colliders, shade, update, step, wake, shake, tumble, spill, dropDeco, dropBike, unsave, forget, count: spots.length, nearest, take, replay, reset, loose, history,
     streamed, stallsNear, carsNear, drive, stop, depart, arrive, isDriven,
     set onColliders(fn) { onColliders = fn; }, set onCargo(fn) { onCargo = fn; }, set near(fn) { near = fn; } };

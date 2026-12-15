@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { GEO } from './city-geodata.js';
+import { groundHeight } from './terrain.js';
 import { hot } from '../lamp-game.js';
 
 // Signs the survey put on the wrong wall of their building, moved to the side the door is on: [name, x, z, degrees]
@@ -35,6 +36,9 @@ export const SHOP_CUISINES = ['generic', 'pizza', 'mexican', 'chinese', 'japanes
   'italian', 'diner', 'burger', 'sandwich', 'chicken', 'steakhouse', 'seafood', 'barbecue'];
 export const BAY_WIDTH = 7.5;
 export const SHOP_BAY_COLS = 32, SHOP_BAY_ROWS = 2048;
+// Lower six bits of the bay's alpha, below the canopy and blank-wall
+// flags. One sixteenth of a metre per step covers all surveyed shop drops.
+export const SHOP_DROP_STEPS = 16;
 
 // kept while the game's code runs again for a change: the materials made with it are (lamp-game.js)
 export const shopBayMap = hot(import.meta).keep('shopBayMap4', () => {
@@ -196,10 +200,24 @@ export function shopWallRow(a, b, record = null, polygon = null, front = null) {
     owner[bay] = f.i;
     const c = (bay + 0.5) * width;
     state.placed.set(f.i, { x: a.x + ux * c + nx * 0.18, z: a.y + uz * c + nz * 0.18, w: Math.min(list[f.i * 7 + 3], Math.max(width - 0.7, 2)),
-      ground: record ? record.ground : undefined }); // (the ground its building, and so its shopfront, stands on)
+      ground: record ? record.ground : undefined });
   }
   const row = state.nextRow++;
   const data = shopBayMap.image.data;
+  // Buildings stand on their highest corner. On a hill the sidewalk can
+  // be nearly a storey lower. Step down by bay, with each sill just over
+  // the higher of the two ends. The shader and the room use this same value.
+  const ground = record?.ground ?? 0;
+  const drops = new Uint8Array(cols);
+  if (record) {
+    let start = groundHeight(a.x, a.y);
+    for (let c = 0; c < cols; c++) {
+      const end = groundHeight(a.x + ux * (c + 1) * width, a.y + uz * (c + 1) * width);
+      drops[c] = Math.max(0, Math.min(63, Math.round((ground - Math.max(start, end) - 0.08) * SHOP_DROP_STEPS)));
+      data[(row * SHOP_BAY_COLS + c) * 4 + 3] = drops[c];
+      start = end;
+    }
+  }
   // a shopping centre's or strip mall's front onto its lot: every bay along it a shopfront (the rest of the wall
   // plain block, the texel's a 255), the ones nobody named being shops the map doesn't know. A building the map
   // names one business in that's deeper than BIG_BOX is that business's big store (a Kroger, a Target): its front is
@@ -211,17 +229,24 @@ export function shopWallRow(a, b, record = null, polygon = null, front = null) {
   if (front) {
     const shop = new Array(cols).fill(!(front.depth > BIG_BOX && !front.signs));
     if (!shop[0]) for (let c = Math.max(0, (cols >> 1) - 1); c <= Math.min(cols - 1, cols >> 1); c++) shop[c] = true;
-    // (a: 255 plain block; 64 a shopfront under the canopy, the wall's own block above it)
-    for (let c = 0; c < cols; c++) data[(row * SHOP_BAY_COLS + c) * 4 + 3] = shop[c] ? 64 : 255;
+    // Share a level canopy until the slope calls for a step. The
+    // signs stay on its fascia, including over a lower doorway.
+    for (let c = 0; c < cols; c++) data[(row * SHOP_BAY_COLS + c) * 4 + 3] = shop[c] ? 64 + drops[c] : 255;
     for (let c = 0; c < cols;) {
       if (!shop[c]) { c++; continue; }
-      let e = c;
-      while (e + 1 < cols && shop[e + 1]) e++;
+      let e = c, low = drops[c], high = low;
+      while (e + 1 < cols && shop[e + 1]) {
+        const d = drops[e + 1];
+        if (Math.max(high, d) - Math.min(low, d) > SHOP_DROP_STEPS * 0.375) break;
+        low = Math.min(low, d); high = Math.max(high, d);
+        e++;
+      }
+      const base = ground - low / SHOP_DROP_STEPS;
       state.canopies.push({ x: a.x + ux * c * width, z: a.y + uz * c * width, ux, uz, nx, nz, length: (e - c + 1) * width,
-        ground: record ? record.ground : 0, height: record ? record.height : 4 });
+        ground: base, height: record ? record.height : 4 });
       for (let k = c; k <= e; k++) {
         const p = owner[k] >= 0 ? state.placed.get(owner[k]) : null;
-        if (p) { p.x += nx * (CANOPY.out - 0.18 + 0.02); p.z += nz * (CANOPY.out - 0.18 + 0.02); p.fascia = CANOPY.signY; }
+        if (p) { p.x += nx * (CANOPY.out - 0.18 + 0.02); p.z += nz * (CANOPY.out - 0.18 + 0.02); p.fascia = CANOPY.signY; p.ground = base; }
       }
       c = e + 1;
     }
@@ -245,8 +270,10 @@ export function shopWallRow(a, b, record = null, polygon = null, front = null) {
     data[at + 1] = bizNumber(i);
     data[at + 2] = state.cuisines ? state.cuisines[i] : 0;
     if (record) {
+      const drop = drops[c] / SHOP_DROP_STEPS;
+      if (own && !front) state.placed.get(i).ground = ground - drop;
       state.bays.push({ row, col: c, sign: i, type: state.types[i], own: own > 0, variant: state.variants[i] ? 1 : 0, biz: bizNumber(i), cuisine: state.cuisines ? state.cuisines[i] : 0,
-        x: a.x + ux * (c + 0.5) * width, z: a.y + uz * (c + 0.5) * width, ux, uz, width, record, polygon });
+        x: a.x + ux * (c + 0.5) * width, z: a.y + uz * (c + 0.5) * width, ux, uz, width, record, polygon, drop });
     }
   }
   shopBayMap.needsUpdate = true;

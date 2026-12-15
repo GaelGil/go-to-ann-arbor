@@ -22,8 +22,9 @@ the city's inventory, traffic and people; Michigan Stadium ("the Big House") mod
   and stands (it flies into the bowl; `helicopterFloor` in `controllers.js` uses `bowlSurface`), and any roof it
   was above: a house's own pitched roofs (houses.js gives the house's collider `roofs`, each a plane set), other
   buildings' flat tops. A roof it rests on doesn't push it sideways; one above it is still a wall.
-- **Cameras**: V (Shift-V back): chase, action, first person and scenic ones (`diag`, `mainStreet`, `stateLiberty`,
-  `burtonTower`, `burtonTop`, `bigHouse`, `arbRiver` in `cameras.js`). Looking back (X or the left stick's click,
+- **Cameras**. V cycles through chase, low-angle action and first person. Shift+V reverses the order.
+  Click the camera name to choose a scenic view or the drone. V or Shift+V returns to chase from either.
+  Looking back (X or the left stick's click,
   held: `keys.lookBack`) turns the chase, action and first-person views to see behind at once, and back as it's let go.
   In the car or on the bike the chase and action views widen with speed, from about 18 to 67 mph, up to 10° over the
   preset's view (5° on the Xbox: `SPEED_FOV`, `fovExtra` over `baseFov`, `projectFov`, so the jump camera's 40° and the

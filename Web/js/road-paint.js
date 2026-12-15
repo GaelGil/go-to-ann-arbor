@@ -3,8 +3,10 @@ import { CROSSWALK } from './road-network.js';
 import { GEO } from './city-geodata.js';
 import { createRoadPaintMaterial } from './tsl-materials.js';
 import { curbStalls } from './curb-parking.js';
+import { curbCutTest } from './yards.js';
 import { bridgeDecks, groundHeight, drawOver } from './terrain.js';
 import { TIER, phoneCanvas, uploadOnce } from './device-tier.js';
+import { reflectedPaint } from './reflected-paint.js';
 import { frameAt } from './brick-streets.js';
 
 // Road markings generated from the drivable road network (js/road-network.js), so the paint matches where traffic
@@ -22,6 +24,7 @@ const YELLOW = new THREE.Color(0xe8ad22);
 const GREEN = new THREE.Color(0x2f9e57); // Lamp: the bike lanes' green at conflict zones
 // Lamp: metres between a strip's vertices along it, so it follows the ground (further apart on a phone, short of memory)
 const STEP = TIER.name === 'phone' ? 10 : 6;
+const WEATHER_EDGES = TIER.name === 'full' || TIER.name === 'light';
 const HEIGHT = LIFT.paint; // above the asphalt (ground-lifts.js)
 import { LIFT, ROAD_LAYER_PULL } from './ground-lifts.js';
 import { TURN_LANES } from './turn-lanes-data.js';
@@ -50,8 +53,9 @@ function createRoadPaintChunkBuilder(name, { cellSize = PAINT_CELL_SIZE, cullDis
     const sx = ((az - bz) / len) * w * 0.5;
     const sz = ((bx - ax) / len) * w * 0.5;
     const end = phase + len * flow;
-    // Lamp: in lengths of at most STEP, so the strip can follow the ground (terrain.js lays each vertex on it and
-    // doesn't cut the strip itself: a cut would average its two sides' `side` vectors to nothing)
+    // Keep the bends short for the bridge decks. The ground mesh can
+    // split a strip even with zero drape tolerance. Carry half-width as
+    // well as signed offset through those cuts, including the taper.
     const pieces = Math.max(1, Math.ceil(len / STEP));
     const cell = cellAt((ax + bx) * 0.5, (az + bz) * 0.5);
     const { position, side, paint, colors, index } = cell;
@@ -63,6 +67,7 @@ function createRoadPaintChunkBuilder(name, { cellSize = PAINT_CELL_SIZE, cullDis
       for (const s of [-1, 1]) {
         position.push(x + sx * f * s, y, z + sz * f * s);
         side.push(sx * f * s, sz * f * s);
+        if (WEATHER_EDGES) side.push(w * f * 0.5);
         paint.push(u, period, duty);
         colors.push(col.r, col.g, col.b);
       }
@@ -76,7 +81,7 @@ function createRoadPaintChunkBuilder(name, { cellSize = PAINT_CELL_SIZE, cullDis
   function build() {
     const group = new THREE.Group();
     group.name = name;
-    const material = createRoadPaintMaterial();
+    const material = createRoadPaintMaterial(WEATHER_EDGES);
     let first = null;
 
     for (const cell of cells.values()) {
@@ -89,7 +94,7 @@ function createRoadPaintChunkBuilder(name, { cellSize = PAINT_CELL_SIZE, cullDis
       geometry.setAttribute('position', new THREE.Float32BufferAttribute(cell.position, 3));
       geometry.setAttribute('normal', new THREE.BufferAttribute(normal, 3));
       geometry.setAttribute('color', new THREE.Float32BufferAttribute(cell.colors, 3));
-      geometry.setAttribute('side', new THREE.Float32BufferAttribute(cell.side, 2));
+      geometry.setAttribute('side', new THREE.Float32BufferAttribute(cell.side, WEATHER_EDGES ? 3 : 2));
       geometry.setAttribute('paint', new THREE.Float32BufferAttribute(cell.paint, 3));
       // where it lies on a brick or concrete street, its place across it (createRoadPaintMaterial, snow-cover.js)
       const frame = new Float32Array(vertCount * 4);
@@ -186,12 +191,11 @@ function deckUnder(decks, x, z, dx, dz) {
   return null;
 }
 
-// Lamp: the lane-use arrows and ONLY painted as real road markings, crisp, from pictures on one canvas: a cell for
+// Lamp: the lane-use arrows and BUS painted as real road markings, crisp, from pictures on one canvas: a cell for
 // each arrow (left, ahead, right and their pairs; drawn elongated, 4.2 m along the lane and 2.4 m across, a 36 cm
-// shaft, a smooth bend into a turn, a pointed head) and one for ONLY (heavy letters 3.4 m tall along the lane, the
-// word 3 m across, reading left to right to the driver coming up to it); each laid on the ground as a small grid, all
+// shaft, a smooth bend into a turn, a pointed head) and one for BUS, read from behind. Each is laid on a small grid, all
 // one mesh. `spots`: [x, z, along x, along z, picture], from the picture's near end
-const MARK_W = 256, MARK_H = 512, ARROW_L = 4.2, ARROW_W = 2.4, WORD_L = 3.4, WORD_W = 3.0;
+const MARK_W = 256, MARK_H = 512, ARROW_L = 4.2, ARROW_W = 2.4, WORD_L = 2.65, WORD_W = 1.94;
 function laneMarkCanvas() {
   const c = document.createElement('canvas');
   c.width = MARK_W * 8; c.height = MARK_H;
@@ -221,14 +225,14 @@ function laneMarkCanvas() {
       ctx.moveTo(hx, hy - 0.5 * py); ctx.lineTo(hx, hy + 0.5 * py); ctx.lineTo(hx + sg * 0.55 * px, hy); ctx.closePath(); ctx.fill(); // (its tip 25 px inside the cell's edge)
     }
   }
-  // ONLY in cell 0, its letters filling the cell (the cell is ARROW_L by ARROW_W; laneWords stretches it to WORD_L by WORD_W)
+  // Cell zero is free. The stamped bus bays use it on the same draw.
   ctx.save();
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.font = '900 120px "Arial Narrow", Arial, Helvetica, sans-serif';
   ctx.translate(MARK_W / 2, MARK_H / 2);
   ctx.scale(1, 5.2);
-  ctx.fillText('ONLY', 0, 4, MARK_W - 40);
+  ctx.fillText('BUS', 0, 4, MARK_W - 40);
   ctx.restore();
   return c;
 }
@@ -418,6 +422,7 @@ function settleCrosswalks(walks, islandsNear) {
 
 function buildRoadPaint(scene, network, sharedBuilder = null) {
   const builder = sharedBuilder || createRoadPaintChunkBuilder('RoadMarkings');
+  const mirror = TIER.ao && !sharedBuilder ? reflectedPaint() : null;
   const lines = [];
   const bends = new Map();
   // Lamp: the paint on the overpasses' decks, at their height (not laid on the ground: terrain.js setOnTerrain)
@@ -427,6 +432,7 @@ function buildRoadPaint(scene, network, sharedBuilder = null) {
 
   // Flat strip w wide from a to b, with a dash pattern (period, duty cycle) running along it
   function strip(ax, az, bx, bz, w, col, period = 1, duty = 1, phase = 0, flow = 1) {
+    if (mirror && col !== GREEN) mirror.add(ax, az, bx, bz, w, col === YELLOW, period, duty, phase, flow);
     // (Lamp) where it runs along an overpass up off the ground, in short pieces on its deck
     if (deckBuilder && decks.near(ax, az, bx, bz)) {
       const len = Math.hypot(bx - ax, bz - az);
@@ -688,6 +694,7 @@ function buildRoadPaint(scene, network, sharedBuilder = null) {
     }
   }
 
+  const arrowSpots = []; // [x, z, heading x, heading z, picture: turn bits or zero for BUS]
   // Lamp: lane-use arrows on the approaches OpenStreetMap gives turn lanes (turn-lanes-data.js): one in each lane 8 m
   // before the stop line and, on a long approach, another 30 m back, where the map's lanes and the street's agree in
   // number: left, through and right arrows and their pairs (State at Huron, Scio Church at Main)
@@ -699,7 +706,6 @@ function buildRoadPaint(scene, network, sharedBuilder = null) {
       arrowCells.get(k).push(a);
     }
     const TAIL = -2.6; // (an arrow's near end, back from its spot)
-    const arrowSpots = []; // [x, z, along x, along z, picture: an arrow's code (bits 1 left, 2 ahead, 4 right) or 0 for ONLY]
     let painted = 0, unmatched = 0;
     for (const f of network.paintEdges || network.edges) {
       if (f.to.shape || f.cls === 0 || f.len < 14 || !f.lanes.length) continue;
@@ -727,16 +733,12 @@ function buildRoadPaint(scene, network, sharedBuilder = null) {
       for (const s of f.len > 60 ? [f.len - 12, f.len - 42] : [f.len - 12]) {
         lanes.forEach((o, k) => {
           const c = codes[k];
-          if (!c) return;
-          // (Lamp: drawn crisp from a picture of each arrow, as the ONLY is: paint strips came out worn and faded)
-          arrowSpots.push([...at(f, s + TAIL, o), f.dx, f.dz, c & 7]);
-          // (no ONLY: the town paints it on some turn lanes and not others, and the map doesn't say which)
+          if (c & 7) arrowSpots.push([...at(f, s + TAIL, o), f.dx, f.dz, c & 7]);
         });
       }
       painted++;
     }
     console.info(`[road paint] lane-use arrows on ${painted} approaches (${unmatched} tagged ones whose lanes don't match the street's)`);
-    if (arrowSpots.length) scene.add(laneWords(arrowSpots));
   }
 
   // A crosswalk at an intersection's end: where a painted crossing is mapped there, not where an unpainted one is,
@@ -943,9 +945,28 @@ function buildRoadPaint(scene, network, sharedBuilder = null) {
     }
   }
 
-  // Lamp: each parallel-parking stall's marks (curb-parking.js), from the parking lane's line to near the curb
+  // A painted boarding zone replaces the parking ticks only on
+  // marked curbs. No stripe through a crossing or driveway. Stamp
+  // the lane once per stretch, reading in the direction of arrival.
+  const stamped = [], nearCut = network.busBays?.size && curbCutTest();
+  function paintBay(st) {
+    if (nearCut(st.x, st.z, 6.4)) return;
+    for (const { e, s, o0, o1 } of settled) {
+      const x = st.x - e.sx, z = st.z - e.sz;
+      if (Math.abs(x * e.dx + z * e.dz - s) > st.length * .5 + WALK_W * .5 + .5) continue;
+      const offset = x * e.rx + z * e.rz;
+      if (offset > o0 - 2 && offset < o1 + 2) return;
+    }
+    const dx = st.nz, dz = -st.nx, h = st.lane * .5 - .25;
+    const x = st.x + st.nx * h, z = st.z + st.nz * h, r = st.length * .5 - .08;
+    strip(x - dx * r, z - dz * r, x + dx * r, z + dz * r, .16, YELLOW);
+    if (stamped.some(q => (q.x - st.x) ** 2 + (q.z - st.z) ** 2 < 16 ** 2 && q.nx * st.nx + q.nz * st.nz > .8)) return;
+    stamped.push(st);
+    arrowSpots.push([st.x - dx * WORD_L * .5, st.z - dz * WORD_L * .5, dx, dz, 0]);
+  }
   for (const st of curbStalls()) {
     if (st.marked === false) continue;
+    if (network.busBays?.has(st)) { paintBay(st); continue; }
     for (const end of [-0.5, 0.5]) {
       const cx = st.x + st.tx * st.length * end, cz = st.z + st.tz * st.length * end;
       const h = st.lane / 2;
@@ -953,7 +974,9 @@ function buildRoadPaint(scene, network, sharedBuilder = null) {
     }
   }
 
+  if (arrowSpots.length) scene.add(laneWords(arrowSpots));
   const group = builder.build();
+  if (mirror) group.userData.reflectedPaint = mirror.finish();
   scene.add(group);
   if (deckBuilder) {
     const onDecks = deckBuilder.build();

@@ -132,7 +132,8 @@ async function chooseTier() {
   }
   const asked = new URLSearchParams(location.search).get('tier');
   if (TIERS[asked]) name = asked;
-  Object.assign(TIER, TIERS[name]);
+  // TIER starts as the full preset. Only full and light opt into the AO pass.
+  Object.assign(TIER, { ao: false }, TIERS[name]);
   // Firefox's macOS WebGL2 backend stalls heavily on 4x MSAA RGBA16F offscreen blits + 11-pass HDR bloom
   if (FIREFOX && !asked) {
     Object.assign(TIER, { bloom: false, ao: false, antialias: false, scale: Math.min(TIER.scale, 0.75), farCut: Math.min(TIER.farCut, 0.65) });

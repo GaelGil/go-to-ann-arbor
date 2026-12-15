@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { drawOver } from './terrain.js';
+import { drawOver, footbridgeTop } from './terrain.js';
+import { TRAIL_RISE, TRAIL_PULL } from './ground-lifts.js';
 import { createParkLawnMaterial, createTrailMaterials, treeWind } from './tsl-materials.js';
 import { TIER } from './device-tier.js';
 import { uv, vec3, float, sin, cos, time, clamp, mix, positionGeometry, positionLocal, instanceIndex, transformNormalToView, varying, normalize, frontFacing } from 'three/tsl';
@@ -330,6 +331,35 @@ function softenBends(points, h) {
   points.splice(0, points.length, ...out);
 }
 
+// Stop a painted path at the bridge carrying it. Test only runs
+// entering a deck from an end, so a path crossing underneath is left
+// intact. Leave a small overlap to cover the end of the last plank.
+function groundTrail(t) {
+  let first = 2, last = t.length - 2;
+  const p = t.slice(2);
+  function trim(i, end, inc) {
+    for (; i !== end; i += inc) {
+      const x = t[i], z = t[i + 1], dx = t[i + inc] - x, dz = t[i + inc + 1] - z;
+      const length = Math.hypot(dx, dz);
+      if (length < .01) continue;
+      const ux = dx / length, uz = dz / length;
+      for (let s = 0; s < length; s += .25) {
+        if (Number.isFinite(footbridgeTop(x + ux * s, z + uz * s, ux, uz, true))) continue;
+        const cut = Math.max(0, s - .4);
+        p[i - 2] = x + ux * cut;
+        p[i - 1] = z + uz * cut;
+        return i;
+      }
+    }
+    return end;
+  }
+  first = trim(first, last, 2);
+  if (first === last) return null;
+  last = trim(last, first, -2);
+  if (first === 2 && last === t.length - 2) return p;
+  return last > first ? p.slice(first - 2, last) : null;
+}
+
 // Trails through the parks, woods and campus lawns (GEO.trails from build-annarbor.py, OpenStreetMap's paths and
 // footways with the city's Non-Motorized Routes' materials, and the city's trails and shared-use paths OSM is missing):
 // packed dirt or gravel on the woodland paths (kind 1), pale gray concrete on the park walks (0), dark asphalt on the
@@ -337,21 +367,20 @@ function softenBends(points, h) {
 function buildTrails(group, trails, lawnY) {
   if (!trails) return;
   const fine = TIER.name === 'full' || TIER.name === 'light';
-  const paths = [[], [], []], rise = [0.004, 0.03, 0.038];
+  const paths = [[], [], []];
   for (const t of trails) {
     const k = t[0];
     if (t.length < 6 || !paths[k]) continue;
-    const geo = ribbon(t.slice(2), t[1], lawnY + rise[k], fine);
+    const strip = groundTrail(t);
+    if (!strip) continue;
+    const geo = ribbon(strip, t[1], lawnY + TRAIL_RISE[k], fine);
     if (geo) paths[k].push(geo);
   }
   const [paved, dirt, asphalt] = paths;
   const mats = fine ? createTrailMaterials() : [overlay(0xa29e96), overlay(0x8f7c5e), overlay(0x55575a)];
-  // Mapped concrete paths fill gaps in the survey. Keep them lower than the surveyed walks (drawn as if 6 cm up) so the
-  // Diag's pavers show through, but 4.4 cm over the lawn in all, so the lawn's coarser drape doesn't show through them
-  // where the ground bends
-  addMerged(group, dirt, drawOver(mats[1], 0.03), 'TrailsDirt');
-  addMerged(group, paved, drawOver(mats[0], 0.04), 'TrailsPaved');
-  addMerged(group, asphalt, drawOver(mats[2], 0.07), 'TrailsAsphalt');
+  addMerged(group, dirt, drawOver(mats[1], TRAIL_PULL[1]), 'TrailsDirt');
+  addMerged(group, paved, drawOver(mats[0], TRAIL_PULL[0]), 'TrailsPaved');
+  addMerged(group, asphalt, drawOver(mats[2], TRAIL_PULL[2]), 'TrailsAsphalt');
 }
 
 export { buildGolf, buildTrails, layOutHoles };

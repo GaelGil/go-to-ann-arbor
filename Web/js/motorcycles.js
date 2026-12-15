@@ -1,6 +1,11 @@
 import * as THREE from 'three/webgpu';
-import { attribute, color, float, mix, smoothstep, step, uniform, vec3 } from 'three/tsl';
+import {
+  Fn, If, attribute, cameraPosition, color, dot, length, mix, normalWorldGeometry,
+  normalize, positionWorld, reflect, smoothstep, step, uniform, vec3
+} from 'three/tsl';
+import { localReflections, streetRadiance } from './street-reflections.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { buildShell } from './helmets.js';
 import { cityUniforms } from './tsl-materials.js';
 
 // Motorcycles in traffic: a sport bike, a cruiser, a scooter, a touring bike and an adventure bike, each with its rider,
@@ -117,7 +122,7 @@ function makeBuilder(detail, wheels = true) {
   const len = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
   const bodyOn = true;
   const b = {
-    parts,
+    parts, detail, add,
     get on() { return bodyOn; },
     box(w, h, d, x, y, z, hex, opts, rx = 0) { if (bodyOn) add(place(new THREE.BoxGeometry(w, h, d), x, y, z, rx), hex, opts); },
     // an ellipsoid of radii (sx, sy, sz)
@@ -209,7 +214,21 @@ function makeBuilder(detail, wheels = true) {
 // The rider, from where their hips, shoulders, head, hands, knees and feet are, kept for posing a person on the bike
 // (PersonRig.perch, pedestrians.js); the bike's own geometry has no one on it
 function rider(b, pose) {
-  b.pose = { ...pose, standing: false };
+  // The rig sets the head from its shoulders. In a pose, 'head' would
+  // mean a turn and nod in radians (as for the customers in shops).
+  b.pose = { ...pose, ...b.hold, standing: false };
+}
+
+// Share the visible endpoints with the rider. The right bar is mirrored
+// by both the mesh builder and the hands in PersonRig.perch.
+function grips(b, inner, outer, radius) {
+  for (const x of [-1, 1]) {
+    b.tube([x * inner[0], inner[1], inner[2]], [x * outer[0], outer[1], outer[2]], radius, 0x171819, { rough: .89 });
+  }
+  b.hold = {
+    hand: outer.map((c, i) => (c + inner[i]) * .5),
+    grip: outer.map((c, i) => c - inner[i])
+  };
 }
 
 // a V-twin: crankcase, two finned cylinders with their heads, the primary and the air cleaner (cruisers, tourers)
@@ -233,9 +252,35 @@ function vTwin(b, y, z, scale = 1) {
 // a standing rider (scooter, hoverboard): one foot ahead of the other, knees a little bent
 function stander(b, deck, front, back, hand, lean = 0.08) {
   const hipY = deck + 0.92, hz = (front + back) / 2 - lean;
-  rider(b, { hip: [0, hipY, hz], shoulder: [0, hipY + 0.5, hz + lean], head: [0, hipY + 0.68, hz + lean * 1.2], hand,
+  rider(b, { hip: [0, hipY, hz], shoulder: [0, hipY + 0.5, hz + lean], hand,
     knee: [0.1, deck + 0.47, hz + 0.08], foot: [0.1, deck + 0.06, (front + back) / 2] });
   b.pose.standing = true;
+}
+
+// The chain runs over both sprockets. Short brackets carry the head and
+// tail lamps, and the brake cables loop out from under the grips.
+function cycleFittings(b, s, electric) {
+  const f = s.wb / 2;
+  const ring = electric ? 0.085 : 0.09;
+  b.disc(ring, 0.008, -0.05, 0.3, 0.02, 0x686b70, { metal: 0.85, rough: 0.35 }, 18);
+  for (const sign of [-1, 1]) {
+    b.tube([-0.055, 0.3 + sign * ring, 0.02], [-0.055, s.rr + sign * 0.04, -f], 0.006, 0x333333, DARKMETAL);
+  }
+  if (!b.detail) return;
+  const y = electric ? 0.95 : 0.9, z = f - (electric ? 0.12 : 0.10);
+  b.box(0.056, 0.046, 0.1, 0, y, z - 0.048, BLACK, DARKMETAL);
+  b.box(0.035, 0.04, 0.08, 0, electric ? 0.826 : 0.82, electric ? -f - 0.12 : -0.218, BLACK, DARKMETAL);
+  b.disc(0.042, 0.021, -0.045, s.rr, -f, ALU, DARKMETAL, 10);
+  b.disc(0.067, 0.011, -0.05, 0.3, 0.02, 0x25262a, DARKMETAL, 12);
+  const h = electric ? 1.045 : 0.98, bars = f - (electric ? 0.31 : 0.22);
+  for (const sign of [-1, 1]) {
+    b.tube([sign * 0.155, h, bars], [sign * 0.215, h - 0.042, bars + 0.052], 0.009, METAL, DARKMETAL);
+    const curve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(sign * 0.155, h, bars), new THREE.Vector3(sign * 0.138, h - 0.086, f - 0.093),
+      new THREE.Vector3(sign * 0.08, 0.78, f - 0.072), new THREE.Vector3(sign * 0.013, 0.74, f - 0.166)
+    ]);
+    b.parts.push(finish(new THREE.TubeGeometry(curve, 7, 0.0045, 3), BLACK));
+  }
 }
 
 const MODELS = {
@@ -256,18 +301,17 @@ const MODELS = {
     // bars and stem, saddle and post, cranks and chainring, pedals
     b.tube(head, [0, 0.98, f - 0.24], 0.013, METAL, DARKMETAL);
     b.tube([-0.22, 0.98, f - 0.22], [0.22, 0.98, f - 0.22], 0.012, BLACK, DARKMETAL);
-    for (const x of [-1, 1]) b.tube([x * 0.2, 0.98, f - 0.22], [x * 0.24, 0.98, f - 0.22], 0.017, 0x111111, { rough: 0.9 });
+    grips(b, [.169, .98, f - .22], [.271, .98, f - .22], .017);
     b.tube(seatTop, [0, 0.95, -0.22], 0.013, ALU, SHINY);
     b.shell([[-0.08, 0.97, 0.03, 0.02], [-0.18, 0.97, 0.05, 0.022], [-0.32, 0.98, 0.075, 0.03]], SEAT, { rough: 0.8 });
-    b.disc(0.09, 0.008, -0.05, 0.3, 0.02, 0x8a8f96, { metal: 0.85, rough: 0.35 }, 18);
-    b.box(0.005, 0.012, f, -0.055, 0.3, -f / 2 + 0.01, 0x333333, DARKMETAL);
+    cycleFittings(b, s, false);
     for (const x of [-1, 1]) {
       b.tube([x * 0.07, 0.3, 0.02], [x * 0.08, 0.3 + x * 0.12, 0.02 + x * 0.1], 0.01, ALU, SHINY);
       b.box(0.08, 0.02, 0.06, x * 0.12, 0.3 + x * 0.12, 0.02 + x * 0.1, 0x1a1a1a);
     }
     b.blob(0.03, 0.025, 0.02, 0, 0.9, f - 0.1, 0xfff6e0, { lamp: 1, rough: 0.15 });
     b.blob(0.02, 0.02, 0.012, 0, 0.82, -0.26, 0x6a0a0e, { lamp: 2, rough: 0.2 });
-    rider(b, { hip: [0, 1.04, -0.25], shoulder: [0, 1.5, -0.02], head: [0, 1.68, 0.07], hand: [0.21, 1.0, f - 0.2],
+    rider(b, { hip: [0, 1.04, -0.25], shoulder: [0, 1.5, -0.02],
       knee: [0.13, 0.78, 0.0], foot: [0.12, 0.4, 0.06] });
   },
   ebike(b, s) {
@@ -297,12 +341,11 @@ const MODELS = {
     // upright bars on a riser stem with a little display, saddle and post, cranks and chainring, pedals
     b.tube(head, [0, 1.04, f - 0.27], 0.015, METAL, DARKMETAL);
     b.tube([-0.26, 1.05, f - 0.33], [0, 1.04, f - 0.27], 0.012, BLACK, DARKMETAL, [0.26, 1.05, f - 0.33]);
-    for (const x of [-1, 1]) b.tube([x * 0.21, 1.05, f - 0.32], [x * 0.27, 1.05, f - 0.34], 0.018, 0x111111, { rough: 0.9 });
+    grips(b, [.19, 1.05, f - .315], [.29, 1.05, f - .345], .018);
     b.box(0.06, 0.012, 0.04, 0.07, 1.06, f - 0.27, 0x141518, { rough: 0.2, metal: 0.3 });
     b.tube(seatTop, [0, 0.95, -0.24], 0.014, BLACK, DARKMETAL);
     b.shell([[-0.1, 0.97, 0.04, 0.025], [-0.2, 0.97, 0.07, 0.03], [-0.33, 0.98, 0.095, 0.035]], SEAT, { rough: 0.8 });
-    b.disc(0.085, 0.008, -0.05, 0.3, 0.02, 0x8a8f96, { metal: 0.85, rough: 0.35 }, 18);
-    b.box(0.005, 0.012, f, -0.055, 0.3, -f / 2 + 0.01, 0x333333, DARKMETAL);
+    cycleFittings(b, s, true);
     for (const x of [-1, 1]) {
       b.tube([x * 0.07, 0.3, 0.02], [x * 0.08, 0.3 + x * 0.12, 0.02 + x * 0.1], 0.01, ALU, SHINY);
       b.box(0.08, 0.02, 0.06, x * 0.12, 0.3 + x * 0.12, 0.02 + x * 0.1, 0x1a1a1a);
@@ -310,7 +353,7 @@ const MODELS = {
     b.blob(0.035, 0.03, 0.025, 0, 0.95, f - 0.12, 0xfff6e0, { lamp: 1, rough: 0.15 });
     b.blob(0.03, 0.015, 0.012, 0, 0.84, -f - 0.15, 0x6a0a0e, { lamp: 2, rough: 0.2 });
     // sat more upright than on a bicycle
-    rider(b, { hip: [0, 1.04, -0.27], shoulder: [0, 1.53, -0.1], head: [0, 1.71, -0.03], hand: [0.22, 1.05, f - 0.32],
+    rider(b, { hip: [0, 1.04, -0.27], shoulder: [0, 1.53, -0.1],
       knee: [0.13, 0.78, 0.0], foot: [0.12, 0.4, 0.06] });
   },
   escooter(b, s) {
@@ -325,7 +368,7 @@ const MODELS = {
     b.blob(0.035, 0.03, 0.02, 0, 0.42, f - 0.08, 0xfff6e0, { lamp: 1, rough: 0.15 });
     b.box(0.06, 0.03, 0.05, 0, 1.0, f - 0.19, 0x222326, { rough: 0.3, metal: 0.3 });
     b.tube([-0.25, 1.01, f - 0.2], [0.25, 1.01, f - 0.2], 0.013, BLACK, DARKMETAL);
-    for (const x of [-1, 1]) b.tube([x * 0.18, 1.01, f - 0.2], [x * 0.26, 1.01, f - 0.2], 0.018, 0x111111, { rough: 0.9 });
+    grips(b, [.161, 1.01, f - .2], [.269, 1.01, f - .2], .018);
     b.blob(0.03, 0.012, 0.012, 0, 0.17, -f - 0.1, 0x6a0a0e, { lamp: 2, rough: 0.2 });
     stander(b, 0.16, 0.12, -0.18, [0.24, 1.0, f - 0.22], 0.04);
   },
@@ -340,7 +383,7 @@ const MODELS = {
     b.blob(0.05, 0.012, 0.012, 0, 0.11, 0.1, 0xbfe9ff, { lamp: 1, rough: 0.15 });
     b.blob(0.05, 0.012, 0.012, 0, 0.11, -0.1, 0x6a0a0e, { lamp: 2, rough: 0.2 });
     // the rider faces where it goes, feet apart on the pads
-    rider(b, { hip: [0, 1.05, -0.03], shoulder: [0, 1.55, 0.02], head: [0, 1.73, 0.04], hand: [0.3, 1.02, 0.05],
+    rider(b, { hip: [0, 1.05, -0.03], shoulder: [0, 1.55, 0.02], hand: [0.3, 1.02, 0.05],
       knee: [0.13, 0.6, 0.05], foot: [0.13, 0.19, 0] });
     b.pose.standing = true;
   },
@@ -364,7 +407,6 @@ const MODELS = {
       b.tube([x * 0.2, 0.96, 0.56], [x * 0.28, 1.0, 0.58], 0.008, BLACK);
       b.blob(0.05, 0.03, 0.02, x * 0.29, 1.0, 0.58, BLACK, DARKMETAL);
       b.tube([x * 0.09, 0.95, 0.46], [x * 0.27, 0.92, 0.4], 0.016, BLACK, DARKMETAL);
-      b.tube([x * 0.21, 0.925, 0.42], [x * 0.3, 0.915, 0.39], 0.022, 0x101010, { rough: 0.9 });
       b.box(0.01, 0.15, 0.24, x * 0.215, 0.58, 0.28, 0x111111);
     }
     // tank, seat, tail with its lamp and plate
@@ -384,7 +426,8 @@ const MODELS = {
     b.tube([-0.14, 0.4, -0.22], [-0.17, 0.62, -0.55], 0.065, CARBON, { metal: 0.3, rough: 0.35 });
     b.disc(0.045, 0.02, -0.17, 0.625, -0.56, CHROME, SHINY);
     for (const x of [-1, 1]) b.tube([x * 0.12, 0.45, -0.12], [x * 0.2, 0.45, -0.12], 0.012, ALU, SHINY);
-    rider(b, { hip: [0, 1.0, -0.17], shoulder: [0, 1.32, 0.2], head: [0, 1.42, 0.38], hand: [0.27, 0.95, 0.42], knee: [0.21, 0.82, 0.12], foot: [0.18, 0.47, -0.12] });
+    grips(b, [.201, .929, .425], [.309, .915, .39], .019);
+    rider(b, { hip: [0, 1.0, -0.17], shoulder: [0, 1.32, 0.2], knee: [0.21, 0.82, 0.12], foot: [0.18, 0.47, -0.12] });
   },
   cruiser(b, s) {
     const f = s.wb / 2;
@@ -396,7 +439,7 @@ const MODELS = {
     b.disc(0.085, 0.01, 0, 0.98, f - 0.07, 0xfff6e0, { lamp: 1, rough: 0.15 });
     b.shell([[f - 0.065, 0.98, 0.085, 0.085], [f - 0.075, 0.98, 0.085, 0.085]], 0xfff6e0, { lamp: 1, rough: 0.15 }, { e: 2 });
     for (const x of [-1, 1]) b.tube([x * 0.08, 1.1, 0.46], [x * 0.18, 1.28, 0.42], 0.018, CHROME, SHINY, [x * 0.38, 1.26, 0.3], [x * 0.44, 1.22, 0.2]);
-    for (const x of [-1, 1]) b.tube([x * 0.44, 1.22, 0.2], [x * 0.47, 1.215, 0.12], 0.024, 0x111111, { rough: 0.9 });
+    grips(b, [.431, 1.228, .215], [.486, 1.215, .123], .02);
     for (const x of [-1, 1]) b.blob(0.045, 0.045, 0.02, x * 0.26, 1.33, 0.38, CHROME, SHINY);
     b.fender(s.rf + 0.05, 0.16, s.rf, f, -0.25, 2.2, 0xffffff, PAINT);
     // frame, teardrop tank, the V-twin, staggered pipes
@@ -416,7 +459,7 @@ const MODELS = {
     b.blob(0.06, 0.03, 0.03, 0, s.rr * 2 + 0.06, -f - 0.36, 0x6a0a0e, { lamp: 2, rough: 0.2 });
     b.box(0.17, 0.1, 0.008, 0, s.rr * 2 - 0.08, -f - 0.4, 0xf2f2ee, { rough: 0.4 }, 0.2);
     for (const x of [-1, 1]) b.box(0.13, 0.025, 0.3, x * 0.26, 0.36, 0.42, 0x1a1a1a, DARKMETAL);
-    rider(b, { hip: [0, 0.82, -0.28], shoulder: [0, 1.38, -0.3], head: [0, 1.56, -0.27], hand: [0.43, 1.22, 0.18], knee: [0.23, 0.86, 0.24], foot: [0.25, 0.42, 0.42] });
+    rider(b, { hip: [0, 0.82, -0.28], shoulder: [0, 1.38, -0.3], knee: [0.23, 0.86, 0.24], foot: [0.25, 0.42, 0.42] });
   },
   scooter(b, s) {
     const f = s.wb / 2;
@@ -427,12 +470,12 @@ const MODELS = {
     // leg shield, curving round the rider's legs, and the steering column inside it
     b.shell([[0.52, 0.66, 0.24, 0.36], [0.47, 0.66, 0.235, 0.355], [0.4, 0.66, 0.2, 0.3]], 0xffffff, PAINT, { e: 3.2, rx: -0.2, p: [0, 0.3, 0.46] });
     b.tube([0, 0.7, 0.44], [0, 1.0, 0.5], 0.05, 0xffffff, PAINT);
+    grips(b, [.242, 1.07, .48], [.345, 1.07, .46], .019);
     // the handlebar cowl with its round lamp, the mirrors
     b.shell([[0.6, 1.07, 0.06, 0.06], [0.52, 1.08, 0.27, 0.07], [0.4, 1.06, 0.25, 0.06], [0.34, 1.04, 0.1, 0.05]], 0xffffff, PAINT, { e: 2.5 });
     b.disc(0.06, 0.02, 0, 1.08, 0.61, CHROME, SHINY);
     b.shell([[0.625, 1.08, 0.05, 0.05], [0.615, 1.08, 0.05, 0.05]], 0xfff6e0, { lamp: 1, rough: 0.15 }, { e: 2 });
     for (const x of [-1, 1]) {
-      b.tube([x * 0.27, 1.07, 0.47], [x * 0.33, 1.07, 0.46], 0.02, 0x2a2a2a, { rough: 0.9 });
       b.tube([x * 0.2, 1.1, 0.47], [x * 0.26, 1.3, 0.44], 0.008, CHROME, SHINY);
       b.disc(0.045, 0.012, x * 0.26, 1.33, 0.44, CHROME, SHINY, 12);
     }
@@ -446,7 +489,7 @@ const MODELS = {
     b.tube([-0.12, 0.2, -0.3], [-0.15, 0.25, -0.6], 0.055, 0x2b2d30, DARKMETAL);
     b.disc(0.03, 0.03, -0.15, 0.25, -0.62, CHROME, SHINY, 10);
     b.blob(0.07, 0.035, 0.02, 0, 0.63, -0.875, 0x6a0a0e, { lamp: 2, rough: 0.2 });
-    rider(b, { hip: [0, 0.86, -0.26], shoulder: [0, 1.38, -0.2], head: [0, 1.57, -0.16], hand: [0.29, 1.08, 0.46], knee: [0.18, 0.88, 0.17], foot: [0.14, 0.38, 0.2] });
+    rider(b, { hip: [0, 0.86, -0.26], shoulder: [0, 1.38, -0.2], knee: [0.18, 0.88, 0.17], foot: [0.14, 0.38, 0.2] });
   },
   touring(b, s) {
     const f = s.wb / 2;
@@ -458,6 +501,8 @@ const MODELS = {
     b.shell([[0.66, 1.2, 0.3, 0.012], [0.56, 1.36, 0.26, 0.012], [0.5, 1.44, 0.2, 0.01]], GLASS, { rough: 0.05, metal: 0.5 }, { e: 2.4 });
     b.blob(0.13, 0.06, 0.04, 0, 0.92, 0.82, 0xfff6e0, { lamp: 1, rough: 0.15 });
     for (const x of [-1, 1]) b.blob(0.06, 0.035, 0.03, x * 0.38, 1.04, 0.62, BLACK, DARKMETAL);
+    for (const x of [-1, 1]) b.tube([x * .085, 1.055, .429], [x * .14, 1.165, .342], .018, CHROME, SHINY, [x * .305, 1.12, .193]);
+    grips(b, [.285, 1.125, .21], [.39, 1.115, .17], .019);
     // console & tank, the engine, crash bars, floorboards
     b.shell([[0.4, 0.98, 0.18, 0.12], [0.2, 1.0, 0.22, 0.13], [0.0, 0.96, 0.2, 0.12], [-0.12, 0.92, 0.12, 0.08]], 0xffffff, PAINT);
     vTwin(b, 0.42, 0.1, 1.1);
@@ -471,7 +516,7 @@ const MODELS = {
     for (const x of [-1, 1]) b.box(0.1, 0.05, 0.01, x * 0.36, 0.72, -1.17, 0x6a0a0e, { lamp: 2, rough: 0.2 });
     for (const x of [-1, 1]) b.tube([x * 0.2, 0.32, -0.2], [x * 0.24, 0.38, -1.05], 0.045, CHROME, SHINY);
     for (const x of [-0.12, 0.12]) b.tube([x, 0.38, -0.1], [x, s.rr, -f], 0.03, BLACK, DARKMETAL);
-    rider(b, { hip: [0, 0.97, -0.25], shoulder: [0, 1.5, -0.16], head: [0, 1.68, -0.12], hand: [0.34, 1.12, 0.36], knee: [0.26, 0.97, 0.15], foot: [0.27, 0.42, 0.3] });
+    rider(b, { hip: [0, 0.97, -0.25], shoulder: [0, 1.5, -0.16], knee: [0.26, 0.97, 0.15], foot: [0.27, 0.42, 0.3] });
   },
   adventure(b, s) {
     const f = s.wb / 2;
@@ -488,6 +533,7 @@ const MODELS = {
     for (const x of [-0.07, 0.07]) b.blob(0.05, 0.05, 0.03, x, 1.12, 0.72, 0xfff6e0, { lamp: 1, rough: 0.15 });
     b.tube([-0.42, 1.28, 0.4], [-0.1, 1.26, 0.46], 0.016, BLACK, DARKMETAL, [0.1, 1.26, 0.46], [0.42, 1.28, 0.4]);
     for (const x of [-1, 1]) b.blob(0.05, 0.05, 0.1, x * 0.44, 1.28, 0.46, BLACK, { rough: 0.7 });
+    grips(b, [.335, 1.274, .418], [.443, 1.282, .395], .019);
     // tank, seat, tail, engine with its skid plate and crash bars, high exhaust, aluminium panniers
     b.shell([[0.36, 1.0, 0.2, 0.11], [0.18, 1.04, 0.24, 0.14], [0.0, 1.02, 0.2, 0.13], [-0.14, 0.98, 0.13, 0.09]], 0xffffff, PAINT);
     b.shell([[-0.08, 1.02, 0.14, 0.045], [-0.5, 1.04, 0.14, 0.045], [-0.7, 1.06, 0.1, 0.04]], SEAT, { rough: 0.85 }, { e: 3 });
@@ -500,7 +546,7 @@ const MODELS = {
     b.tube([-0.2, 0.62, -0.3], [-0.22, 0.92, -0.72], 0.07, ALU, { metal: 0.8, rough: 0.3 });
     for (const x of [-0.11, 0.11]) b.tube([x, 0.56, -0.06], [x, s.rr, -f], 0.03, ALU, { metal: 0.85, rough: 0.3 });
     for (const x of [-1, 1]) b.shell([[-0.5, 0.76, 0.09, 0.2, x * 0.36], [-0.95, 0.76, 0.09, 0.2, x * 0.36]], ALU, { metal: 0.8, rough: 0.4 }, { e: 8 });
-    rider(b, { hip: [0, 1.12, -0.24], shoulder: [0, 1.63, -0.1], head: [0, 1.81, -0.07], hand: [0.4, 1.28, 0.44], knee: [0.23, 1.0, 0.16], foot: [0.21, 0.56, 0.0] });
+    rider(b, { hip: [0, 1.12, -0.24], shoulder: [0, 1.63, -0.1], knee: [0.23, 1.0, 0.16], foot: [0.21, 0.56, 0.0] });
   }
 };
 
@@ -512,6 +558,38 @@ function buildMotoGeometry(spec, detail = true, wheels = true) {
   const geo = mergeGeometries(b.parts);
   geo.computeBoundingSphere();
   return geo;
+}
+
+// Beyond the first 45 m of a rack the tyre and rim resolve as one line.
+// Keep real hoops, separated axles, painted frame, handlebars and saddle.
+// No spoke bundles or subpixel fittings in these large groups of bikes.
+export function distantRackBike(spec) {
+  const electric = spec.name === 'ebike';
+  const parts = [], r = spec.rr, f = spec.wb / 2;
+  const bar = (a, b, radius, hex = 0xffffff, opts = PAINT) => {
+    const p = new THREE.Vector3(...a), d = new THREE.Vector3(...b).sub(p);
+    const g = new THREE.CylinderGeometry(radius, radius, d.length(), 4, 1, true);
+    g.translate(0, d.length() / 2, 0);
+    g.applyQuaternion(_q.setFromUnitVectors(UP, d.normalize()));
+    parts.push(finish(g.translate(...a), hex, opts));
+  };
+  const tube = (y, z, Y, Z, rad, hex, surface) => bar([0, y, z], [0, Y, Z], rad, hex, surface);
+  for (const z of [-f, f]) {
+    const t = electric ? 0.036 : 0.028;
+    const tyre = new THREE.TorusGeometry(r - t, t, 3, 12).rotateY(Math.PI / 2).translate(0, r, z);
+    parts.push(finish(tyre, 0x303236, DARKMETAL));
+  }
+  tube(r, -f, 0.3, 0.02, 0.018);
+  tube(r, -f, 0.82, -0.18, 0.018);
+  tube(0.3, 0.02, 0.96, -0.225, 0.023);
+  tube(electric ? 0.66 : 0.82, -0.18, 0.85, f - 0.2, 0.023);
+  tube(0.3, 0.02, 0.72, f - 0.16, electric ? 0.054 : 0.026);
+  const h = electric ? 1.045 : 0.98, z = f - (electric ? 0.27 : 0.24);
+  tube(r, f, h, z, 0.025);
+  bar([-0.24, h, z], [0.24, h, z], 0.019, BLACK, DARKMETAL);
+  parts.push(finish(new THREE.BoxGeometry(0.135, 0.055, 0.24).translate(0, 0.975, -0.2), SEAT));
+  if (electric) parts.push(finish(new THREE.BoxGeometry(0.15, 0.025, 0.36).translate(0, 0.82, -f + 0.02), BLACK));
+  return mergeGeometries(parts);
 }
 
 // One wheel on its own, its axle at the origin, to spin and steer (the player's bike)
@@ -548,8 +626,28 @@ function createMotoMaterial(fixedHex = null, { parked = false } = {}) {
   const tail = step(1.5, part.y);
   if (!parked) {
     mat.emissiveNode = color(0xfff4e0).mul(head.mul(night.mul(1.4).add(0.8)))
-      .add(color(0xff0c16).mul(tail.mul(state.x.mul(2.3).add(night.mul(0.55)).add(0.24))))
-      .add(vec3(float(0)));
+      .add(color(0xff0c16).mul(tail.mul(state.x.mul(2.3).add(night.mul(0.55)).add(0.24))));
+    if (localReflections) {
+      // The visor, chrome and lacquer catch the same moving shopfronts
+      // as the cars. Skip rubber, fabric, lights and the distant fleet.
+      const coat = Fn(() => {
+        const light = vec3(0).toVar();
+        const v = cameraPosition.sub(positionWorld);
+        const dist = length(v);
+        If(part.w.lessThan(.32).and(part.y.lessThan(.5)).and(dist.lessThan(30)), () => {
+          const eye = normalize(v).toVar(), n = normalize(normalWorldGeometry).toVar();
+          const r = reflect(eye.negate(), n).toVar();
+          const glass = smoothstep(.16, .085, part.w);
+          const source = streetRadiance(cityUniforms, positionWorld, r, mix(.92, 1.53, glass));
+          const edge = dot(n, eye).abs().clamp(0, 1).oneMinus().pow(4);
+          const strength = edge.mul(.48).add(.076).add(part.z.mul(.163)).add(glass.mul(.074));
+          const tint = mix(vec3(1), vec3(.51, .74, 1), glass);
+          light.assign(source.mul(tint).mul(strength).mul(smoothstep(30, 17, dist)));
+        });
+        return light;
+      });
+      mat.emissiveNode = mat.emissiveNode.add(coat());
+    }
   }
   if (fixed) {
     mat.userData.carState = stateUniform;
@@ -580,31 +678,10 @@ const HELMET_PAINTS = [0x111214, 0x111214, 0xe9e9e6, 0x3c4046, 0x7a0e14, 0x1d2f4
 // (createMotoMaterial's paintColor) and its visor, vents and trim in their own colours
 function buildHelmetGeometry(type) {
   const b = makeBuilder(true, false);
-  const SHELL = { paint: 1, rough: 0.2, metal: 0.05 };
-  if (type === 'full') {
-    b.blob(0.132, 0.148, 0.152, 0, 0.112, -0.004, 0, SHELL);
-    // the visor across the eyes, its pivots, and the chin bar's vent
-    b.blob(0.112, 0.052, 0.07, 0, 0.122, 0.098, GLASS, { rough: 0.05, metal: 0.7 });
-    for (const x of [-1, 1]) b.disc(0.022, 0.012, x * 0.128, 0.122, 0.04, 0x1c1c1e, { rough: 0.5 }, 10);
-    b.box(0.05, 0.02, 0.02, 0, 0.012, 0.143, 0x1c1c1e, { rough: 0.6 });
-    b.blob(0.118, 0.03, 0.13, 0, -0.025, -0.012, 0x1c1c1e, { rough: 0.7 });
-  } else if (type === 'open') {
-    b.blob(0.126, 0.13, 0.142, 0, 0.142, -0.016, 0, SHELL);
-    b.blob(0.118, 0.05, 0.12, 0, 0.07, -0.034, 0x2a1d14, { rough: 0.7 });
-    b.blob(0.1, 0.018, 0.04, 0, 0.17, 0.12, 0x1c1c1e, { rough: 0.5 });
-  } else {
-    b.blob(0.118, 0.085, 0.152, 0, 0.17, -0.016, 0, SHELL);
-    // three vent slots along the top, each a dark sliver sunk into the shell so only its middle shows (straight bars
-    // stood off the curved shell at their ends as black spikes)
-    for (const x of [-0.045, 0, 0.045]) {
-      const top = 0.17 + 0.085 * Math.sqrt(1 - (x / 0.118) ** 2);
-      b.blob(0.011, 0.01, 0.065, x, top - 0.007, -0.016, 0x1c1c1e, { rough: 0.6 });
-    }
-    b.box(0.2, 0.01, 0.012, 0, 0.115, 0.07, 0x1c1c1e, { rough: 0.6 });
-  }
+  buildShell(b, type);
   const geo = mergeGeometries(b.parts);
   geo.computeBoundingSphere();
   return geo;
 }
 
-export { MOTO_SPECS, HELMET_OF, HELMET_PAINTS, buildMotoGeometry, buildMotoWheel, buildHelmetGeometry, createMotoMaterial, motoRiderPose };
+export { makeBuilder as bikeParts, MOTO_SPECS, HELMET_OF, HELMET_PAINTS, buildMotoGeometry, buildMotoWheel, buildHelmetGeometry, createMotoMaterial, motoRiderPose };

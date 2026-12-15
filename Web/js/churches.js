@@ -573,6 +573,7 @@ export function buildChurches(items) {
     geometry.computeBoundingSphere();
     const mesh = new THREE.Mesh(geometry, material);
     mesh.name = name;
+    if (!XBOX && !TOUCH_DEVICE) mesh.userData.drawCell = 760;
     mesh.castShadow = mesh.receiveShadow = true;
     group.add(mesh);
   };

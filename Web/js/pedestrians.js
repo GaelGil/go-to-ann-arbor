@@ -11,11 +11,15 @@ import {
   attribute,
   instanceIndex,
   attributeArray,
+  dFdx,
+  dFdy,
+  time,
   normalLocal,
   varying,
   vertexStage,
   cross,
   normalize,
+  length,
   sin,
   abs,
   fract,
@@ -27,8 +31,13 @@ import {
 } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
+import { portrait, sculptHead } from './portrait.js';
+import { bumpNormal } from './surface-tile.js';
+import { hairSurface, jacket, sleeve, trousers, collar, bag, shoe } from './wardrobe.js';
+import { addCollar, addStraps, addFingers, grasp, jacketFold, trouserFold, sleeveFold } from './tailoring.js';
+
 // Skinned characters for pedestrian-system.js and the player controllers.
-// Each crowd level uses one instanced draw, with 15-bone poses in a storage buffer and seeded appearance.
+// Each crowd level uses one instanced draw, with 17-bone poses in a storage buffer and seeded appearance.
 // PersonRig plants footsteps in world space and uses two-bone IK to place the legs; it also handles
 // turns, curb steps, running, jumping, evasive dives, cycling and weight shifts while standing.
 
@@ -50,9 +59,11 @@ const BONE = {
   THIGH_R: 11,
   SHIN_R: 12,
   FOOT_R: 13,
-  TOE_R: 14
+  TOE_R: 14,
+  GRIP_L: 15,
+  GRIP_R: 16
 };
-const BONE_COUNT = 15;
+const BONE_COUNT = 17;
 // vec4s per person in the pose buffer: (quaternion) and (translation, scale) per bone, then (seed, female, girth, hair)
 const STRIDE = BONE_COUNT * 2 + 1;
 
@@ -72,6 +83,7 @@ const SIDES = [1, -1]; // left (+X), right (-X)
 const LIMB = {
   upperArm: [BONE.UPPER_ARM_L, BONE.UPPER_ARM_R],
   forearm: [BONE.FOREARM_L, BONE.FOREARM_R],
+  grip: [BONE.GRIP_L, BONE.GRIP_R],
   thigh: [BONE.THIGH_L, BONE.THIGH_R],
   shin: [BONE.SHIN_L, BONE.SHIN_R],
   foot: [BONE.FOOT_L, BONE.FOOT_R],
@@ -91,6 +103,7 @@ function bindJoints(female) {
   j[BONE.CHEST] = new THREE.Vector3(0, 1.12, -0.01);
   j[BONE.HEAD] = new THREE.Vector3(0, 1.52, -0.012);
   SIDES.forEach((side, k) => {
+    j[LIMB.grip[k]] = new THREE.Vector3();
     j[LIMB.upperArm[k]] = new THREE.Vector3(side * sh[0], sh[1], sh[2]);
     j[LIMB.forearm[k]] = new THREE.Vector3(side * (sh[0] + ax), sh[1] + ay, sh[2]);
     j[LIMB.thigh[k]] = new THREE.Vector3(side * HIP_X, HIP_Y, 0);
@@ -105,7 +118,7 @@ const BIND = [bindJoints(false), bindJoints(true)];
 // ============================================================================
 // 2. SKINNED LOFTED BODY GEOMETRY
 // ============================================================================
-const PART = { BODY: 0, LEG: 1, SHOE: 2, ARM: 3, HAND: 4, HEAD: 5, HAIR: 6, LONG_HAIR: 7, PACK: 8 };
+const PART = { BODY: 0, LEG: 1, SHOE: 2, ARM: 3, HAND: 4, HEAD: 5, HAIR: 6, LONG_HAIR: 7, PACK: 8, COLLAR: 9, STRAP: 10 };
 // Two in five carry a backpack (the same pick in the geometry's shader and the clothes' colors)
 const PACK_SHARE = 0.4;
 
@@ -134,9 +147,9 @@ const _down = new THREE.Vector3(0, -1, 0);
 const _yAxis = new THREE.Vector3(0, 1, 0);
 // Ring around a limb axis `dir` (rows run along it): x stays roughly across the body, z to the front; `twist` turns
 // the ring about the axis
-function limbRing(center, dir, rx, rz, n, ex = 2, twist = 0) {
+function limbRing(center, dir, rx, rz, n, ex = 2, twist = 0, bump = null) {
   const q = new THREE.Quaternion().setFromUnitVectors(_down, dir);
-  return ringY(0, rx, rz, rz, 0, n, ex).map((p) => p.applyAxisAngle(_yAxis, twist).applyQuaternion(q).add(center));
+  return ringY(0, rx, rz, rz, 0, n, ex, bump).map((p) => p.applyAxisAngle(_yAxis, twist).applyQuaternion(q).add(center));
 }
 
 // Gaussian bump around angle a0 (wrapping)
@@ -214,7 +227,7 @@ class BodyBuilder {
     this.geometries = [];
   }
 
-  // rows: { pts, ptsF (female), ptsH (more hair volume), ptsL (long hair), skin: [boneA, boneB, weightB], axis }
+  // rows: { pts, ptsF (female), ptsH (more hair volume), ptsL (long hair), ptsG (closed hand), skin: [boneA, boneB, weightB], axis }
   // flattenBelow: normals of vertices lower than this face less downwards (the crotch of the trousers reads as cloth,
   // not as a dark gap between the legs)
   loft(rows, part, { capStart = false, capEnd = false, flattenBelow = -1 } = {}) {
@@ -223,6 +236,7 @@ class BodyBuilder {
     const fem = variant('ptsF');
     const vol = variant('ptsH');
     const long = variant('ptsL');
+    const grip = variant('ptsG');
 
     const geo = new THREE.BufferGeometry();
     geo.setIndex(lo.indices);
@@ -253,7 +267,25 @@ class BodyBuilder {
     const extra = new Float32Array(count * 3);
     const femaleDelta = new Float32Array(count * 3);
     const hairDelta = new Float32Array(count * 3);
+    // The hands use neither the girth nor the hair channels. Store their
+    // second normal and position there in bar space, with the same topology.
     const hair = vol || long;
+    if (grip) {
+      const held = new THREE.BufferGeometry();
+      held.setIndex(lo.indices);
+      held.setAttribute('position', new THREE.Float32BufferAttribute(grip, 3));
+      held.computeVertexNormals();
+      const n = held.attributes.normal;
+      // Blend both halves of each split seam in the grip pose too.
+      for (let i = 0; i < lo.rows; i++) {
+        const a = i * lo.per, b = a + lo.per - 1;
+        _seam.set(n.getX(a) + n.getX(b), n.getY(a) + n.getY(b), n.getZ(a) + n.getZ(b)).normalize();
+        n.setXYZ(a, _seam.x, _seam.y, _seam.z);
+        n.setXYZ(b, _seam.x, _seam.y, _seam.z);
+      }
+      extra.set(n.array);
+      hairDelta.set(grip);
+    }
     for (let v = 0; v < count; v++) {
       const row = rows[lo.rowOf[v]];
       skin[v * 4] = row.skin[0];
@@ -264,7 +296,17 @@ class BodyBuilder {
         extra[v * 3] = pos[v * 3] - row.axis.x;
         extra[v * 3 + 1] = pos[v * 3 + 2] - row.axis.z;
       }
-      extra[v * 3 + 2] = lo.uvs[v * 2];
+      // The hair never scales with the waist. Borrow its free channels for
+      // strand direction and the amount to trim at the brow and temples.
+      if (part === PART.HAIR || part === PART.LONG_HAIR) {
+        const angle = lo.uvs[v * 2 + 1] * Math.PI * 2;
+        extra[v * 3] = lo.uvs[v * 2 + 1];
+        if (part === PART.HAIR) {
+          const fore = Math.max(0, Math.sin(angle));
+          extra[v * 3 + 1] = lo.uvs[v * 2] ** 2 * fore * (.018 - .012 * Math.cos(angle * 4) + .008 * Math.cos(angle));
+        }
+      }
+      if (!grip) extra[v * 3 + 2] = lo.uvs[v * 2];
       for (let k = 0; k < 3; k++) {
         if (fem) femaleDelta[v * 3 + k] = fem[v * 3 + k] - pos[v * 3 + k];
         if (hair) hairDelta[v * 3 + k] = hair[v * 3 + k] - pos[v * 3 + k];
@@ -291,7 +333,7 @@ const TORSO = {
     [1.615, 0.046, 0.044, 0.048, -0.004, 1],
     [1.575, 0.051, 0.049, 0.053, -0.008, 0],
     [1.53, 0.058, 0.053, 0.057, -0.013, 1],
-    [1.5, 0.1, 0.064, 0.07, -0.018, 0],
+    [1.5, 0.065, 0.061, 0.067, -0.018, 0],
     [1.47, 0.163, 0.08, 0.082, -0.02, 1],
     [1.44, 0.188, 0.095, 0.089, -0.018, 1],
     [1.4, 0.186, 0.108, 0.093, -0.014, 0],
@@ -301,15 +343,17 @@ const TORSO = {
     [1.13, 0.15, 0.104, 0.086, 0, 0],
     [1.06, 0.154, 0.101, 0.089, 0, 1],
     [0.99, 0.163, 0.099, 0.099, 0, 0],
-    [0.935, 0.166, 0.095, 0.106, 0, 1],
-    [0.885, 0.152, 0.078, 0.1, 0, 0],
-    [0.845, 0.1, 0.055, 0.075, 0, 1]
+    [0.961, 0.164, 0.104, 0.105, 0, 0],
+    [0.944, 0.169, 0.103, 0.106, 0, 0],
+    [0.935, 0.16, 0.092, 0.098, 0, 1],
+    [0.885, 0.140, 0.051, 0.092, -0.002, 0],
+    [0.845, 0.081, 0.038, 0.066, -0.003, 1]
   ],
   f: [
     [1.615, 0.042, 0.04, 0.044, -0.004],
     [1.575, 0.045, 0.043, 0.047, -0.008],
     [1.53, 0.051, 0.047, 0.051, -0.012],
-    [1.5, 0.086, 0.056, 0.062, -0.016],
+    [1.5, 0.058, 0.052, 0.06, -0.016],
     [1.47, 0.142, 0.072, 0.074, -0.018],
     [1.44, 0.164, 0.085, 0.081, -0.016],
     [1.4, 0.163, 0.1, 0.084, -0.012],
@@ -319,9 +363,11 @@ const TORSO = {
     [1.13, 0.127, 0.09, 0.078, 0],
     [1.06, 0.144, 0.094, 0.086, 0],
     [0.99, 0.165, 0.098, 0.103, 0],
-    [0.935, 0.174, 0.096, 0.112, 0],
-    [0.885, 0.16, 0.08, 0.106, 0],
-    [0.845, 0.104, 0.056, 0.078, 0]
+    [0.961, 0.174, 0.099, 0.107, 0],
+    [0.944, 0.174, 0.102, 0.11, 0],
+    [0.935, 0.168, 0.093, 0.106, 0],
+    [0.885, 0.147, 0.052, 0.096, -0.002],
+    [0.845, 0.082, 0.04, 0.068, -0.003]
   ]
 };
 
@@ -339,7 +385,7 @@ function torsoSkin(y) {
 const LEG = {
   m: [
     [0.975, 0.054, 0.054, 0.054, 0, 1],
-    [0.925, 0.062, 0.072, 0.075, 0, 0],
+    [0.925, 0.078, 0.092, 0.094, 0, 0],
     [0.865, 0.083, 0.088, 0.091, 0.003, 1],
     [0.77, 0.078, 0.083, 0.083, 0.006, 0],
     [0.67, 0.071, 0.075, 0.073, 0.008, 1],
@@ -352,11 +398,14 @@ const LEG = {
     [0.245, 0.051, 0.052, 0.054, -0.003, 0],
     [0.17, 0.051, 0.053, 0.053, 0, 1],
     [0.13, 0.052, 0.055, 0.053, 0.004, 0],
-    [0.1, 0.044, 0.046, 0.044, 0.004, 1]
+    [0.1, 0.044, 0.046, 0.044, 0.004, 1],
+    // The sock continues inside the shoe as the ankle flexes.
+    [0.094, 0.033, 0.034, 0.033, 0, 0],
+    [0.073, 0.032, 0.033, 0.031, 0, 1]
   ],
   f: [
     [0.975, 0.056, 0.056, 0.056, 0],
-    [0.925, 0.066, 0.074, 0.08, 0],
+    [0.925, 0.08, 0.093, 0.096, 0],
     [0.865, 0.087, 0.087, 0.094, 0.003],
     [0.77, 0.078, 0.079, 0.08, 0.006],
     [0.67, 0.067, 0.069, 0.067, 0.008],
@@ -369,7 +418,9 @@ const LEG = {
     [0.245, 0.04, 0.042, 0.045, -0.003],
     [0.17, 0.035, 0.037, 0.037, 0],
     [0.13, 0.034, 0.036, 0.035, 0.003],
-    [0.1, 0.031, 0.033, 0.032, 0.003]
+    [0.1, 0.031, 0.033, 0.032, 0.003],
+    [0.094, 0.029, 0.029, 0.028, 0],
+    [0.073, 0.028, 0.029, 0.028, 0]
   ]
 };
 
@@ -388,7 +439,8 @@ function legSkin(y, k) {
   if (y > 0.44) return [thigh, shin, 0.88];
   if (y > 0.15) return [shin, shin, 0];
   if (y > 0.115) return [shin, foot, 0.25];
-  return [shin, foot, 0.5];
+  if (y > .096) return [shin, foot, .5];
+  return [shin, foot, y > .08 ? .75 : 1];
 }
 
 // [distance along the arm from the shoulder, rx, rz, offset towards the body's side, offset forward, keepInFarLod]
@@ -403,8 +455,12 @@ const ARM = [
   [0.272, 0.042, 0.043, 0, -0.003, 0],
   [0.3, 0.041, 0.042, 0, -0.005, 1],
   [0.328, 0.042, 0.043, 0, -0.003, 0],
+  [0.366, 0.04, 0.041, 0, 0, 0],
   [0.39, 0.043, 0.042, 0, 0, 1],
-  [0.465, 0.038, 0.035, 0, 0, 0],
+  [0.439, 0.039, 0.04, 0, 0, 0],
+  [0.47, 0.044, 0.04, 0, 0, 0],
+  [0.498, 0.041, 0.039, 0, 0, 0],
+  [0.504, 0.035, 0.033, 0, 0, 0],
   [0.525, 0.034, 0.031, 0, 0, 1],
   [0.542, 0.036, 0.033, 0, 0, 1],
   [0.55, 0.028, 0.026, 0, 0, 1]
@@ -464,21 +520,6 @@ const HEAD = {
   ]
 };
 
-// Nose, brow, cheekbones, chin & ears pushed out of the head's rings
-function headBump(y) {
-  const front = Math.PI / 2;
-  return (a) => {
-    let b = 0;
-    if (Math.abs(y - 1.592) < 0.02) b += 0.017 * lobe(a, front, 0.16); // nose tip
-    if (Math.abs(y - 1.622) < 0.02) b += 0.007 * lobe(a, front, 0.14); // bridge
-    if (Math.abs(y - 1.652) < 0.02) b += 0.004 * lobe(a, front, 0.6); // brow ridge
-    if (Math.abs(y - 1.562) < 0.02) b += 0.004 * lobe(a, front, 0.2) + 0.004 * (lobe(a, front - 0.75, 0.3) + lobe(a, front + 0.75, 0.3));
-    if (Math.abs(y - 1.514) < 0.012) b += 0.006 * lobe(a, front, 0.35); // chin
-    if (y < 1.64 && y > 1.575) b += 0.011 * (lobe(a, -0.12, 0.22) + lobe(a, Math.PI + 0.12, 0.22)); // ears
-    return b;
-  };
-}
-
 // Head profile at any height (for the hair shell)
 function headAt(table, y) {
   if (y >= table[0][0]) return table[0];
@@ -493,7 +534,12 @@ function headAt(table, y) {
   return table[table.length - 1];
 }
 
-const hairlineY = (a) => 1.62 + 0.055 * Math.sin(a) - 0.005 * Math.cos(2 * a);
+function hairlineY(a) {
+  const s = Math.sin(a);
+  const side = Math.asin(s);
+  return 1.615 + .066 * s + .001 * Math.cos(a * 4) + .0025 * Math.cos(a * 7)
+    + .019 * lobe(side, -.09, .32) - .033 * lobe(side, .22, .13);
+}
 
 // Hair shell over the scalp, from the crown to the hairline, `t` thick (thinning to a soft edge at the hairline)
 function hairShellRing(table, f, t, n) {
@@ -504,7 +550,14 @@ function hairShellRing(table, f, t, n) {
     const y = crown + (hairlineY(a) - crown) * f;
     const [, rx, rzF, rzB, cz] = headAt(table, y);
     const p = new THREE.Vector3(Math.cos(a) * rx, y, cz + Math.sin(a) * (Math.sin(a) >= 0 ? rzF : rzB));
-    const k = t * (1 - 0.75 * f * f);
+    const fore = Math.max(0, Math.sin(a));
+    const quiff = fore ** 2 * Math.sin(f * Math.PI) ** 2;
+    const bands = Math.sin(a * 13 - f * 8) + .63 * Math.cos(a * 8 - f * 5);
+    const k = t * (1.1 - .87 * f * f) + (.007 + t * .59) * quiff
+      + (t * .16 + .001) * bands * Math.sin(f * 2.7);
+    p.x += (.006 + t * .22) * quiff;
+    p.y += Math.sin(16 * a) * f ** 4 * .0019;
+    p.y += (.004 + t * .4) * quiff;
     const c = new THREE.Vector3(0, 1.635, -0.012);
     out.push(p.sub(c).multiplyScalar(1 + k / Math.max(0.05, p.length())).add(c));
   }
@@ -562,32 +615,34 @@ function shoeSkin(z, k) {
 const _geometryCache = new Map();
 
 /**
- * The skinned person: detail 1 near (~2000 vertices), 0 far (~600 vertices). Attributes: position & normal (male bind
+ * The skinned person: detail 1 close, 0.5 across the street, 0 far. Attributes: position & normal (male bind
  * pose), skin (two bones & the weight of the second, part id), extra (girth direction, u along the loft) and the
  * femaleDelta & hairDelta morph targets.
  */
 function buildPersonGeometry(detail = 1) {
   if (_geometryCache.has(detail)) return _geometryCache.get(detail);
   const hi = detail > 0;
-  const keep = (row, flagIndex) => hi || row[flagIndex] === 1;
+  const close = detail === 1;
+  const keep = (row, flagIndex) => close || row[flagIndex] === 1;
   const B = new BodyBuilder();
-  const nTorso = hi ? 16 : 8;
-  const nLeg = hi ? 12 : 6;
-  const nArm = hi ? 10 : 6;
-  const nHand = hi ? 8 : 4;
-  const nHead = hi ? 20 : 8;
-  const nShoe = hi ? 12 : 6;
+  const nTorso = close ? 24 : hi ? 12 : 8;
+  const nLeg = close ? 12 : hi ? 8 : 6;
+  const nArm = close ? 12 : hi ? 8 : 6;
+  const nHand = close ? 8 : 4;
+  const nHead = close ? 40 : hi ? 20 : 8;
+  const nShoe = close ? 12 : 6;
 
   // Torso & neck: a soft-cornered chest (superellipse), with a hint of bust on the female target
   const bust = (a) => 0.011 * (lobe(a, Math.PI / 2 - 0.5, 0.38) + lobe(a, Math.PI / 2 + 0.5, 0.38));
   const torsoRows = [];
   TORSO.m.forEach((m, i) => {
-    if (!keep(m, 5)) return;
+    if (!keep(m, 5) && !(hi && (m[0] === .944 || m[0] === 1.5 || m[0] === .99))) return;
     const f = TORSO.f[i];
     const ex = m[0] > 1.5 ? 2 : m[0] > 1.0 ? 2.35 : 2.15;
-    const fBump = m[0] < 1.37 && m[0] > 1.25 ? bust : null;
+    const folds = (a) => hi ? jacketFold(m[0], a) : 0;
+    const fBump = (a) => folds(a) + (m[0] < 1.37 && m[0] > 1.25 ? bust(a) : 0);
     torsoRows.push({
-      pts: ringY(m[0], m[1], m[2], m[3], m[4], nTorso, ex),
+      pts: ringY(m[0], m[1], m[2], m[3], m[4], nTorso, ex, folds),
       ptsF: ringY(f[0], f[1], f[2], f[3], f[4], nTorso, ex, fBump),
       skin: torsoSkin(m[0]),
       axis: new THREE.Vector3(0, m[0], m[4])
@@ -595,16 +650,19 @@ function buildPersonGeometry(detail = 1) {
   });
   B.loft(torsoRows, PART.BODY, { capEnd: true, flattenBelow: 0.95 });
 
+  if (hi) addCollar(B, PART.COLLAR, ringY, torsoSkin, close);
+
   // Trouser legs
   SIDES.forEach((side, k) => {
     const rows = [];
     LEG.m.forEach((m, i) => {
-      if (!keep(m, 5)) return;
+      if (!keep(m, 5) && !(hi && m[0] === .925)) return;
       const f = LEG.f[i];
       const cx = side * HIP_X;
+      const fold = close ? a => trouserFold(m[0], side, a) : null;
       rows.push({
-        pts: ringY(m[0], m[1], m[2], m[3], m[4], nLeg, 2, null, cx),
-        ptsF: ringY(f[0], f[1], f[2], f[3], f[4], nLeg, 2, null, cx),
+        pts: ringY(m[0], m[1], m[2], m[3], m[4], nLeg, 2, fold, cx),
+        ptsF: ringY(f[0], f[1], f[2], f[3], f[4], nLeg, 2, fold, cx),
         skin: legSkin(m[0], k),
         axis: new THREE.Vector3(cx, m[0], m[4])
       });
@@ -625,9 +683,10 @@ function buildPersonGeometry(detail = 1) {
       if (!keep(r, 5)) continue;
       const [d, rx, rz, ox, oz] = r;
       const c = at(shM, d, ox, oz);
+      const bunch = close ? a => sleeveFold(d, side, a) : hi ? () => .005 : null;
       sleeve.push({
-        pts: limbRing(c, dir, rx, rz, nArm),
-        ptsF: limbRing(at(shF, d, ox * 0.9, oz), dir, rx * 0.84, rz * 0.84, nArm),
+        pts: limbRing(c, dir, rx, rz, nArm, 2, 0, bunch),
+        ptsF: limbRing(at(shF, d, ox * 0.9, oz), dir, rx * 0.84, rz * 0.84, nArm, 2, 0, bunch),
         skin: armSkin(d, k),
         axis: c
       });
@@ -637,6 +696,7 @@ function buildPersonGeometry(detail = 1) {
     const hand = [];
     const twist = -side * HAND_TWIST;
     for (const r of HAND) {
+      if (close && r[0] > .64) break;
       if (!keep(r, 4)) continue;
       const [d, rx, rz, oz] = r;
       hand.push({
@@ -646,43 +706,48 @@ function buildPersonGeometry(detail = 1) {
         axis: null
       });
     }
+    if (close) grasp(hand, LIMB.grip[k], side);
     B.loft(hand, PART.HAND, { capStart: true, capEnd: true });
 
-    if (hi) {
+    if (close) {
+      addFingers(B, PART.HAND, LIMB.forearm[k], LIMB.grip[k], limbRing, shM, shF, dir, side, twist);
       // Thumb, along the front edge of the (turned) palm
       const thumb = [
-        [0.565, 0.026, 0.011],
-        [0.605, 0.038, 0.0105],
-        [0.64, 0.044, 0.008]
+        [.563, .017, .009], [.576, .024, .014], [.590, .030, .015],
+        [.604, .038, .012], [.617, .044, .010], [.634, .047, .0099],
+        [.644, .047, .0088], [.649, .046, .004]
       ].map(([d, oz, r]) => {
         const off = new THREE.Vector3(side * -0.006, 0, oz).applyAxisAngle(_yAxis, twist);
         return {
-          pts: limbRing(shM.clone().addScaledVector(dir, d).add(off), dir, r, r, 6),
-          ptsF: limbRing(shF.clone().addScaledVector(dir, d * 0.985).addScaledVector(off, 0.9), dir, r * 0.88, r * 0.88, 6),
+          pts: limbRing(shM.clone().addScaledVector(dir, d).add(off), dir, r, r, 8),
+          ptsF: limbRing(shF.clone().addScaledVector(dir, d * 0.985).addScaledVector(off, 0.9), dir, r * 0.88, r * 0.88, 8),
           skin: [LIMB.forearm[k], LIMB.forearm[k], 0],
           axis: null
         };
       });
+      grasp(thumb, LIMB.grip[k], side, true);
       B.loft(thumb, PART.HAND, { capStart: true, capEnd: true });
     }
   });
 
-  // Head (nose, brow, cheekbones, chin & ears sculpted into the rings)
-  const headRows = [];
-  HEAD.m.forEach((m, i) => {
-    if (!keep(m, 5)) return;
-    const f = HEAD.f[i];
-    headRows.push({
-      pts: ringY(m[0], m[1], m[2], m[3], m[4], nHead, 2, hi ? headBump(m[0]) : null),
-      ptsF: ringY(f[0], f[1], f[2], f[3], f[4], nHead, 2, hi ? headBump(m[0]) : null),
-      skin: [BONE.HEAD, BONE.HEAD, 0],
-      axis: null
+  if (hi) {
+    sculptHead(B, PART.HEAD, BONE.HEAD, HEAD, headAt, close);
+  } else {
+    const headRows = [];
+    HEAD.m.forEach((m, i) => {
+      if (!keep(m, 5)) return;
+      const f = HEAD.f[i];
+      headRows.push({
+        pts: ringY(m[0], m[1], m[2], m[3], m[4], nHead),
+        ptsF: ringY(f[0], f[1], f[2], f[3], f[4], nHead),
+        skin: [BONE.HEAD, BONE.HEAD, 0]
+      });
     });
-  });
-  B.loft(headRows, PART.HEAD, { capStart: true, capEnd: true });
+    B.loft(headRows, PART.HEAD, { capStart: true, capEnd: true });
+  }
 
   // Hair shell (volume morph) & long hair (length morph, folded away inside the head when short)
-  const shell = (hi ? [0.04, 0.22, 0.45, 0.68, 0.86, 1] : [0.04, 0.45, 1]).map((f) => ({
+  const shell = (close ? [.01, .11, .23, .37, .51, .64, .75, .84, .93, 1] : hi ? [.01, .26, .55, .79, 1] : [.04, .45, 1]).map((f) => ({
     pts: hairShellRing(HEAD.m, f, 0.006, nHead),
     ptsF: hairShellRing(HEAD.f, f, 0.006, nHead),
     ptsH: hairShellRing(HEAD.m, f, 0.022, nHead),
@@ -690,10 +755,19 @@ function buildPersonGeometry(detail = 1) {
     axis: null
   }));
   B.loft(shell, PART.HAIR, { capStart: true });
-  const nLong = hi ? 14 : 6;
-  const longRows = (hi ? LONG_HAIR : LONG_HAIR.filter((r, i) => i % 2 === 0)).map(([y, rx, rzF, rzB, cz]) => ({
+  const nLong = close ? 32 : hi ? 12 : 6;
+  const locks = (y, rx, rzF, rzB, cz) => {
+    if (!close) return ringY(y, rx, rzF, rzB, cz, nLong, 2.2);
+    const end = (1.635 - y) / .275;
+    const drape = a => .006 * Math.sin(9 * a + end) + .003 * Math.cos(14 * a + end * 3);
+    return ringY(y, rx, rzF, rzB, cz, nLong, 2.2, drape).map((p, i) => {
+      p.y += (.017 * Math.sin(i * 1.6) + .023 * Math.cos(i * 2.3)) * end ** 5;
+      return p;
+    });
+  };
+  const longRows = (close ? LONG_HAIR : LONG_HAIR.filter((r, i) => i % 2 === 0)).map(([y, rx, rzF, rzB, cz]) => ({
     pts: ringY(1.64, 0.02, 0.02, 0.02, -0.03, nLong),
-    ptsL: ringY(y, rx, rzF, rzB, cz, nLong, 2.2),
+    ptsL: locks(y, rx, rzF, rzB, cz),
     skin: y > 1.56 ? [BONE.HEAD, BONE.HEAD, 0] : y > 1.47 ? [BONE.HEAD, BONE.CHEST, 0.4] : [BONE.HEAD, BONE.CHEST, 0.8],
     axis: null
   }));
@@ -702,17 +776,27 @@ function buildPersonGeometry(detail = 1) {
   // A backpack on the upper back, rounded and boxy; folded away inside the chest on those without one
   const nPack = hi ? 10 : 6;
   const packRows = [
-    [1.1, 0.1, 0.035, 0.035, -0.15],
-    [1.13, 0.135, 0.06, 0.07, -0.16],
-    [1.28, 0.145, 0.066, 0.078, -0.17],
+    [1.468, 0.055, 0.024, 0.028, -0.158],
+    [1.455, 0.09, 0.035, 0.035, -0.17],
     [1.41, 0.135, 0.062, 0.07, -0.175],
-    [1.455, 0.09, 0.035, 0.035, -0.17]
-  ].filter((r, i) => hi || i !== 2).map(([y, rx, rzF, rzB, cz]) => ({
+    [1.28, 0.145, 0.066, 0.078, -0.17],
+    [1.13, 0.135, 0.06, 0.07, -0.16],
+    [1.1, 0.1, 0.035, 0.035, -0.15]
+  ];
+  const bag = rows => B.loft(rows.map(([y, rx, rzF, rzB, cz]) => ({
     pts: ringY(y, rx, rzF, rzB, cz, nPack, 3.2),
     skin: torsoSkin(y),
     axis: new THREE.Vector3(0, y, -0.01)
-  }));
-  B.loft(packRows, PART.PACK, { capStart: true, capEnd: true });
+  })), PART.PACK, { capStart: true, capEnd: true });
+  bag(packRows.filter((r, i) => hi || (i !== 0 && i !== 3)));
+  if (close) bag([
+    [1.31, .087, .028, .012, -.237],
+    [1.296, .112, .032, .031, -.238],
+    [1.26, .118, .037, .042, -.237],
+    [1.151, .105, .032, .041, -.227],
+    [1.131, .081, .032, .017, -.22]
+  ]);
+  if (hi) addStraps(B, PART.STRAP, torsoSkin, close);
 
   // Shoes, heel to toe (the toes bend at the ball of the foot)
   SIDES.forEach((side, k) => {
@@ -777,23 +861,37 @@ function createPersonMaterial(pose, detail = 1) {
     const extra = attribute('extra', 'vec3');
     // hair volume on the shell (part 6), hair length on the long hair (part 7)
     const hairAmount = mix(clamp(info.w.mul(2.0), 0.0, 1.0), clamp(info.w.mul(2.0).sub(1.0), 0.0, 1.0), step(PART.LONG_HAIR - 0.5, skin.w));
+    const hair = step(abs(skin.w.sub(6.5)), .51);
+    const headShape = mix(hairAmount, lane(11).mul(1.6).sub(.51), isHead);
+    const grip = detail === 1 ? isHand : float(0);
+    const variant = attribute('hairDelta', 'vec3');
     const p = attribute('position', 'vec3')
-      .add(vec3(extra.x, 0.0, extra.y).mul(info.z.sub(1.0)))
+      .add(vec3(extra.x, 0.0, extra.y).mul(info.z.sub(1.0).mul(hair.add(grip).oneMinus())))
       .add(attribute('femaleDelta', 'vec3').mul(femaleOf))
-      .add(attribute('hairDelta', 'vec3').mul(hairAmount))
+      .add(variant.mul(detail ? mix(headShape, hood, isCollar).mul(grip.oneMinus()) : hairAmount))
       .toVar();
-    const noPack = step(abs(skin.w.sub(PART.PACK)), 0.25).mul(step(PACK_SHARE, fract(sin(info.x.add(83.0).mul(12.9898)).mul(43758.5453))));
+    const noPack = isPack.mul(hasPack.oneMinus());
     p.assign(mix(p, vec3(0.0, 1.3, -0.05), noPack));
+    if (detail) {
+      const waist = smoothstep(.002, .104, abs(p.y.sub(.94))).oneMinus().mul(isPart(PART.BODY));
+      p.y.addAssign(hemY.sub(.94).mul(waist));
+      const fringe = hair.mul(extra.y).mul(lane(53).mul(1.88).sub(1));
+      p.addAssign(vec3(0, fringe, fringe.mul(-.35)));
+      p.assign(mix(p, vec3(0, 1.62, -.01), hair.mul(bald)));
+    }
     const n = attribute('normal', 'vec3');
-    const w = skin.z;
     const ia = base.add(int(skin.x).mul(2));
     const ib = base.add(int(skin.y).mul(2));
     const qa = pose.element(ia);
     const ta = pose.element(ia.add(1));
     const qb = pose.element(ib);
     const tb = pose.element(ib.add(1));
-    normalLocal.assign(normalize(mix(qrot(qa, n), qrot(qb, n), w)));
-    return mix(qrot(qa, p).mul(ta.w).add(ta.xyz), qrot(qb, p).mul(tb.w).add(tb.xyz), w);
+    // The second transform of a hand is enabled only while grasping a bar.
+    const w = skin.z.mul(grip.mul(step(.001, tb.w).oneMinus()).oneMinus());
+    const other = detail === 1 ? mix(n, extra, grip) : n;
+    const shape = detail === 1 ? mix(p, variant, grip) : p;
+    normalLocal.assign(normalize(mix(qrot(qa, n), qrot(qb, other), w)));
+    return mix(qrot(qa, p).mul(ta.w).add(ta.xyz), qrot(qb, shape).mul(tb.w).add(tb.xyz), w);
   })();
 
   const skinAttr = attribute('skin', 'vec4');
@@ -806,8 +904,9 @@ function createPersonMaterial(pose, detail = 1) {
   const isArm = isPart(PART.ARM);
   const isHand = isPart(PART.HAND);
   const isHead = isPart(PART.HEAD);
-  const isHairPart = step(PART.HAIR - 0.5, partId);
-  const isPack = isPart(PART.PACK);
+  const isPack = isPart(PART.PACK).add(isPart(PART.STRAP));
+  const isCollar = isPart(PART.COLLAR);
+  const isHairPart = isPart(PART.HAIR).add(isPart(PART.LONG_HAIR)).add(isPack);
 
   const female = femaleOf;
   const maizeBlue = fract(info.y.mul(0.5).floor().mul(0.5)).mul(2.0);
@@ -829,7 +928,9 @@ function createPersonMaterial(pose, detail = 1) {
   // Lamp: a tailored jacket (lapels, shirt V) on about three in ten (the New York original's 58% was a Manhattan
   // office crowd's), on none in maize and blue, and on fewer on campus and in the neighbourhoods (`casual`)
   const tailored = vertexStage(step(0.7, lane(89.0)).mul(float(1.0).sub(maizeBlue)).mul(float(1.0).sub(casual))).toVar();
-  const hemY = vertexStage(mix(mix(0.955, 0.88, female), 1.0, lane(61.0))).toVar();
+  const hood = vertexStage(step(.58, lane(91)).mul(tailored.oneMinus())).toVar();
+  const quilt = vertexStage(step(.37, lane(9)).mul(hood.oneMinus()).mul(tailored.oneMinus()).mul(maizeBlue.oneMinus())).toVar();
+  const hemY = vertexStage(mix(mix(.930, .908, female), .982, lane(61))).toVar();
   const sneaker = vertexStage(step(0.4, lane(5.0))).toVar();
   const upperCol = vertexStage(
     mix(
@@ -845,7 +946,7 @@ function createPersonMaterial(pose, detail = 1) {
   const cuffCol = vertexStage(mix(coatCol.mul(0.72), shirtCol, tailored)).toVar();
   const roughnessVal = vertexStage(
     mix(
-      mix(mix(float(0.86), float(0.55), max(isHand, isHead)), float(0.74), isHairPart),
+      mix(mix(float(0.86), float(0.72), max(isHand, isHead)), float(0.74), isHairPart),
       float(0.38),
       isShoe.mul(float(1.0).sub(sneaker))
     )
@@ -906,102 +1007,76 @@ function createPersonMaterial(pose, detail = 1) {
     ),
     'vPersonPartB'
   );
-  const vPartC = varying(vertexStage(vec4(mix(legsCol, skinCol, step(1.18, posAttr.y)), partId)), 'vPersonPartC');
-  const vPack = varying(vertexStage(vec4(packCol, hasPack)), 'vPersonPack');
-  const vLocal = varying(
-    vertexStage(vec4(mix(posAttr.x, extraAttr.z, isArm), posAttr.y, posAttr.z, roughnessVal)),
-    'vPersonLocal'
-  );
+  const stubble = mix(.22, .92, smoothstep(.24, .88, lane(77))).mul(female.oneMinus());
+  const blink = step(.968, fract(time.mul(lane(33).mul(.11).add(.19)).add(lane(61))));
+  const features = vec3(stubble, lane(43), blink);
+  const hairId = isHairPart.sub(isPack);
+  const style = mix(mix(legsCol, skinCol, step(1.18, posAttr.y)), features, isHead);
+  const accent = mix(style, vec3(lane(31), lane(47), info.w), hairId);
+  const held = step(.001, pose.element(base.add(int(skinAttr.y).mul(2)).add(1)).w);
+  const across = mix(accent, attribute('hairDelta', 'vec3').mul(held), isHand);
+  const vPartC = varying(vertexStage(vec4(across, partId)), 'vPersonPartC');
+  const vCut = varying(vertexStage(vec4(hood, quilt, maizeBlue, hasPack)), 'vPersonCut');
+  const sleeveAxis = abs(posAttr.x).sub(.185).sub(float(1.43).sub(posAttr.y).mul(.14));
+  const armCoords = vec3(extraAttr.z, sleeveAxis, posAttr.z.add(.015));
+  const strandCoords = vec3(extraAttr.x, extraAttr.z, posAttr.y);
+  const bind = mix(mix(posAttr, armCoords, isArm), strandCoords, hairId);
+  const shell = isArm.add(isPart(PART.BODY)).add(isCollar);
+  const finish = roughnessVal.sub(shell.mul(quilt).mul(.145));
+  const vLocal = varying(vertexStage(vec4(bind, finish)), 'vPersonLocal');
 
-  mat.colorNode = Fn(() => {
+  const fabric = Fn(() => {
     const pId = vPartC.w;
     const colA = vPartA.xyz;
     const colB = vPartB.xyz;
     const param0 = vPartA.w;
     const q = vLocal.xyz;
     const outCol = vec3(colA).toVar();
+    const dx = dFdx(q).toVar(), dy = dFdy(q).toVar();
+    const height = float(0).toVar();
+    const px = max(length(dx), length(dy)).max(.0002).toVar();
 
     If(pId.lessThan(0.5), () => {
-      // Torso: collar & neck, tailored jacket (lapels, shirt V) or casual coat (zip, collar band), hem, trousers below
-      const isTailored = param0;
-      const coatHemY = vPartB.w;
-      const chestFront = smoothstep(0.035, 0.075, q.z);
-      const opening = q.y.sub(1.33).mul(0.42);
-      const shirtV = smoothstep(1.33, 1.35, q.y)
-        .mul(smoothstep(0.004, 0.0, abs(q.x).sub(opening)))
-        .mul(chestFront)
-        .mul(isTailored);
-      const lapel = smoothstep(0.024, 0.009, abs(abs(q.x).sub(opening)))
-        .mul(smoothstep(1.32, 1.37, q.y))
-        .mul(chestFront)
-        .mul(isTailored)
-        .mul(float(1.0).sub(shirtV));
-      const zip = smoothstep(0.006, 0.0025, abs(q.x)).mul(chestFront).mul(float(1.0).sub(isTailored));
-      const collarBand = smoothstep(1.455, 1.48, q.y).mul(float(1.0).sub(isTailored));
-      const neckLine = mix(1.5, 1.49, isTailored);
-      const neck = smoothstep(neckLine.sub(0.004), neckLine.add(0.004), q.y);
-      const hem = smoothstep(coatHemY.sub(0.004), coatHemY.add(0.004), q.y);
-      const hemShade = smoothstep(coatHemY.add(0.035), coatHemY, q.y).mul(0.12);
-      const jacketCol = mix(
-        colA.mul(float(1.0).sub(lapel.mul(0.25)).sub(zip.mul(0.4)).sub(collarBand.mul(0.15)).sub(hemShade)),
-        colB,
-        shirtV
-      );
-      // Lamp: backpack straps over the shoulders
-      const strap = smoothstep(0.016, 0.01, abs(abs(q.x).sub(0.095))).mul(smoothstep(1.12, 1.16, q.y)).mul(vPack.w);
-      outCol.assign(mix(mix(mix(vPartC.xyz, jacketCol, hem), vPack.xyz.mul(0.7), strap), vPartC.xyz, neck));
+      outCol.assign(jacket(q, colA, colB, vPartC.xyz, param0, vCut, dx, dy, px, height));
     })
       .ElseIf(pId.lessThan(1.5), () => {
-        // Trousers: subtle front crease
-        const crease = smoothstep(0.004, 0.0, abs(abs(q.x).sub(HIP_X))).mul(step(0.0, q.z)).mul(0.08);
-        outCol.assign(colA.mul(float(1.0).sub(crease)));
+        outCol.assign(trousers(q, colA, param0, dx, dy, px, height));
       })
       .ElseIf(pId.lessThan(2.5), () => {
-        // Shoes: sneakers or leather, soles, laces over the instep
-        const isSneaker = param0;
-        const sole = smoothstep(0.024, 0.016, q.y);
-        const laces = smoothstep(0.6, 0.75, fract(q.z.mul(80.0)))
-          .mul(step(abs(abs(q.x).sub(HIP_X)), 0.016))
-          .mul(step(0.0, q.z))
-          .mul(step(q.z, 0.09))
-          .mul(step(0.075, q.y))
-          .mul(isSneaker);
-        outCol.assign(mix(mix(colA, colB, sole), color(0xb8b4aa), laces.mul(0.6)));
+        outCol.assign(shoe(q, colA, colB, param0, dx, dy, px, height));
       })
       .ElseIf(pId.lessThan(3.5), () => {
-        // Sleeves: cuffs (shirt cuff under a tailored jacket; q.x carries `along`)
-        outCol.assign(mix(colA, colB, smoothstep(0.93, 0.96, q.x)));
+        outCol.assign(sleeve(q, colA, colB, vCut, dx, dy, px, height));
+      })
+      .ElseIf(pId.lessThan(4.5), () => {
+        const cuff = smoothstep(.843, .891, q.y);
+        const tips = smoothstep(.725, .78, q.y).oneMinus();
+        const hand = colA.mul(tips.mul(vec3(-.055, -.24, -.19)).add(1)).mul(cuff.mul(-.39).add(1));
+        // A short thumbnail and warm knuckles at the wheel or paddle.
+        const g = vPartC.xyz;
+        const oval = length(vec2(g.x.abs().sub(.038), g.y.sub(.012)).div(vec2(.0069, .0074)));
+        const nail = smoothstep(1.09, .75, oval).mul(smoothstep(-.034, -.04, g.z));
+        const joint = smoothstep(.018, .002, g.y.sub(.035).abs()).mul(smoothstep(-.012, -.026, g.z));
+        const tint = hand.mul(joint.mul(vec3(.043, -.14, -.117)).add(1));
+        outCol.assign(mix(tint, colA.mul(vec3(1.18, 1.22, 1.22)).add(vec3(.076, .028, .025)), nail.mul(.78)));
+      })
+      .ElseIf(abs(pId.sub(PART.COLLAR)).lessThan(.5), () => {
+        outCol.assign(collar(q, colA, colB, param0, vCut, dx, dy, px, height));
       })
       .ElseIf(pId.greaterThan(7.5), () => {
-        // Lamp: the backpack, a seam round it
-        outCol.assign(colA.mul(float(1.0).sub(smoothstep(0.004, 0.0, abs(q.y.sub(1.33))).mul(0.35))));
+        outCol.assign(bag(q, colA, step(9.5, pId), dx, dy, px, height));
       })
       .ElseIf(pId.greaterThan(5.5), () => {
-        // Hair & long hair: subtle strand variation or bald scalp
-        const hairStrands = colA.mul(sin(q.x.mul(170.0).add(q.z.mul(130.0))).mul(0.06).add(0.97));
-        outCol.assign(mix(hairStrands, colB, param0.mul(step(q.y, 1.755))));
+        outCol.assign(hairSurface(q, colA, colB, vPartC.xyz, step(6.5, pId), dx, dy, height));
       })
       .ElseIf(pId.greaterThan(4.5), () => {
-        // Head: skin, hairline (none for the bald), eyes, brows, lips
-        const isBald = param0;
-        const hd = normalize(vec2(q.x, q.z.add(0.01)));
-        const hairline = hd.y.mul(0.055).add(1.62).sub(hd.x.mul(hd.x).sub(hd.y.mul(hd.y)).mul(0.005)).add(isBald.mul(0.3));
-        const hairMask = smoothstep(hairline.sub(0.004), hairline.add(0.004), q.y);
-        const front = smoothstep(0.06, 0.08, q.z);
-        const eyeX = abs(abs(q.x).sub(0.031));
-        const eyes = smoothstep(0.011, 0.006, eyeX).mul(smoothstep(0.0055, 0.002, abs(q.y.sub(1.627)))).mul(front);
-        const brows = smoothstep(0.016, 0.01, eyeX).mul(smoothstep(0.0035, 0.0012, abs(q.y.sub(1.646)))).mul(front);
-        const mouth = smoothstep(0.022, 0.014, abs(q.x)).mul(smoothstep(0.0045, 0.0015, abs(q.y.sub(1.549)))).mul(front);
-        const faceCol = mix(
-          colA.mul(float(1.0).sub(eyes.mul(0.7)).sub(brows.mul(0.45))),
-          colA.mul(color(0xb06a5c)).mul(1.15),
-          mouth.mul(0.7)
-        );
-        outCol.assign(mix(faceCol, colB, hairMask));
+        outCol.assign(portrait(q, colA, colB, vPartC.xyz, dx.xy, dy.xy));
       });
-    return outCol;
+    return vec4(outCol, height);
   })();
 
+  mat.colorNode = fabric.xyz;
+  mat.normalNode = bumpNormal(fabric.w);
   mat.roughnessNode = vLocal.w;
 
   return mat;
@@ -1018,14 +1093,14 @@ class PersonCrowd {
   constructor(maxCount, { farDistance = 34, castShadow = true } = {}) {
     this.farDistance = farDistance;
     this.updates = 0;
-    const levels = Number.isFinite(farDistance) ? [1, 0] : [1];
+    const levels = Number.isFinite(farDistance) ? [1, .5, 0] : [1];
     this.lods = levels.map((detail) => {
       // Lamp: on WebGL (which the game forces) three.js reads a storage buffer by index only as a "PBO", a float
       // texture fetched by texel; without that the buffer is bound as a plain vertex attribute and every
       // `pose.element(i)` ignores its index, so each vertex skins from whatever vec4 shares its vertex number.
       const pose = attributeArray(maxCount * STRIDE, 'vec4').setPBO(true).toReadOnly();
       const mesh = new THREE.Mesh(buildPersonGeometry(detail), createPersonMaterial(pose, detail));
-      mesh.name = detail ? 'PeopleNear' : 'PeopleFar';
+      mesh.name = detail === 1 ? 'PeopleNear' : detail ? 'PeopleMiddle' : 'PeopleFar';
       mesh.count = 1; // one (degenerate) person until warm-up finishes, so the pipelines compile up front
       mesh.frustumCulled = false;
       mesh.castShadow = Boolean(castShadow && detail > 0);
@@ -1041,7 +1116,8 @@ class PersonCrowd {
   }
 
   add(rig, distance = 0) {
-    const l = this.lods.length > 1 && distance > this.farDistance ? this.lods[1] : this.lods[0];
+    const l = this.lods.length === 1 || distance <= Math.min(11, this.farDistance) ? this.lods[0]
+      : distance <= this.farDistance ? this.lods[1] : this.lods[2];
     if (l.count >= l.max) return;
     l.pose.value.array.set(rig.pose, l.count * STRIDE * 4);
     l.count++;
@@ -1224,6 +1300,8 @@ const _pole = new THREE.Vector3();
 const _bend = new THREE.Vector3();
 const _front = new THREE.Vector3();
 const _fwd = new THREE.Vector3();
+const _across = new THREE.Vector3();
+const _wrist = new THREE.Vector3();
 const _bx = new THREE.Vector3();
 const _by = new THREE.Vector3();
 const _bz = new THREE.Vector3();
@@ -1323,6 +1401,7 @@ class PersonRig {
     this.feet = [makeFoot(1), makeFoot(-1)];
     this.pose = new Float32Array(STRIDE * 4);
     this.pose.set([seed, this.female, girth, hair], (STRIDE - 1) * 4);
+    this.leash = 0;
     this.hold = 0; // Lamp: 1 holds an umbrella up in the right hand (solve)
   }
 
@@ -1334,6 +1413,8 @@ class PersonRig {
   // Lamp: where hand i (0 left, 1 right) is in the world as last posed: the wrist's bind point through its forearm's
   // transform in the pose (as the shader skins it), a little on into the palm
   handAt(i, out) {
+    const grip = LIMB.grip[i] * 8;
+    if (this.pose[grip + 7] > 0) return out.fromArray(this.pose, grip + 4);
     const b = LIMB.forearm[i], o = b * 8, a = this.pose, side = SIDES[i], f = FOREARM + 0.06;
     const j = this.bind[b];
     _v2.set(j.x + side * Math.sin(ARM_BIND_ABDUCTION) * f, j.y - Math.cos(ARM_BIND_ABDUCTION) * f, j.z);
@@ -2020,6 +2101,31 @@ class PersonRig {
     a[o + 5] = p.y - _v2.y;
     a[o + 6] = p.z - _v2.z;
     a[o + 7] = s;
+    // A new forearm pose releases any previous hold (including a fall,
+    // dismount or switch to a seated pose with both hands at rest).
+    if (b === BONE.FOREARM_L) a[BONE.GRIP_L * 8 + 7] = 0;
+    if (b === BONE.FOREARM_R) a[BONE.GRIP_R * 8 + 7] = 0;
+  }
+
+  // After solving an arm, align its knuckles to the actual shaft. Its
+  // axis and the elbow determine the plane of the back of the hand.
+  grip(i, target, across, roll = 0) {
+    _bx.copy(across).normalize();
+    _by.subVectors(_knee, target);
+    _bz.crossVectors(_bx, _by);
+    if (_bz.lengthSq() < 1e-7) return;
+    _bz.normalize();
+    // A driver rests the crook of the thumb against the rim.
+    if (roll) _bz.applyAxisAngle(_bx, roll);
+    _by.crossVectors(_bz, _bx);
+    _m.makeBasis(_bx, _by, _bz);
+    _qa.setFromRotationMatrix(_m);
+    // Having found the palm's plane, place the wrist on it. The forearm
+    // can then meet even a steeply tilted paddle without bending the palm.
+    _wrist.copy(target).addScaledVector(_by, .07 * this.s);
+    this.limb(LIMB.upperArm[i], LIMB.forearm[i], _shoulder, _wrist,
+      UPPER_ARM * this.s, FOREARM * this.s, _pole, _fwd, SIDES[i] * ARM_BIND_ABDUCTION);
+    this.writeBone(LIMB.grip[i], _qa, target);
   }
 
   // Foot at `ankle` rotated by qFoot, toes bent by `toeBend` (+ down) at the ball of the foot
@@ -2516,7 +2622,8 @@ class PersonRig {
       const runFlex = -0.03 + posD * (0.58 + 0.1 * sprint) - negD * (0.64 + 0.12 * sprint);
       const prepArmFlex = (-0.52 * prepBackswing + 0.42 * prepDrive) * backScale;
       const landArmFlex = landNorm * 0.78 * (1 - 0.65 * run) * (1 - 0.5 * this.back);
-      const groundFlex = lerp(walkFlex, runFlex, fwdRun) + idle * 0.01 + prepArmFlex + landArmFlex;
+      const relaxed = .18 + .048 * Math.sin(this.time * 1.42 + side * .86) + .03 * side * this.lean;
+      const groundFlex = lerp(walkFlex, runFlex, fwdRun) - idle * relaxed * .53 + prepArmFlex + landArmFlex;
 
       const oppLead = -side * this.jumpLead;
       // Standing/walking jump: explosive upward punch on launch (`prepDrive -> launchUp`), peaking early in ascent
@@ -2531,12 +2638,13 @@ class PersonRig {
       // Lamp: an umbrella held up in the right hand (`hold`, pedestrian-system.js): the upper arm a little forward and
       // in, the forearm bent up before the chest, steady through the stride
       const hold = i === 1 ? this.hold : 0;
-      const flex = lerp(lerp(groundFlex, airFlex, airB), 0.42, hold);
+      const lead = this.leash === side ? .83 : 0;
+      const flex = lerp(lerp(lerp(groundFlex, airFlex, airB), 0.42, hold), .025, lead);
 
       const jumpAbd = 0.14 + 0.2 * Math.sin(Math.PI * jumpProg) + (oppLead < 0 ? 0.08 * moveJump : 0);
       const abduction0 = 0.095 + (this.girth - 1) * 0.35 + run * (0.06 + 0.03 * sprint) + this.back * run * 0.05
         + 0.1 * prepSquat + airB * jumpAbd + landNorm * 1.65;
-      const abduction = lerp(abduction0, 0.16, hold);
+      const abduction = lerp(lerp(abduction0, 0.16, hold), .244, lead);
       const crossIn0 = -side * ((0.05 * g + (0.16 + 0.08 * sprint) * fwdRun) * Math.min(1.1, posD) * (1 - airB)
         + (0.1 * (1 - moveJump) + 0.18 * moveJump) * airB * Math.max(0, airFlex));
       const crossIn = lerp(crossIn0, -side * 0.32, hold);
@@ -2546,24 +2654,53 @@ class PersonRig {
         .multiply(qY(_q, crossIn))
         .multiply(qX(_q, -flex));
       this.writeBone(LIMB.upperArm[i], _qUpper, _shoulder);
-      const walkElbow = 0.14 * idle + 0.075 * g + 0.42 * posD;
+      const walkElbow = (relaxed + .095) * idle + .15 * g + .42 * posD;
       const runElbow = (1.14 + 0.08 * sprint) + posD * (0.38 + 0.1 * sprint) - negD * 0.1;
       const prepElbow = 0.42 * prepBackswing + 1.15 * prepDrive;
       const groundElbow = lerp(walkElbow, runElbow, fwdRun) + prepElbow + landNorm * 1.95 * (1 - 0.65 * run);
       const standAirElbow = (1.28 * launchUp + 0.48 * ascentArc) * (1 - 0.8 * descendReach) + 0.2 * descendReach;
       const runAirElbow = oppLead > 0 ? lerp(1.38, 1.1, descendReach) : lerp(0.95, 1.08, descendReach);
       const airElbow = lerp(standAirElbow, runAirElbow, moveJump);
-      const elbow = lerp(lerp(groundElbow, airElbow, airB), 1.85, hold);
+      const elbow = lerp(lerp(lerp(groundElbow, airElbow, airB), 1.85, hold), .918, lead);
       this.jointFrom(LIMB.upperArm[i], LIMB.forearm[i], _qUpper, _shoulder, _v);
       this.writeBone(LIMB.forearm[i], _q2.copy(_qUpper).multiply(qX(_q, -elbow)), _v);
+      if (lead || hold > .6) {
+        // Grip the handle through its centre. The same target then
+        // anchors the leash or umbrella in the crowd batch.
+        _knee.copy(_v);
+        _pole.subVectors(_knee, _shoulder);
+        _fwd.set(0, 0, 1).applyQuaternion(_qChest);
+        this.handAt(i, _target);
+        if (lead) _across.set(1, .08, .16 * side).applyQuaternion(_qChest);
+        else _across.set(0, 1, 0);
+        this.grip(i, _target, _across);
+      }
     }
+  }
+
+  // A tall saddle or distant bar can put the target beyond even a
+  // straight arm. Lean from the hip to close that gap. In the sagittal
+  // plane the shoulder swings on a circle about the hip. Intersect it
+  // with the arm's reach, allowing for the spacing between the grips.
+  reachBars(pitch, bend, x, y, z) {
+    const j = this.bind, s = this.s;
+    _v.copy(j[BONE.UPPER_ARM_L]).sub(j[BONE.CHEST]).applyQuaternion(qX(_q, bend));
+    _v.add(j[BONE.CHEST]).sub(j[BONE.PELVIS]).multiplyScalar(s).applyQuaternion(qX(_q, pitch));
+    const r2 = _v.y * _v.y + _v.z * _v.z, d2 = y * y + z * z;
+    const reach = (UPPER_ARM + FOREARM + .051) * s;
+    const limit = (r2 + d2 + (x - _v.x) ** 2 - reach ** 2) * .5;
+    const dot = y * _v.y + z * _v.z;
+    if (dot >= limit || r2 * d2 < 1e-8) return 0;
+    const toBar = Math.atan2(z * _v.y - y * _v.z, dot);
+    const slack = Math.acos(Math.min(1, limit / Math.sqrt(r2 * d2)));
+    return Math.min(.62, Math.max(0, toBar - slack));
   }
 
   /**
    * Riding a bicycle: `root` (Object3D) is the bike frame (pose in its parent's space, e.g. the scene), `crank` the
    * pedal crank angle. Seat, bars and bottom bracket in the frame's space (metres, +Z forward).
    */
-  ride(root, crank, { seat, bars, gripHalf = 0.22, bracket, crankLength = 0.17 }) {
+  ride(root, crank, { seat, bars, gripHalf = .22, sweep = 0, bracket, crankLength = .17 }) {
     const s = this.s;
     this.gait = 0;
     this.run = 0;
@@ -2574,7 +2711,8 @@ class PersonRig {
     const toWorld = (local) => local.applyQuaternion(_qRoot).add(_rootPos);
 
     // Pelvis on the saddle, leaning forward; chest further forward, head up looking ahead
-    qX(_qPelvis, 0.42).premultiply(_qRoot);
+    const reach = this.reachBars(.42, .2, gripHalf, bars.y - seat.y - .055 * s, bars.z - seat.z - .03);
+    qX(_qPelvis, .42 + reach).premultiply(_qRoot);
     toWorld(_pelvis.set(0, seat.y + 0.055 * s, seat.z + 0.03));
     this.writeBone(BONE.PELVIS, _qPelvis, _pelvis);
     _qChest.copy(_qPelvis).multiply(qX(_q, 0.2));
@@ -2592,9 +2730,10 @@ class PersonRig {
     for (let i = 0; i < 2; i++) {
       const side = SIDES[i];
       this.jointFrom(BONE.CHEST, LIMB.upperArm[i], _qChest, _chest, _shoulder);
-      toWorld(_target.set(side * gripHalf, bars.y + 0.02, bars.z - 0.07));
+      toWorld(_target.set(side * gripHalf, bars.y, bars.z));
       _pole.set(side * 0.6, -1, -0.4).applyQuaternion(_qRoot);
       this.limb(LIMB.upperArm[i], LIMB.forearm[i], _shoulder, _target, UPPER_ARM * s, (FOREARM + 0.07) * s, _pole, _fwd, side * ARM_BIND_ABDUCTION);
+      this.grip(i, _target, _across.set(1, 0, side * sweep).applyQuaternion(_qRoot));
 
       // pedals go round bottom, back, top, front as `crank` grows (pedalling forwards)
       const a = crank + (i === 0 ? 0 : Math.PI);
@@ -2615,7 +2754,7 @@ class PersonRig {
    * hands on the paddle's shaft at `hands` (left then right, in the root's space); `twist` turns the chest into the stroke.
    */
   // (`chair`: sat on a seat at the wheel of a boat, knees bent, feet on the floor)
-  paddle(root, seat, hands, twist = 0, chair = false) {
+  paddle(root, seat, hands, twist = 0, chair = false, shaft = false, tube = false) {
     const s = this.s;
     this.gait = 0;
     this.run = 0;
@@ -2626,7 +2765,7 @@ class PersonRig {
     const toWorld = (local) => local.applyQuaternion(_qRoot).add(_rootPos);
 
     // Sitting up on the seat, the chest turning with each stroke, head looking ahead
-    qX(_qPelvis, 0.08).premultiply(_qRoot);
+    qX(_qPelvis, tube ? -.19 : .08).premultiply(_qRoot);
     toWorld(_pelvis.set(seat.x, seat.y + 0.1 * s, seat.z));
     this.writeBone(BONE.PELVIS, _qPelvis, _pelvis);
     _qChest.copy(_qPelvis).multiply(qY(_q, twist)).multiply(qX(_q2, 0.06));
@@ -2645,7 +2784,17 @@ class PersonRig {
       toWorld(_target.copy(hands[i]));
       _pole.set(side * 0.7, -1, -0.3).applyQuaternion(_qRoot);
       this.limb(LIMB.upperArm[i], LIMB.forearm[i], _shoulder, _target, UPPER_ARM * s, (FOREARM + 0.07) * s, _pole, _fwd, side * ARM_BIND_ABDUCTION);
+      if (shaft) this.grip(i, _target, _across.subVectors(hands[0], hands[1]).applyQuaternion(_qRoot));
 
+      // A tube rider reclines with their calves over the inflated rim.
+      // Bend the knees up in the boat frame even when the feet are high.
+      if (tube) {
+        this.jointFrom(BONE.PELVIS, LIMB.thigh[i], _qPelvis, _pelvis, _hip);
+        toWorld(_target.set(seat.x + side * .16 * s, seat.y + .257 - .22 * (s - 1), seat.z + .76 * s));
+        const ankle = this.solveLeg(i, _hip, _target, this.yaw, _v.set(0, 1, 0).applyQuaternion(_qRoot));
+        this.writeFoot(i, ankle, _qa.copy(_qRoot).multiply(qX(_q, -.84)), 0);
+        continue;
+      }
       // legs out in front, knees a little up, toes pointing up at the deck
       if (chair) toWorld(_target.set(seat.x + side * 0.13 * s, seat.y - 0.22 * s, seat.z + 0.46 * s));
       else toWorld(_target.set(seat.x + side * 0.15 * s, seat.y + 0.06 * s, seat.z + 0.8 * s));
@@ -2673,10 +2822,14 @@ class PersonRig {
     const lean = Math.atan2(p.shoulder[2] - p.hip[2], p.shoulder[1] - p.hip[1]);
     const ankleY = p.foot[1] + 0.01;
     const pelvisY = p.standing ? ankleY + this.legLength * 0.975 + (PELVIS_Y - HIP_Y) * s : p.hip[1] + 0.06;
-    qX(_qPelvis, p.standing ? 0.04 + lean * 0.5 : lean * 0.6).premultiply(_qRoot);
-    toWorld(_pelvis.set(0, pelvisY, p.hip[2] + (p.standing ? 0 : 0.02)));
+    const pelvisZ = p.hip[2] + (p.standing ? 0 : .02);
+    const pitch = p.standing ? .04 + lean * .5 : lean * .6;
+    const bend = p.standing ? lean * .5 : lean * .4 + .05;
+    const reach = p.grip ? this.reachBars(pitch, bend, p.hand[0], p.hand[1] - pelvisY, p.hand[2] - pelvisZ) : 0;
+    qX(_qPelvis, pitch + reach).premultiply(_qRoot);
+    toWorld(_pelvis.set(0, pelvisY, pelvisZ));
     this.writeBone(BONE.PELVIS, _qPelvis, _pelvis);
-    _qChest.copy(_qPelvis).multiply(qX(_q, p.standing ? lean * 0.5 : lean * 0.4 + 0.05));
+    _qChest.copy(_qPelvis).multiply(qX(_q, bend));
     this.writeBone(BONE.CHEST, _qChest, this.jointFrom(BONE.PELVIS, BONE.CHEST, _qPelvis, _pelvis, _chest));
     // the head up, looking down the road however far the rider leans
     _qa.copy(_qRoot).multiply(qX(_q, Math.max(-0.1, lean * 0.25 - 0.08)));
@@ -2694,17 +2847,31 @@ class PersonRig {
       this.jointFrom(BONE.CHEST, LIMB.upperArm[i], _qChest, _chest, _shoulder);
       // (each hand where `hands` puts it when it's given: both on a golf club's grip, golf-play.js)
       const hd = p.hands?.[i];
-      toWorld(hd ? _target.set(hd[0], hd[1], hd[2]) : _target.set(side * p.hand[0], p.hand[1], p.hand[2] - 0.05));
+      toWorld(hd ? _target.set(hd[0], hd[1], hd[2]) : _target.set(side * p.hand[0], p.hand[1], p.hand[2] - (p.grip ? 0 : .05)));
       _pole.set(side * 0.6, -1, -0.4).applyQuaternion(_qRoot);
       this.limb(LIMB.upperArm[i], LIMB.forearm[i], _shoulder, _target, UPPER_ARM * s, (FOREARM + 0.07) * s, _pole, _fwd, side * ARM_BIND_ABDUCTION);
+      if (p.grip) {
+        // A turning steering wheel presents a different tangent to each palm.
+        if (p.handAxes) _across.fromArray(p.handAxes[i]);
+        else _across.set(p.grip[0], side * p.grip[1], side * p.grip[2]);
+        this.grip(i, _target, _across.applyQuaternion(_qRoot), p.handRoll);
+      }
 
       // feet on the pegs or the deck, flat, the knees ahead of them
-      toWorld(_target.set(side * p.foot[0], ankleY, p.foot[2] - 0.03));
+      toWorld(_target.set(side * p.foot[0], ankleY + (p.footOffsets?.[i] ?? 0), p.foot[2] - 0.03));
       this.jointFrom(BONE.PELVIS, LIMB.thigh[i], _qPelvis, _pelvis, _hip);
       // (Lamp: the knees ahead and up of the seat as the seat itself is turned, not level ahead in the world: tipped
       // far back on a swing, a level pole bent them backwards)
       const ankle = this.solveLeg(i, _hip, _target, this.yaw, p.seatKnees ? _seatKnee.set(0, 0.6, 1).applyQuaternion(_qRoot) : null);
       this.writeFoot(i, ankle, _qa.copy(_qRoot), 0);
+      // Save the solved soles for the nearby contact pass. A person
+      // sitting at a fixed bench has no walking-foot trajectory.
+      if (p.footOffsets) {
+        const feet = this.seatedFeet ??= [{}, {}];
+        const foot = feet[i];
+        foot.px = ankle.x; foot.py = ankle.y - .08 * s; foot.pz = ankle.z;
+        foot.pitch = 0; foot.yaw = this.yaw; foot.contact = 1;
+      }
     }
   }
 }

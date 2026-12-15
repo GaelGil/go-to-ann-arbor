@@ -1,39 +1,31 @@
 // Potholes: Ann Arbor's open pothole reports in the City's SeeClickFix 311 system (the ones a2potholes.com maps),
 // fetched by Assets/Tools/build-potholes.py into data/potholes.json. Each report's point is usually at the curb or an
 // address, so it's moved onto the street beside it, into the wheel path on that side; the longer it has been open, the
-// bigger it is. Drawn as one instanced patch of broken asphalt whose normals lean in, so the light reads a dip; a car or
+// bigger it is. Drawn as one instanced patch, with a depression in the asphalt material (tsl-materials.js). A car or
 // bike that runs a wheel through one is jolted (`jolt`, called from controllers.js), with a thump in main.js.
 import * as THREE from 'three/webgpu';
 import { nearestRoads } from './city-config.js';
 import { groundHeight, groundTilt, drawOver } from './terrain.js';
 import { ROAD_LAYER_PULL } from './ground-lifts.js';
+import { createRoadSurfaceMaterial } from './tsl-materials.js';
 
 const CELL = 20;
-const lin = (hex) => new THREE.Color(hex);
 
 // a unit pothole (1 m across): a ragged rim of cracked asphalt, a crumbly slope and a dark wet bottom
 function potholeGeometry() {
-  const R = [0, 0.28, 0.42, 0.5, 0.62], N = 18, pos = [], nor = [], col = [], idx = [];
+  const N = 18, pos = [0, 0, 0], nor = [0, 1, 0], radii = [0], idx = [];
   const rim = (k) => 1 + 0.18 * Math.sin(k * 2.3) + 0.12 * Math.sin(k * 5.1 + 1) + 0.07 * Math.sin(k * 9.7);
-  // (Lamp: from a shadowed bottom out to a rim the grey of the town's weathered asphalt, not a black blot)
-  const shade = [lin(0x26272a), lin(0x343538), lin(0x46474a), lin(0x56575a), lin(0x66655f)];
-  const lean = [0, 0.55, 0.7, 0.35, -0.12]; // how far each ring's normal leans in (the slope faces the middle)
-  for (let r = 0; r < R.length; r++) for (let k = 0; k < N; k++) {
-    const a = (k / N) * Math.PI * 2, s = R[r] * (r ? rim(k) * (r === 4 ? 1.08 : 1) : 0);
+  for (let k = 0; k < N; k++) {
+    const a = (k / N) * Math.PI * 2, s = 0.66 * rim(k);
     pos.push(Math.sin(a) * s, 0, Math.cos(a) * s);
-    const n = new THREE.Vector3(-Math.sin(a) * lean[r], 1, -Math.cos(a) * lean[r]).normalize();
-    nor.push(n.x, n.y, n.z);
-    const c = shade[r];
-    col.push(c.r, c.g, c.b);
-  }
-  for (let r = 0; r + 1 < R.length; r++) for (let k = 0; k < N; k++) {
-    const a = r * N + k, b = r * N + ((k + 1) % N), c = a + N, d = b + N;
-    idx.push(a, c, b, b, c, d);
+    nor.push(0, 1, 0);
+    radii.push(0.66);
+    idx.push(0, k + 1, (k + 1) % N + 1);
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  g.setAttribute('pitRadius', new THREE.Float32BufferAttribute(radii, 1));
   g.setIndex(idx);
   return g;
 }
@@ -70,7 +62,7 @@ function buildPotholes(group, data) {
   }
 
   // over the asphalt and any paving on it, under the paint, the more so the flatter it's seen (ROAD_LAYER_PULL)
-  const mat = drawOver(new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.82, metalness: 0 }), ROAD_LAYER_PULL.patch);
+  const mat = drawOver(createRoadSurfaceMaterial({ potholes: true }), ROAD_LAYER_PULL.patch);
   const mesh = new THREE.InstancedMesh(potholeGeometry(), mat, Math.max(1, holes.length));
   mesh.name = 'PotholePatches';
   mesh.receiveShadow = true;

@@ -687,11 +687,14 @@ function ice_cream(K) {
     K.box(0, 1.72, -0.03, 3.0, 0.9, 0.04, 0x2e2a2c);
     K.box(0, 1.7, -0.03, 3.08, 0.04, 0.05, 0xf2b8c6); K.box(0, 2.62, -0.03, 3.08, 0.04, 0.05, 0xf2b8c6);
     writing(K, 0, 2.17, -0.052, 2.8, 0.8, 'S', { rows: 6, cols: 3 });
-    K.cyl(1.8, 2.15, -0.12, 0.01, 0.42, 0xd9a35a, { seg: 12, r2: 0.13 });
+    // The relief is bracketed to the wall. Leave room behind the
+    // 15 cm scoop even at the deepest point of its curved back.
+    K.box(1.8, 2.44, -0.066, 0.066, 0.055, 0.132, C.chrome);
+    K.cyl(1.8, 2.15, -0.16, 0.01, 0.42, 0xd9a35a, { seg: 12, r2: 0.13 });
     for (let i = 0; i < 6; i++) K.rod(1.8 - 0.1 + i * 0.04, 2.32, -0.25, 1.8 - 0.14 + i * 0.06, 2.55, -0.02, 0.004, 0xb07a3a, { seg: 4 });
-    K.sph(1.8, 2.66, -0.12, 0.15, 0xf2b8c6, { ws: 14, hs: 8 });
-    K.sph(1.8, 2.82, -0.12, 0.12, 0xf6efe0, { ws: 14, hs: 8 });
-    K.sph(1.8, 2.95, -0.1, 0.035, 0xd0283c, { ws: 8, hs: 5 });
+    K.sph(1.8, 2.66, -0.16, 0.15, 0xf2b8c6, { ws: 14, hs: 8 });
+    K.sph(1.8, 2.82, -0.16, 0.12, 0xf6efe0, { ws: 14, hs: 8 });
+    K.sph(1.8, 2.95, -0.14, 0.035, 0xd0283c, { ws: 8, hs: 5 });
   }, { anchor: [0.4, 1] });
   // a chest freezer of pints at the back, on the door's side
   K.group(-2.6, 4.9, 0, () => {

@@ -1,7 +1,17 @@
 import * as THREE from 'three/webgpu';
 import { Fn, float, color, positionWorld, uniform, mod, fract, step, smoothstep, mix, uv, fwidth, abs, min, max, sin, cos, time, clamp, floor, length, vec2, vec3, instanceIndex, positionGeometry, positionLocal, varying, normalize, transformNormalToView, frontFacing } from 'three/tsl';
-import { groundHeight, groundHeightNode, groundStreamCenter, deckTop, drawOver } from './terrain.js';
+import { cityGround, groundHeight, groundHeightNode, groundStreamCenter, deckTop, drawOver, waterLevel, riverDepth, footbridgeTop, bridgeDecks } from './terrain.js';
+import { parkFixtures } from './park-fixtures.js';
+import { fitSupports, parkFinish } from './park-finish.js';
+import { PAD_LIFT, pavilionIndex } from './pavilion-sites.js';
+import { pavilionModel } from './park-pavilions.js';
+import { anchorFrame, settleParkSeats } from './park-ground.js';
+import { blockLift } from './wheel-support.js';
+import { b2bTop } from './b2b-trail.js';
+import { bridgeLampSeat } from './bridge-structure.js';
 import { TIER } from './device-tier.js';
+import { twinLamp, frostedGlass } from './globe-lamps.js';
+import { detailRange } from './scene-culling.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   AVENUES,
@@ -31,6 +41,8 @@ import { createFoodCartParts } from './street-props.js';
 import { pavedPlazaRects, bigParkClearings, parkTreeSites, parkLampSites, parkLampMeshes } from './city-grid.js';
 import { bryantParkLawn } from './landmarks.js';
 import { GEO } from './city-geodata.js';
+import { trailGrid } from './trail-grid.js';
+import { railGrid } from './rail-grid.js';
 import { createParkLampPoolMaterial } from './tsl-materials.js';
 
 // the surveyed buildings in 25 m cells (by their boxes), for the woods' understory to keep out of yards
@@ -131,39 +143,7 @@ function createWalkSignalMaterial(clock) {
   return mat;
 }
 
-// Clearance to a mapped path edge within six metres, wider than the
-// largest shrub. Only needed while planting, never in the frame loop.
-function trailClearance(trails) {
-  const cells = new Map(), key = (i, j) => i * 100003 + j;
-  for (const path of trails || []) {
-    const half = path[1] / 2, pad = half + 6;
-    for (let i = 2; i + 3 < path.length; i += 2) {
-      const x = path[i], z = path[i + 1], bx = path[i + 2], bz = path[i + 3];
-      const dx = bx - x, dz = bz - z, length2 = dx * dx + dz * dz;
-      if (length2 < 0.0025) continue;
-      const segment = { x, z, dx, dz, length2, half };
-      const x0 = Math.floor((Math.min(x, bx) - pad) / 16), x1 = Math.floor((Math.max(x, bx) + pad) / 16);
-      const z0 = Math.floor((Math.min(z, bz) - pad) / 16), z1 = Math.floor((Math.max(z, bz) + pad) / 16);
-      for (let a = x0; a <= x1; a++) for (let b = z0; b <= z1; b++) {
-        const k = key(a, b);
-        if (!cells.has(k)) cells.set(k, []);
-        cells.get(k).push(segment);
-      }
-    }
-  }
-  return (x, z) => {
-    const list = cells.get(key(Math.floor(x / 16), Math.floor(z / 16)));
-    let d = 6;
-    if (list) for (const s of list) {
-      const u = x - s.x, v = z - s.z;
-      const t = Math.max(0, Math.min(1, (u * s.dx + v * s.dz) / s.length2));
-      d = Math.min(d, Math.sqrt((u - t * s.dx) ** 2 + (v - t * s.dz) ** 2) - s.half);
-    }
-    return d;
-  };
-}
-
-function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStructure = null, draftedYard = [], keepOut = []) {
+function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStructure = null, draftedYard = [], keepOut = [], paved = null, pavilions = []) {
   const group = new THREE.Group();
   group.name = 'StreetDetails';
 
@@ -196,8 +176,7 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
   // Cobra-head LED streetlight lens & pedestrian post-top globe: pale diffuser by day, warm white after dusk
   const lampBulbGlow = new THREE.MeshBasicNodeMaterial();
   lampBulbGlow.colorNode = mix(color(0x8f918c), color(0xfff1d6).mul(2.1), smoothstep(0.4, 1.1, cityUniforms.uInteriorGlow));
-  const pedGlobeGlow = new THREE.MeshBasicNodeMaterial();
-  pedGlobeGlow.colorNode = mix(color(0xd4d2c8), color(0xffe4b0).mul(1.95), smoothstep(0.4, 1.1, cityUniforms.uInteriorGlow));
+  const pedGlobeGlow = frostedGlass(cityUniforms);
   const streetBladeMat = new THREE.MeshStandardNodeMaterial({
     map: createStreetSignBladeTexture('5TH AVE · 42 ST'),
     roughness: 0.32
@@ -236,15 +215,8 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
   const pedGlobeGeo = new THREE.SphereGeometry(0.23, 8, 6).translate(0, 3.84, 0);
   // Ann Arbor's downtown ornamental streetlight: a black fluted post about 4.5 m tall with a scrolled crossarm and two
   // white globes, along Main, Liberty, Washington, Fourth and Fifth (GEO.streetlights kind 2)
-  const ornatePostGeo = mergeGeometries([
-    new THREE.CylinderGeometry(0.13, 0.19, 0.95, 10).translate(0, 0.475, 0),
-    new THREE.CylinderGeometry(0.07, 0.095, 3.2, 10).translate(0, 2.55, 0),
-    new THREE.CylinderGeometry(0.12, 0.07, 0.18, 10).translate(0, 4.2, 0),
-    new THREE.CylinderGeometry(0.035, 0.035, 1.02, 6).rotateZ(Math.PI / 2).translate(0, 4.32, 0),
-    ...[-0.48, 0.48].map((ax) => new THREE.CylinderGeometry(0.1, 0.05, 0.14, 8).translate(ax, 4.42, 0)),
-    new THREE.ConeGeometry(0.05, 0.3, 6).translate(0, 4.68, 0)
-  ]);
-  const ornateGlobeGeo = mergeGeometries([-0.48, 0.48].map((ax) => new THREE.SphereGeometry(0.21, 10, 8).translate(ax, 4.68, 0)));
+  const fineLamps = TIER.name === 'full' || TIER.name === 'light';
+  const nearLamp = twinLamp(fineLamps ? 'near' : 'mobile');
   const ornateMetalMat = new THREE.MeshStandardNodeMaterial({ color: 0x1c1e20, roughness: 0.5, metalness: 0.55 });
 
   // =========================================================================
@@ -310,7 +282,9 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
   };
 
   // nothing stands inside a parking structure: its decks would have a pole or a tree through them
+  const nearTrack = railGrid(GEO.rail);
   const isClearOfPoles = (x, z, minDist = 6.0) => {
+    if (nearTrack(x, z, 2.85)) return false;
     if (inStructure?.(x, z)) return false;
     const md2 = minDist * minDist;
     for (let ix = Math.floor((x - minDist) / POLE_CELL); ix <= Math.floor((x + minDist) / POLE_CELL); ix++) {
@@ -488,10 +462,25 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
       ({ lx, lz } = k);
       if (k.outX != null) { outX = k.outX; outZ = k.outZ; }
     }
+    // The riverside footbridges stand above the normal height field.
+    // A pole on the railing belongs to the deck, with its own globe
+    // and real light. No ground-level light pool or obstacle in the water.
+    const ground = groundHeight(lx, lz);
+    const wet = riverDepth(lx, lz) > .05 && (waterLevel(lx, lz) ?? -Infinity) > ground - .1;
+    if (wet || post && footbridgeTop(lx, lz) > ground + .16) {
+      const seat = bridgeLampSeat(bridgeDecks(), lx, lz);
+      if (seat && isClearOfPoles(seat.x, seat.z, 1.2)) {
+        const x = Math.fround(seat.x), z = Math.fround(seat.z);
+        const base = seat.y - groundHeight(x, z);
+        pedPostMatrices.push(new THREE.Matrix4().makeTranslation(x, base - .025, z));
+        streetPointSites.push({ x, y: base + 3.815, z, color: 0xffe0aa, intensity: 28, dist: 14, globe: globeOf(pedPostMatrices) });
+      }
+      continue;
+    }
     if (!isClearOfPoles(lx, lz, 1.2)) continue;
     // (Lamp) none over a bridge's open span, where the ground it's set on is the road or the tracks under the deck
     // (E Stadium Blvd's lights stood between the rails under it): the bridge's own lamps light its deck (river.js)
-    if (deckTop(lx, lz) - groundHeight(lx, lz) > 2) continue;
+    if (deckTop(lx, lz) - ground > 2) continue;
     addPole(lx, lz, 0.4);
     if (ornate) {
       // the crossarm along the curb, the globes either side of the post
@@ -747,8 +736,20 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
   // (the globes each their own colour too, white, to go dark in a blackout as the lenses do)
   const globeMeshes = new Map();
   globeMeshes.set(pedPostMatrices, addMatrixArrayInstanced(pedGlobeGeo, pedGlobeGlow, pedPostMatrices, false));
-  addMatrixArrayInstanced(ornatePostGeo, ornateMetalMat, ornateMatrices);
-  globeMeshes.set(ornateMatrices, addMatrixArrayInstanced(ornateGlobeGeo, pedGlobeGlow, ornateMatrices, false));
+  const stems = addMatrixArrayInstanced(nearLamp.pole, ornateMetalMat, ornateMatrices);
+  const globes = addMatrixArrayInstanced(nearLamp.glass, pedGlobeGlow, ornateMatrices, false);
+  globeMeshes.set(ornateMatrices, globes);
+  if (stems && globes) {
+    stems.name = 'OrnatePosts';
+    globes.name = 'OrnateGlobes';
+    if (fineLamps) {
+      const farLamp = twinLamp('far');
+      stems.userData.cullDistance = 780;
+      globes.userData.cullDistance = 1160;
+      detailRange(stems, farLamp.pole, 54);
+      detailRange(globes, farLamp.glass, 54);
+    }
+  }
   for (const [list, mesh] of globeMeshes) {
     if (!mesh) continue;
     const white = new THREE.Color(1, 1, 1);
@@ -945,143 +946,31 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
   // 6. FIRE HYDRANTS, PARK BENCHES, TABLES, SHELTERS & COURTS (the city's own maps; build-street-furniture.py)
   // =========================================================================
   const FURN_LAWN = 0.22; // between the sidewalk's top and the park lawn's: what stands on either sits on both
-  // one solid of several colored parts (y from its foot, +x along it), merged into one geometry for one instanced draw
-  const furnPart = (geo, hex, x = 0, y = 0, z = 0, ry = 0, rz = 0) => {
-    if (rz) geo.rotateZ(rz);
-    if (ry) geo.rotateY(ry);
-    geo.translate(x, y, z);
-    const c = new THREE.Color(hex);
-    const n = geo.attributes.position.count;
-    const col = new Float32Array(n * 3);
-    for (let i = 0; i < n; i++) { col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b; }
-    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    return geo;
-  };
-  const fBox = (w, h, d, hex, x, y, z, ry) => furnPart(new THREE.BoxGeometry(w, h, d), hex, x, y + h / 2, z, ry);
-  const fCyl = (r0, r1, h, hex, x, y, z, seg = 10) => furnPart(new THREE.CylinderGeometry(r0, r1, h, seg), hex, x, y + h / 2, z);
-  const fNozzle = (r, len, hex, x, y, z, ry) => furnPart(new THREE.CylinderGeometry(r, r, len, 8), hex, x, y, z, ry, Math.PI / 2);
-  const furnMat = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.62, metalness: 0.1 });
-
-  const RED = 0xb3261e, SILVER = 0xc9ccd0, WOOD = 0x8a5a36, IRON = 0x2b2e32, GREEN = 0x2f4a38, STONE = 0x8d9095;
-  // One shared shape per kind, including the gaps. Keep the seats at 47 cm and
-  // the end frames outside all three sitting positions (seats.js).
   const fineFurniture = TIER.name === 'full' || TIER.name === 'light';
-  function parkBench() {
-    const parts = [];
-    const rail = (x, y0, z0, y1, z1, w, depth) => {
-      const tilt = Math.atan2(z1 - z0, y1 - y0);
-      const bar = new THREE.BoxGeometry(w, Math.hypot(y1 - y0, z1 - z0), depth).rotateX(tilt);
-      parts.push(furnPart(bar, IRON, x, (y0 + y1) / 2, (z0 + z1) / 2));
-    };
-    // Weathered cedar. The back slopes away from the sitter.
-    const boards = [0x95552e, 0xac663a, 0x995f37, 0xb07341];
-    for (let i = 0; i < 4; i++) parts.push(fBox(1.8, 0.043, 0.092, boards[i], 0, 0.427, -0.162 + i * 0.108));
-    for (let i = 0; i < 3; i++) {
-      const plank = new THREE.BoxGeometry(1.8, 0.102, 0.04).rotateX(-0.16);
-      parts.push(furnPart(plank, boards[i], 0, 0.593 + i * 0.12, -0.201 - i * 0.0194));
-    }
-    parts.push(fBox(1.57, 0.06, 0.044, IRON, 0, 0.335, -0.12));
-    for (const x of [-0.778, 0.778]) {
-      parts.push(fBox(0.066, 0.059, 0.451, IRON, x, 0.368, -0.017));
-      for (const s of [-1, 1]) {
-        rail(x, 0.02, s * 0.179, 0.39, s * 0.114, 0.061, 0.055);
-        parts.push(fBox(0.092, 0.032, 0.106, IRON, x, 0, s * 0.179));
-      }
-      rail(x, 0.4, -0.208, 0.875, -0.277, 0.05, 0.044);
-      rail(x, 0.46, 0.141, 0.637, 0.156, 0.042, 0.043);
-      parts.push(fBox(0.059, 0.038, 0.404, IRON, x, 0.627, -0.02));
-    }
-    return mergeGeometries(parts);
-  }
-  function parkBin() {
-    // Revolve the foot, rolled lip and inside of the opening. Shading is
-    // baked into the ribs and the inside, including the unlit bottom.
-    const profile = [
-      [0, 0, IRON], [0.246, 0, IRON], [0.265, 0.08, IRON], [0.268, 0.105, GREEN],
-      [0.28, 0.79, GREEN], [0.3, 0.84, IRON],
-      [0.3, 0.898, 0x414942], [0.276, 0.937, 0x596059], [0.181, 0.94, 0x343d38],
-      [0.161, 0.913, 0x101112], [0.161, 0.74, 0x050607], [0, 0.74, 0x050607]
-    ];
-    const geo = new THREE.LatheGeometry(profile.map(([r, y]) => new THREE.Vector2(r, y)), 20);
-    const colors = profile.map(([, , hex]) => new THREE.Color(hex));
-    const n = geo.attributes.position.count, col = new Float32Array(n * 3);
-    for (let i = 0; i < n; i++) {
-      const j = i % profile.length;
-      const rib = (j === 3 || j === 4) && Math.floor(i / profile.length) % 2;
-      const c = colors[j], light = rib ? 0.36 : 1;
-      col.set([c.r * light, c.g * light, c.b * light], i * 3);
-    }
-    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    return geo;
-  }
-  const FURN_SHAPES = {
-    hydrant: mergeGeometries([
-      fCyl(0.17, 0.19, 0.08, RED, 0, 0, 0), fCyl(0.12, 0.13, 0.56, RED, 0, 0.08, 0), fCyl(0.16, 0.16, 0.05, RED, 0, 0.62, 0),
-      fCyl(0.06, 0.13, 0.1, SILVER, 0, 0.67, 0), fCyl(0.03, 0.03, 0.05, SILVER, 0, 0.77, 0, 5),
-      fNozzle(0.045, 0.34, SILVER, 0, 0.45, 0, 0), fNozzle(0.07, 0.2, SILVER, 0, 0.42, 0.1, Math.PI / 2)
-    ]),
-    bench: fineFurniture ? parkBench() : mergeGeometries([
-      fBox(1.8, 0.05, 0.42, WOOD, 0, 0.42, 0), fBox(1.8, 0.32, 0.04, WOOD, 0, 0.55, -0.22),
-      fBox(0.06, 0.45, 0.46, IRON, -0.78, 0, -0.02), fBox(0.06, 0.45, 0.46, IRON, 0.78, 0, -0.02),
-      fBox(0.06, 0.5, 0.04, IRON, -0.78, 0.42, -0.24), fBox(0.06, 0.5, 0.04, IRON, 0.78, 0.42, -0.24)
-    ]),
-    trash: fineFurniture ? parkBin() : mergeGeometries([fCyl(0.28, 0.26, 0.88, GREEN, 0, 0, 0, 12), fCyl(0.3, 0.3, 0.06, IRON, 0, 0.88, 0, 12)]),
-    table: mergeGeometries([
-      fBox(1.8, 0.05, 0.76, WOOD, 0, 0.72, 0), fBox(1.8, 0.04, 0.26, WOOD, 0, 0.42, 0.62), fBox(1.8, 0.04, 0.26, WOOD, 0, 0.42, -0.62),
-      fBox(0.08, 0.72, 0.08, IRON, -0.7, 0, 0), fBox(0.08, 0.72, 0.08, IRON, 0.7, 0, 0),
-      fBox(0.08, 0.06, 1.5, IRON, -0.7, 0.36, 0), fBox(0.08, 0.06, 1.5, IRON, 0.7, 0.36, 0)
-    ]),
-    grill: mergeGeometries([fBox(0.09, 0.82, 0.09, IRON, 0, 0, 0), fBox(0.6, 0.24, 0.42, 0x1d1e20, 0, 0.82, 0), fBox(0.64, 0.03, 0.46, 0x4a4c50, 0, 1.06, 0)]),
-    fountain: mergeGeometries([fCyl(0.17, 0.22, 0.82, STONE, 0, 0, 0, 10), fCyl(0.3, 0.2, 0.14, SILVER, 0, 0.82, 0, 12)]),
-    rack: mergeGeometries([-0.6, 0, 0.6].flatMap((x) => [
-      fBox(0.05, 0.8, 0.05, SILVER, x, 0, -0.3), fBox(0.05, 0.8, 0.05, SILVER, x, 0, 0.3), fBox(0.05, 0.05, 0.65, SILVER, x, 0.78, 0)
-    ])),
-    shelter: mergeGeometries([
-      ...[[-3, -2.4], [3, -2.4], [-3, 2.4], [3, 2.4]].map(([x, z]) => fBox(0.18, 2.6, 0.18, 0x6b4a32, x, 0, z)),
-      fBox(7.4, 0.22, 6.0, 0x6b4a32, 0, 2.6, 0),
-      furnPart(new THREE.ConeGeometry(Math.SQRT1_2, 1, 4).rotateY(Math.PI / 4).scale(7.8, 1.3, 6.4), 0x4f3a30, 0, 3.47, 0),
-      fBox(1.8, 0.05, 0.76, WOOD, 0, 0.72, 0), fBox(1.8, 0.04, 0.26, WOOD, 0, 0.42, 0.62), fBox(1.8, 0.04, 0.26, WOOD, 0, 0.42, -0.62),
-      fBox(0.08, 0.72, 0.08, IRON, -0.7, 0, 0), fBox(0.08, 0.72, 0.08, IRON, 0.7, 0, 0)
-    ]),
-    // a blue mail collection box on its four feet, its domed top and the pull-down chute on the front (+z)
-    mailbox: mergeGeometries([
-      ...[[-0.24, -0.2], [0.24, -0.2], [-0.24, 0.2], [0.24, 0.2]].map(([x, z]) => fBox(0.06, 0.14, 0.06, 0x1d3f7a, x, 0, z)),
-      fBox(0.56, 0.92, 0.5, 0x1f4e96, 0, 0.14, 0),
-      furnPart(new THREE.CylinderGeometry(0.28, 0.28, 0.5, 14, 1, false, Math.PI / 2, Math.PI).rotateX(Math.PI / 2).scale(1, 0.55, 1), 0x1f4e96, 0, 1.06, 0),
-      fBox(0.4, 0.1, 0.05, 0xb9bec4, 0, 0.92, 0.26), fBox(0.44, 0.03, 0.02, 0xb9bec4, 0, 0.6, 0.26)
-    ]),
-    // a flagpole: a tapered white pole and a gold ball (its flag is cloth of its own, flown by the wind: below)
-    flagpole: mergeGeometries([
-      fCyl(0.22, 0.26, 0.2, 0x9a9890, 0, 0, 0, 12), fCyl(0.045, 0.075, 9, 0xeeeeea, 0, 0.2, 0, 10),
-      furnPart(new THREE.SphereGeometry(0.08, 10, 8), 0xc9a43a, 0, 9.26, 0)
-    ]),
-    // a blue recycling cart with its lid
-    recycling: mergeGeometries([fBox(0.58, 0.95, 0.7, 0x2763a8, 0, 0, 0), fBox(0.62, 0.05, 0.74, 0x1f4f88, 0, 0.95, 0.01),
-      fCyl(0.1, 0.1, 0.05, 0x222222, -0.24, 0, 0.36, 8), fCyl(0.1, 0.1, 0.05, 0x222222, 0.24, 0, 0.36, 8)]),
-    // a Little Free Library: a book box with a gabled roof and a glass door (+z) on a post
-    library: mergeGeometries([
-      fBox(0.1, 1.05, 0.1, 0x5e4630, 0, 0, 0), fBox(0.3, 0.04, 0.3, 0x5e4630, 0, 1.0, 0),
-      fBox(0.58, 0.46, 0.42, 0xa8412f, 0, 1.04, 0), fBox(0.62, 0.03, 0.46, 0xefe9dc, 0, 1.02, 0),
-      fBox(0.4, 0.3, 0.02, 0x9fb7c4, 0, 1.12, 0.215), fBox(0.46, 0.03, 0.03, 0xefe9dc, 0, 1.42, 0.215),
-      fBox(0.03, 0.06, 0.03, 0xd4b24a, 0.15, 1.26, 0.235),
-      furnPart(new THREE.CylinderGeometry(0.3, 0.3, 0.42, 3).rotateX(Math.PI / 2).rotateZ(Math.PI).scale(1.12, 0.6, 1), 0xa8412f, 0, 1.59, 0),
-      furnPart(new THREE.BoxGeometry(0.44, 0.03, 0.52), 0x3b3633, -0.15, 1.65, 0, 0, 0.75),
-      furnPart(new THREE.BoxGeometry(0.44, 0.03, 0.52), 0x3b3633, 0.15, 1.65, 0, 0, -0.75)
-    ])
-  };
+  const park = parkFixtures(cityUniforms, fineFurniture);
+  const FURN_SHAPES = park.shapes;
   // kinds as build-street-furniture.py numbers them, with their footprints (w along x, d along z)
   const FURN_KINDS = [['bench', 1.9, 0.6], ['trash', 0.6, 0.6], ['table', 1.9, 1.6], ['grill', 0.7, 0.5],
-    ['fountain', 0.6, 0.6], ['rack', 1.4, 0.8], ['shelter', 7.6, 6.2], ['mailbox', 0.6, 0.55], ['flagpole', 0.5, 0.5],
+    ['fountain', 0.6, 0.6], ['rack', 1.4, 0.8], null, ['mailbox', 0.6, 0.55], ['flagpole', 0.5, 0.5],
     ['recycling', 0.6, 0.7]];
   const furnMatrices = Object.fromEntries(Object.keys(FURN_SHAPES).map((k) => [k, []]));
-  const furnSites = Object.fromEntries(FURN_KINDS.map(([k]) => [k, []])); // where each stands, in the order of its instance
-  const putFurniture = (kind, x, z, yaw, w, d) => {
-    dummy.position.set(x, FURN_LAWN, z);
+  const furnSites = Object.fromEntries(Object.keys(FURN_SHAPES).map(k => [k, []])); // where each stands, in the order of its instance
+  const frames = Object.fromEntries(Object.keys(park.shapes).map(k => [k, []]));
+  const standOn = (x, z) => {
+    const h = groundHeight(x, z) + blockLift(x, z, paved), trail = b2bTop(x, z);
+    return trail > h && trail < h + .42 ? trail : h;
+  };
+  const slabSurface = (x, z) => groundHeight(x, z) + PAD_LIFT;
+  const putFurniture = (kind, x, z, yaw, w, d, padPosition = null) => {
+    const frame = anchorFrame(kind, x, z, yaw, groundHeight(x, z), padPosition ? slabSurface : standOn);
+    if (padPosition) frame.padPosition = padPosition;
+    frames[kind].push(frame);
+    dummy.position.set(x, frame.lift, z);
     dummy.rotation.set(0, yaw, 0);
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
     furnMatrices[kind].push(dummy.matrix.clone());
-    furnSites[kind]?.push({ x, z, yaw });
+    furnSites[kind].push({ x, z, yaw, baseY: frame.y });
     const c = Math.abs(Math.cos(yaw)), s = Math.abs(Math.sin(yaw));
     addFootprint(x, z, w * c + d * s, w * s + d * c, true);
   };
@@ -1089,7 +978,6 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
   // Hydrants: each where the city mapped it, moved out of the street onto the curb's edge when the map's point is a
   // little off it, and turned with its pumper nozzle toward the nearest street
   const HY = streetFurniture?.hydrants || [];
-  const hydrantSites = []; // where each stands, in the order of its instance
   const curbSearch = [];
   for (let r = 0.75; r <= 8; r += 0.75) for (let k = 0; k < 12; k++) curbSearch.push([r, (k / 12) * Math.PI * 2]);
   const towardStreet = (x, z) => {
@@ -1106,27 +994,24 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
     }
     // the pumper nozzle points along local +z: turn it to face the street
     const a = towardStreet(x, z);
-    dummy.position.set(x, 0.2, z);
-    dummy.rotation.set(0, Math.PI / 2 - a, 0);
-    dummy.scale.set(1, 1, 1);
-    dummy.updateMatrix();
-    furnMatrices.hydrant.push(dummy.matrix.clone());
-    hydrantSites.push({ x, z });
-    addFootprint(x, z, 0.4, 0.4, true);
+    putFurniture('hydrant', x, z, Math.PI / 2 - a, .4, .4);
   }
 
   // Park amenities: benches, trash cans, picnic tables, grills, drinking fountains, bike racks and picnic shelters, and
   // OpenStreetMap's mailboxes, flagpoles and recycling carts
-  const AM = streetFurniture?.amenities || [];
+  // For an unknown yaw (9) face a nearby street, else keep a stable
+  // heading through the shoreline correction and subsequent reloads.
+  const orient = (x, z) => isOnCurbIsland(x, z, 0) ? Math.PI / 2 - towardStreet(x, z)
+    : (Math.abs(Math.sin(x * 12.9898 + z * 78.233) * 43758.5453) % 1) * Math.PI * 2;
+  const AM = settleParkSeats(streetFurniture?.amenities || [], groundHeight, riverDepth, waterLevel,
+    blockAt, trailGrid(GEO.trails).clearance, orient);
   for (let i = 0; i < AM.length; i += 4) {
     const x = AM[i], z = AM[i + 1], kind = FURN_KINDS[AM[i + 2]];
     if (!kind || !blockAt(x, z)) continue; // a point in a street is a slip of the map
     // (Lamp: nor one under a field's bleachers (bleachers.js `keepOut`), where the map's bench or table is the stand's
     // own seating: Allmendinger Park's ball field)
     if (keepOut.some((b) => x > b.minX - 2.5 && x < b.maxX + 2.5 && z > b.minZ - 2.5 && z < b.maxZ + 2.5)) continue;
-    // one whose way the map doesn't say (OpenStreetMap's, yaw 9): on a sidewalk it faces the street, in a park as it falls
-    let yaw = AM[i + 3];
-    if (yaw === 9) yaw = isOnCurbIsland(x, z, 0) ? Math.PI / 2 - towardStreet(x, z) : (Math.abs(Math.sin(x * 12.9898 + z * 78.233) * 43758.5453) % 1) * Math.PI * 2;
+    const yaw = AM[i + 3];
     putFurniture(kind[0], x, z, yaw, kind[1], kind[2]);
   }
   // Little Free Libraries, where OpenStreetMap has them, turned to face the nearest street
@@ -1134,23 +1019,54 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
   for (let i = 0; i < LIB.length; i += 2) {
     const x = LIB[i], z = LIB[i + 1];
     if (!blockAt(x, z)) continue;
-    dummy.position.set(x, FURN_LAWN - 0.04, z);
-    dummy.rotation.set(0, Math.PI / 2 - towardStreet(x, z), 0);
-    dummy.scale.set(1, 1, 1);
-    dummy.updateMatrix();
-    furnMatrices.library.push(dummy.matrix.clone());
-    addFootprint(x, z, 0.6, 0.6, true);
+    putFurniture('library', x, z, Math.PI / 2 - towardStreet(x, z), .6, .6);
   }
-  // only the shelters cast shadows: a bench's or a hydrant's is too small to be worth its draws in every cascade
-  let hydrantMesh = null;
+  // Each surveyed roof has a different span. Keep the pad static
+  // and let all the columns move together if one of them is hit.
+  const shelters = [];
+  if (pavilions.length) {
+    const material = parkFinish(cityUniforms, park.art.map, fineFurniture, true);
+    for (const site of pavilions) {
+      const { x, z, angle, posts, world, tables } = site;
+      const { pad, canopy, base, lamps } = pavilionModel(site, groundHeight, fineFurniture, park.art, cityGround()?.core);
+      // Reuse the street's existing pool of nearby lights so the
+      // lanterns also illuminate people walking under the roof.
+      for (const [u, h] of lamps) {
+        const [a, b] = world(u, 0);
+        streetPointSites.push({ x: a, y: h, g: base, z: b, color: 0xffd69a, intensity: 19, dist: 5.8 });
+      }
+      const matrix = new THREE.Matrix4().makeRotationY(angle).setPosition(x, base - groundHeight(x, z), z);
+      const frame = { feet: [0, 0, 0, 0], y: base, seed: Math.abs(Math.sin(x)) };
+      function element(geo, roof) {
+        fitSupports(geo, [frame]);
+        const mesh = addMatrixArrayInstanced(geo, material, [matrix], roof);
+        mesh.name = roof ? 'PicnicPavilion' : 'PavilionPad';
+        mesh.receiveShadow = true;
+        mesh.userData.cullDistance = 510;
+        return mesh;
+      }
+      element(pad, false);
+      const roof = element(canopy, true);
+      const columns = posts.map(([u, v]) => world(u, v));
+      shelters.push({ roof, columns, height: site.eave + site.rise });
+      for (const [a, b] of columns) addFootprint(a, b, .41, .41, true);
+      for (const [u, v] of tables) {
+        const [a, b] = world(u, v);
+        putFurniture('table', a, b, angle, 1.9, 1.6, [u, v]);
+      }
+    }
+  }
+
+  // Use the distant silhouettes to cast the little shadows under the fixtures.
   const furnMeshes = {};
   for (const k of Object.keys(FURN_SHAPES)) {
-    const inst = addMatrixArrayInstanced(FURN_SHAPES[k], furnMat, furnMatrices[k], k === 'shelter');
-    if (k === 'hydrant') hydrantMesh = inst;
+    const geo = FURN_SHAPES[k];
+    fitSupports(geo, frames[k]);
+    const inst = addMatrixArrayInstanced(geo, park.material, furnMatrices[k]);
     furnMeshes[k] = inst;
     if (inst) {
-      inst.userData.cullDistance = k === 'shelter' ? 500 : 280;
-      if (k !== 'shelter') inst.receiveShadow = true;
+      inst.userData.cullDistance = 280;
+      detailRange(inst, park.far[k], fineFurniture ? 43 : 27);
     }
   }
 
@@ -1664,9 +1580,15 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
     return true;
   });
   log(`[trees] off the Border to Border Trail: ${offTrail} left out, ${steppedOff} stepped clear of it`);
-  // The park and woodland fill comes from a canopy map. Branches can
-  // cross the walk, trunks can't. Leave all surveyed and yard trees alone.
-  let clearance = trailClearance(GEO.trails);
+  // Keep the actual trunks outside the pavilions and railway
+  // loading gauge. The canopy can cross the edges of either.
+  const { top: pavilionTop, clear: clearOfShelters } = pavilionIndex(pavilions);
+  keepWhere(keptTrees, t => t.champion || clearOfShelters(t.x, t.z, 1.33));
+  const beforeRail = keptTrees.length;
+  keepWhere(keptTrees, t => t.champion || !nearTrack(t.x, t.z, 2.55));
+  log(`[trees] ${beforeRail - keptTrees.length} trunks kept off the railway`);
+  // On paths remove only woodland fill. Preserve surveyed trees.
+  const { clearance } = trailGrid(GEO.trails);
   const beforeWalks = keptTrees.length;
   keepWhere(keptTrees, (t) => !t.wild || !t.likeStreet || t.height || t.surveyedPark || t.champion || clearance(t.x, t.z) >= 0.6);
   log(`[trees] ${beforeWalks - keptTrees.length} fill trees kept off park paths`);
@@ -1768,6 +1690,7 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
     let offPath = 0;
     keepWhere(bushes, (b) => {
       const reach = Math.max(b.w, b.len) / 2;
+      if (!clearOfShelters(b.x, b.z, reach) || nearTrack(b.x, b.z, reach + 1.86)) return false;
       const n = b2bNearest(b.x, b.z, reach + B2B_TREAD + 2, true);
       if (!n || n.d >= (n.way.width || B2B_TREAD) / 2 + reach + 0.4) return true;
       offPath++;
@@ -1786,7 +1709,6 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
   }
   sidewalkTreePositions = sidewalkTreePositions.filter((t) => treeField.sites.has(t));
   console.info(`[streetDetails] ${treeField.stats.trees} trees (${sidewalkTreePositions.length} street trees)`);
-  clearance = null; // let the planting grid go, even when other callbacks here live on
 
   const grateMat = createTreeGrateMaterial();
   const pitCurbMat = new THREE.MeshStandardNodeMaterial({ color: 0x484642, roughness: 0.88 });
@@ -2159,31 +2081,31 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
       arm: head ? { x: head.px + (head.x - head.px) * 0.86, z: head.pz + (head.z - head.pz) * 0.86, y: ARM_TOP } : null });
   }
   // hydrants break off their flange at a bump and fly, and the water main under them gushes (knockdowns.js)
-  if (hydrantMesh) hydrantSites.forEach((h, i) => obstacles.push({ x: h.x, z: h.z, r: 0.2, kind: 'hydrant', height: 0.8, parts: [hydrantMesh, i] }));
+  const hydrantMesh = furnMeshes.hydrant;
+  if (hydrantMesh) furnSites.hydrant.forEach((h, i) => obstacles.push({ x: h.x, z: h.z, r: 0.2, kind: 'hydrant', height: 0.8, parts: [hydrantMesh, i] }));
   // and trash cans and park benches are thrown, tumbling, by a car that hits them
   if (furnMeshes.trash) furnSites.trash.forEach((t, i) => obstacles.push({ x: t.x, z: t.z, r: 0.3, kind: 'trash', height: 0.9, parts: [furnMeshes.trash, i] }));
-  if (furnMeshes.bench) furnSites.bench.forEach((b, i) => obstacles.push({ x: b.x, z: b.z, yaw: b.yaw, r: 0.6, kind: 'bench', height: 0.8, parts: [furnMeshes.bench, i] }));
+  if (furnMeshes.bench) furnSites.bench.forEach((b, i) => obstacles.push({ x: b.x, z: b.z, yaw: b.yaw, baseY: b.baseY, feet: frames.bench[i].feet, r: 0.6, kind: 'bench', height: 0.8, parts: [furnMeshes.bench, i] }));
   // picnic tables are shoved over like the cafes' and recycling carts and mailboxes thrown like trash cans; a flagpole,
   // a drinking fountain and a bike rack tip over, a grill's thrown off its post, and a shelter whose post is hit sags
-  // over (its four posts as one: `together`)
+  // over with all of its posts as one
   if (furnMeshes.mailbox) furnSites.mailbox.forEach((t, i) => obstacles.push({ x: t.x, z: t.z, r: 0.3, kind: 'mailbox', height: 1.3, parts: [furnMeshes.mailbox, i] }));
-  if (furnMeshes.table) furnSites.table.forEach((t, i) => obstacles.push({ x: t.x, z: t.z, yaw: t.yaw, r: 0.8, kind: 'picnic', height: 0.8, parts: [furnMeshes.table, i] }));
+  if (furnMeshes.table) furnSites.table.forEach((t, i) => obstacles.push({ x: t.x, z: t.z, yaw: t.yaw, baseY: t.baseY, feet: frames.table[i].feet, r: 0.8, kind: 'picnic', height: 0.8, parts: [furnMeshes.table, i] }));
   if (furnMeshes.recycling) furnSites.recycling.forEach((t, i) => obstacles.push({ x: t.x, z: t.z, r: 0.35, kind: 'cart', height: 1, parts: [furnMeshes.recycling, i] }));
-  furnSites.shelter.forEach((t, i) => {
-    const c = Math.cos(t.yaw), sn = Math.sin(t.yaw), together = [];
-    for (const [lx, lz] of [[-3, -2.4], [3, -2.4], [-3, 2.4], [3, 2.4]]) {
-      const o = { x: t.x + lx * c + lz * sn, z: t.z - lx * sn + lz * c, r: 0.12, kind: 'shelter', height: 3.5, together };
-      if (furnMeshes.shelter) o.parts = [furnMeshes.shelter, i]; else o.fixed = true;
+  for (const { roof, columns, height } of shelters) {
+    const together = [];
+    for (const [x, z] of columns) {
+      const o = { x, z, r: .17, kind: 'shelter', height, together, parts: [roof, 0] };
       together.push(o);
       obstacles.push(o);
     }
-  });
+  }
   for (const [kind, r, height] of [['flagpole', 0.1, 9], ['grill', 0.25, 1.1], ['fountain', 0.25, 1], ['rack', 0.4, 0.8]]) {
     furnSites[kind].forEach((t, i) => obstacles.push({ x: t.x, z: t.z, r, kind, height,
       ...(furnMeshes[kind] ? { parts: [furnMeshes[kind], i] } : { fixed: true }), ...(kind === 'flagpole' ? { posed: flagPosed(i) } : {}) }));
   }
   // (`streetTrees`: the trees along the curbs, for the parking meters to stand clear of: parking-meters.js)
-  return { group, footprints, signalClock, signalIntersections, audioSignals, treeField, obstacles, update, canopy, blackout, streetTrees: sidewalkTreePositions };
+  return { group, footprints, signalClock, signalIntersections, audioSignals, treeField, obstacles, update, canopy, blackout, pavilionTop, streetTrees: sidewalkTreePositions };
 }
 
 export { buildStreetDetails, createTrafficSignalLensMaterial };

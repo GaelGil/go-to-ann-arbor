@@ -153,8 +153,8 @@ function weatherPreset(p, w) {
 // Rain streaks or snowflakes in a 70 m box that follows the camera, every drop placed and moved in the shader
 const BOX = 70, SNOW_BOX = 34;
 const MAX_DROPS = 9000, MAX_FLAKES = 40000;
-// rooms walked into (more-landmarks.js walk-ins), where none falls: up to SHELTERS of them, each the inside of up to
-// SIDES lines
+// Rain-free rooms and covered platforms (more-landmarks.js). Only the rooms
+// near the camera occupy the shader's four slots, each bounded by up to eight lines.
 const SHELTERS = 4, SIDES = 8;
 // (an unused line passes everything; an unused room is far overhead)
 const uPlanes = uniformArray(Array.from({ length: SHELTERS * SIDES }, () => new THREE.Vector4(0, 0, 1, 0)), 'vec4');
@@ -175,7 +175,26 @@ function outdoors(centre) {
   return float(1).sub(under);
 }
 // the rooms none of it falls in: [{ planes: [[nx, nz, d]], y0, y1 }] (walk-ins' shelters())
+let roofs = [], shelterX = Infinity, shelterZ = Infinity, refresh = 32;
 function setShelters(list = []) {
+  roofs = list;
+  shelterX = shelterZ = Infinity;
+}
+// Rain reaches 35 m either side of the camera. Allow another 32 m
+// before updating the selection, even with no rain (falling leaves).
+function nearbyShelters({ x, z }) {
+  if (Math.abs(shelterX - x) < refresh && Math.abs(shelterZ - z) < refresh) return;
+  shelterX = x;
+  shelterZ = z;
+  const list = roofs.filter(r => !(x < r.x0 - 70 || x > r.x1 + 70 || z < r.z0 - 70 || z > r.z1 + 70));
+  refresh = 32;
+  if (list.length > SHELTERS) {
+    // A transit centre can have several canopies and a shop on
+    // either side. Keep the nearest four and refresh while walking.
+    const d2 = r => Math.max(0, r.x0 - x, x - r.x1) ** 2 + Math.max(0, r.z0 - z, z - r.z1) ** 2;
+    list.sort((a, b) => d2(a) - d2(b));
+    refresh = 4;
+  }
   for (let r = 0; r < SHELTERS; r++) {
     const sh = list[r];
     uSpans.array[r].set(sh ? sh.y0 : 1e6, sh ? sh.y1 : 1e6, 0, 0);
@@ -184,7 +203,7 @@ function setShelters(list = []) {
       uPlanes.array[r * SIDES + k].set(pl ? pl[0] : 0, pl ? pl[1] : 0, pl ? pl[2] : 1, 0);
     }
   }
-  if (list.length > SHELTERS || list.some((sh) => sh.planes.length > SIDES)) console.warn('weather: more rooms or sides than kept out of the rain');
+  if (list.some((sh) => sh.planes.length > SIDES)) console.warn('weather: too many sides on a shelter');
 }
 function createPrecipitation() {
   const uCam = uniform(new THREE.Vector3());
@@ -259,6 +278,7 @@ function createPrecipitation() {
   const set = (w) => {
     const kind = w && w.kind;
     const falling = (kind === 'rain' || kind === 'storm' || kind === 'snow') && w.amount > 0;
+    cityUniforms.uWindscreen.value.x = falling ? w.amount * (kind === 'snow' ? .42 : 1) : 0;
     mesh.visible = falling;
     if (!falling) return;
     const snow = kind === 'snow';
@@ -273,7 +293,19 @@ function createPrecipitation() {
     const [wx, wz] = w.wind || [0, 0];
     uWind.value.set(wx * (snow ? 0.5 : 0.3), wz * (snow ? 0.5 : 0.3));
   };
+  let previous = null;
   const update = (camera, time) => {
+    // The same elapsed time may be drawn twice for split screen.
+    // Finish a sweep when the rain stops and park at the edge.
+    const blade = cityUniforms.uWindscreen.value;
+    const dt = previous == null ? 0 : Math.min(.1, Math.max(0, time - previous));
+    previous = time;
+    if (blade.x > 0 || blade.y > 0) {
+      const phase = blade.y + dt * (.365 + blade.x * .503);
+      blade.y = phase >= 1 ? (blade.x ? phase - 1 : 0) : phase;
+      blade.z = -.47 * Math.cos(blade.y * 2 * Math.PI);
+    }
+    nearbyShelters(camera.position);
     if (!mesh.visible) return;
     uCam.value.copy(camera.position);
     uTime.value = time;

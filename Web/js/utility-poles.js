@@ -8,6 +8,7 @@ import * as THREE from 'three/webgpu';
 import { float, smoothstep, length, positionWorld, cameraPosition, color } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { GEO } from './city-geodata.js';
+import { railGrid } from './rail-grid.js';
 import { blockAt } from './city-config.js';
 import { curbCuts } from './yards.js';
 import { groundHeight } from './terrain.js';
@@ -61,6 +62,7 @@ function buildUtilityPoles(group) {
   PERCHES = [];
   if (TIER.name === 'phone') return { poles: 0, spans: 0, obstacles: [] };
   const G = GEO.roadGraph, N = G.nodes;
+  const nearTrack = railGrid(GEO.rail);
   // curb cuts (driveways) in 20 m cells, to keep the poles off them
   const C = curbCuts(), cuts = new Map();
   for (let i = 0; i < C.length; i += 5) {
@@ -109,7 +111,7 @@ function buildUtilityPoles(group) {
       let ok = false;
       for (const d of [0, 2.5, -2.5, 5, -5]) {
         const px = x + tx * d, pz = z + tz * d;
-        if (blockAt(px, pz) && !onCut(px, pz) && !underground(px, pz)) { x = px; z = pz; ok = true; break; }
+        if (blockAt(px, pz) && !onCut(px, pz) && !underground(px, pz) && !nearTrack(px, pz, 3.1)) { x = px; z = pz; ok = true; break; }
       }
       if (!ok) { if (run.length > 1) runs.push(run); run = []; continue; }
       const p = [x, groundHeight(x, z), z, Math.atan2(tx, tz), hash(x, z) < 0.12];

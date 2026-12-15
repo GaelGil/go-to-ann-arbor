@@ -29,7 +29,7 @@ function containsBox(polygon, x, z, w, d, cs, sn) {
   return true;
 }
 
-function addBuildingDetails(b, detail, { masonry, rand, neighbours }) {
+function addBuildingDetails(b, detail, { masonry, rand, neighbours, roofDetail = false }) {
   const roofY = b.height + 0.22;
   const streetReserves = [];
   const edges = b.polygons.flatMap((polygon) => polygon.outer.map((a, i, ring) => {
@@ -53,6 +53,19 @@ function addBuildingDetails(b, detail, { masonry, rand, neighbours }) {
     }
   }
 
+  if (roofDetail) {
+    // Narrow metal coping follows each exposed outside edge. Offset
+    // into the building whichever way this particular outline runs.
+    detail.roofTrim = [];
+    for (const e of edges.slice(0, 28)) {
+      const sign = polygonContains(e.polygon, e.x + 0.12 * e.nx, e.z + 0.12 * e.nz) ? 1 : -1;
+      const x = e.x + sign * 0.11 * e.nx, z = e.z + sign * 0.11 * e.nz;
+      const cs = -e.nz, sn = -e.nx;
+      if (blocked(x, z, e.length - 0.18, 0.4, cs, sn, true)) continue;
+      detail.roofTrim.push({ x, y: roofY + b.ground, z, w: e.length - 0.1, h: 0.23, d: 0.28, ry: Math.atan2(sn, cs) });
+    }
+  }
+
   const ringArea = (ring) => Math.abs(ring.reduce((n, a, i) => {
     const c = ring[(i + 1) % ring.length];
     return n + a.x * c.z - c.x * a.z;
@@ -66,11 +79,11 @@ function addBuildingDetails(b, detail, { masonry, rand, neighbours }) {
     const vs = polygon.outer.map((p) => (p.x - b.cx) * sn + (p.z - b.cz) * cs);
     const minU = Math.min(...us), maxU = Math.max(...us), minV = Math.min(...vs), maxV = Math.max(...vs);
     const occupied = [];
-    function roofSpot(w, d) {
+    function roofSpot(w, d, draw = rand) {
       if (maxU - minU < w + 1 || maxV - minV < d + 1) return null;
       for (let i = 0; i < 8; i++) {
-        const u = minU + w / 2 + 0.5 + rand() * (maxU - minU - w - 1);
-        const v = minV + d / 2 + 0.5 + rand() * (maxV - minV - d - 1);
+        const u = minU + w / 2 + 0.5 + draw() * (maxU - minU - w - 1);
+        const v = minV + d / 2 + 0.5 + draw() * (maxV - minV - d - 1);
         const x = b.cx + u * cs + v * sn, z = b.cz - u * sn + v * cs;
         if (!containsBox(polygon, x, z, w + 0.6, d + 0.6, cs, sn) || blocked(x, z, w, d, cs, sn, true)
           || occupied.some((p) => polygonBoxOverlaps(p, x, z, w / 2 + 0.3, d / 2 + 0.3, cs, sn))) continue;
@@ -85,6 +98,27 @@ function addBuildingDetails(b, detail, { masonry, rand, neighbours }) {
     if (rand() < 0.35) {
       const w = 2.4 + rand() * 2.6, d = 2.4 + rand() * 2.6, spot = roofSpot(w, d);
       if (spot) detail.hvacUnits.push({ ...spot, w, d, h: masonry ? 2.4 : 3.4 });
+    }
+    if (roofDetail) {
+      // A separate stream keeps every existing street detail in place.
+      // Share occupancy with the original HVAC footprints, including the
+      // margins along re-entrant corners and the holes over courtyards.
+      let seed = Math.imul(Math.round(b.cx * 4), 1327217885) ^ Math.round(b.cz * 4);
+      function pick() {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return seed / 4294967296;
+      }
+      // The shoelace sum above counts twice the area in square metres.
+      const count = Math.min(6, Math.floor(area(polygon) / 810 + pick() + (detail.hvacUnits.length ? 0 : 0.62)));
+      detail.plant = [];
+      const daylight = pick() < 0.43;
+      for (let i = 0; i < count; i++) {
+        const skylight = daylight && (i === 0 || pick() > 0.52);
+        const w = skylight ? 3.2 + pick() * 2.8 : 2.8 + pick() * 1.1;
+        const d = skylight ? 1.5 + pick() * 0.62 : w / 2.8;
+        const spot = roofSpot(w, d, pick);
+        if (spot) detail.plant.push({ ...spot, y: spot.y + b.ground, w, d, h: skylight ? 0.37 : d * 0.56, skylight });
+      }
     }
   }
 

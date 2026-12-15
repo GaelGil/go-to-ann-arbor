@@ -467,6 +467,10 @@ function buildLandmarks(scene) {
   // by where they stand, so each building is culled and hidden on its own
   if (reach) for (const o of [...group.children]) if (/^(CampusLandmark|MoreLandmarks)/.test(o.name)) splitByCell(o, 300);
   const { before, after } = mergeStatic(group, 400, { share: !!reach });
+  if (!reach) for (const o of group.children) {
+    if (/^(CampusLandmark|MoreLandmarks)/.test(o.name) && o.isMesh && !o.material.transparent &&
+        !o.children.length && o.geometry.attributes.position.count > 36000) o.userData.drawCell = 460;
+  }
   // Lamp: on the Xbox none drawn beyond about a kilometre (the city's culling scales a distance by `farCut`)
   if (reach) group.traverse((o) => { if (o.isMesh && !o.userData.cullDistance) o.userData.cullDistance = reach / TIER.farCut; });
   console.info(`[landmarks] the Big House, ${campus.join(', ')}; ${before} pieces drawn as ${after}`);

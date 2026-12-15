@@ -1362,7 +1362,8 @@ function buildRoadNetwork(sidewalks, obstacles, signalIntersections = []) {
   }
 
   const isRoadClear = (x, z, clear = 0.15) => !blockedOnStreet(x, z, clear);
-  return { nodes, edges, paintEdges, connector, curvePoint, walkable, onSidewalk, isRoadClear, get roundaboutMoves() { return roundaboutMoves; } };
+  const addWalkObstacle = r => insert({ ...r, pedestrianOnly: true });
+  return { nodes, edges, paintEdges, connector, curvePoint, walkable, onSidewalk, isRoadClear, addWalkObstacle, get roundaboutMoves() { return roundaboutMoves; } };
 }
 
 // The largest strongly connected set of `list` (a Set), going on from item e to the items next(e)
