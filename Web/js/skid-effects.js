@@ -83,7 +83,9 @@ function createSkidEffects(scene) {
     // turned along the way it went, and tilted up or down the hill between its two ends
     q.setFromEuler(tilt.set(-Math.atan2(dy, len), Math.atan2(dx, dz), 0));
     p.set((x + a.x) / 2, (y + a.y) / 2, (z + a.z) / 2);
-    sc.set(track ? TRACK_WIDTH : MARK_WIDTH, 1, Math.hypot(len, dy) + 0.04);
+    // (end to end, never overlapping: the see-through streak drawn twice where two pieces overlap shows as a dark band
+    // across it)
+    sc.set(track ? TRACK_WIDTH : MARK_WIDTH, 1, Math.hypot(len, dy));
     marks.setMatrixAt(i, m.compose(p, q, sc));
     markAge[i] = 0;
     markStrength[i] = track ? (0.5 + 0.3 * strength) * (0.85 + random() * 0.15)
