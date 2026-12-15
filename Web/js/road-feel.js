@@ -1,8 +1,8 @@
 // What's under the player's wheels, for how they drive and sound and what the hands feel:
 // - the road's weather: under the "Now" sky (main.js setRoadWeather), rain or a storm wets the roads and falling snow
 //   (or snow lying on the town, snow-cover.js's uSnow, which leaves slush on the plowed streets) makes them slippery.
-//   Most of it is taken from braking and the pull off the line; cornering grip loses only a little, so turning stays
-//   sharp. Under any other sky the roads are dry.
+//   Rain takes most from braking and the pull off the line, cornering grip only a little; snow takes much of all three,
+//   and lets the tail slide. Under any other sky the roads are dry.
 // - the surface: brick and pavers where OpenStreetMap tags a street so (Detroit St by Kerrytown, N Fourth Ave by the
 //   Farmers Market, N Fifth Ave, Depot St; data/road-surfaces.json from Assets/Tools/build-road-surfaces.py), gravel
 //   and dirt lanes and lots, the parks' dirt and gravel trails and the boardwalks (GEO.trails kinds 1 and 3) and the
@@ -28,9 +28,11 @@ export function roadCondition() {
   const lying = w ? 0.35 * Math.max(0, Math.min(1, cityUniforms.uSnow?.value || 0)) : 0;
   cond.wet = Math.max(raining, falling * 0.6, lying);
   cond.snow = Math.max(falling, lying);
-  cond.brake = 1 - 0.2 * Math.max(0, cond.wet - cond.snow) - 0.4 * cond.snow;
-  cond.pull = 1 - 0.1 * cond.wet - 0.3 * cond.snow;
-  cond.grip = 1 - 0.04 * cond.wet - 0.1 * cond.snow;
+  // (snow is slippery: half the brakes and the pull gone in falling snow, and the bends' grip with them, so the car
+  // slides wide and its tail steps out: controllers.js roadDrive's `slick`)
+  cond.brake = 1 - 0.2 * Math.max(0, cond.wet - cond.snow) - 0.55 * cond.snow;
+  cond.pull = 1 - 0.1 * cond.wet - 0.5 * cond.snow;
+  cond.grip = 1 - 0.04 * cond.wet - 0.45 * cond.snow;
   return cond;
 }
 

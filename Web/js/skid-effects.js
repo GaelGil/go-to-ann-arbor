@@ -2,18 +2,22 @@ import * as THREE from 'three/webgpu';
 import { random } from '../lamp-game.js';
 import { uv, smoothstep, attribute } from 'three/tsl';
 import { drawOver } from './terrain.js';
-import { ROAD_LAYER_PULL } from './ground-lifts.js';
+import { blockAt } from './city-config.js';
+import { ROAD_LAYER_PULL, LIFT } from './ground-lifts.js';
 
 // Rubber and smoke from the player's car when its back tires slide (the handbrake, or the tail stepping out): a dark
 // streak laid behind each back wheel, fading the longer it's been on the road, and white tire smoke boiling up from
 // the wheels, swelling and drifting as it thins. `car.skid` (controllers.js) says how hard they slide, 0 to 1. On a wet
 // road (`car.roadWet`, road-feel.js) the back wheels throw up a thin spray at speed instead, low and short-lived, the
 // slide's smoke is that spray too, and the rubber laid is fainter. A burnout (`car.burnout`) smokes and darkens the road
-// under the back wheels on the spot, and filling the nitrous bottle at a gas station ends in a puff of vapour.
+// under the back wheels on the spot, and filling the nitrous bottle at a gas station ends in a puff of vapour. On a
+// snowy road (`car.roadSnow`) the back wheels leave tracks wherever they go, grey lines pressed in the snow and slush
+// that last a couple of minutes, and a slide there lays more tracks, not rubber.
 
-const MAX_MARKS = 1600, MAX_SMOKE = 320;
+const MAX_MARKS = 5000, MAX_SMOKE = 320;
 const MARK_WIDTH = 0.26, MARK_FADE = 40; // m, seconds a streak takes to fade from the road
 const SEGMENT = 0.35; // m between the points of a streak
+const TRACK_WIDTH = 0.26, TRACK_FADE = 150, TRACK_SEGMENT = 0.7; // the same for tracks in the snow
 
 function createSkidEffects(scene) {
   for (const old of scene.children.filter((c) => c.name === 'SkidEffects')) scene.remove(old);
@@ -39,7 +43,7 @@ function createSkidEffects(scene) {
   marks.frustumCulled = false;
   marks.count = 0;
   marks.renderOrder = 1;
-  const markAge = new Float32Array(MAX_MARKS), markStrength = new Float32Array(MAX_MARKS);
+  const markAge = new Float32Array(MAX_MARKS), markStrength = new Float32Array(MAX_MARKS), markFade = new Float32Array(MAX_MARKS);
   let markCursor = 0, markCount = 0, sinceLaid = 0; // (s since the newest streak was laid)
 
   // smoke: soft round puffs turned to the camera
@@ -71,17 +75,20 @@ function createSkidEffects(scene) {
   let rearOf = null, rear = [];
 
   let wetNow = 0;
-  function lay(a, x, y, z, strength) {
+  function lay(a, x, y, z, strength, track = false) {
     const dx = x - a.x, dz = z - a.z, dy = y - a.y, len = Math.hypot(dx, dz);
-    if (len < SEGMENT) return;
+    if (len < (track ? TRACK_SEGMENT : SEGMENT)) return;
     const i = markCursor; markCursor = (markCursor + 1) % MAX_MARKS; markCount = Math.min(MAX_MARKS, markCount + 1);
     sinceLaid = 0;
     // turned along the way it went, and tilted up or down the hill between its two ends
     q.setFromEuler(tilt.set(-Math.atan2(dy, len), Math.atan2(dx, dz), 0));
     p.set((x + a.x) / 2, (y + a.y) / 2, (z + a.z) / 2);
-    sc.set(MARK_WIDTH, 1, Math.hypot(len, dy) + 0.04);
+    sc.set(track ? TRACK_WIDTH : MARK_WIDTH, 1, Math.hypot(len, dy) + 0.04);
     marks.setMatrixAt(i, m.compose(p, q, sc));
-    markAge[i] = 0; markStrength[i] = (0.35 + 0.45 * strength * (0.8 + random() * 0.2)) * (1 - 0.6 * wetNow);
+    markAge[i] = 0;
+    markStrength[i] = track ? (0.5 + 0.3 * strength) * (0.85 + random() * 0.15)
+      : (0.35 + 0.45 * strength * (0.8 + random() * 0.2)) * (1 - 0.6 * wetNow);
+    markFade[i] = track ? TRACK_FADE : MARK_FADE;
     a.x = x; a.y = y; a.z = z;
     marks.instanceMatrix.needsUpdate = true;
   }
@@ -110,6 +117,8 @@ function createSkidEffects(scene) {
     // road, and the slide it had going in is left over in car.skid, which only the driving sets
     const skid = driving && car && !car.tumble && !car.airborne ? car.skid || 0 : 0;
     const wet = wetNow = driving && car && !car.bike && !car.airborne ? car.roadWet || 0 : 0;
+    // tracks in the snow, wherever the wheels roll (not on a crash's tumble, nor in the air)
+    const tracking = driving && car && !car.tumble && !car.airborne && (car.roadSnow || 0) > 0.15 && Math.abs(car.speed || 0) > 0.4;
     const fast = Math.abs(car?.speed || 0);
     const spraying = wet > 0.3 && fast > 7;
     // the nitrous bottle filled under a gas station's canopy (controllers.js, `nos.vented` counts them): a short puff
@@ -119,17 +128,20 @@ function createSkidEffects(scene) {
     if (driving && vented !== ventedSeen && ventedSeen != null) vent(car);
     ventedSeen = vented;
     // nothing sliding, spraying, laid or drifting: nothing to do
-    if (skid < 0.15 && !spraying && !markCount && !smoke.count && !puffing) { wheelsLast[0].on = wheelsLast[1].on = false; return; }
+    if (skid < 0.15 && !tracking && !spraying && !markCount && !smoke.count && !puffing) { wheelsLast[0].on = wheelsLast[1].on = false; return; }
     if (rearOf !== (car?.wheels ?? null)) { rearOf = car?.wheels ?? null; rear = rearOf?.filter((w) => !w.isFront) || []; }
     for (let k = 0; k < 2; k++) {
       const a = wheelsLast[k], w = rear[k];
-      if (skid < 0.15 || !w) { a.on = false; continue; }
+      if ((skid < 0.15 && !tracking) || !w) { a.on = false; continue; }
       w.steerPivot.getWorldPosition(wp);
       // on the road under the wheel (its axle a wheel's radius up), not at the car's middle: downhill the back wheels
       // stand higher than that, uphill lower
-      const y = wp.y - (car.wheelRadius ?? 0.35) + 0.03;
+      // (and on a block, a mall's or a plaza's parking lot, a lawn, laid a little over the road's level the car keeps:
+      // up on it, not under it)
+      const y = wp.y - (car.wheelRadius ?? 0.35) + 0.03 + (blockAt(wp.x, wp.z) ? LIFT.lawn + 0.01 : 0);
       if (!a.on) { a.on = true; a.x = wp.x; a.y = y; a.z = wp.z; continue; }
       if (Math.hypot(wp.x - a.x, wp.z - a.z) > 6) { a.x = wp.x; a.y = y; a.z = wp.z; continue; } // a teleport
+      if (tracking) { lay(a, wp.x, y, wp.z, skid, true); continue; }
       // a burnout on the spot: the spinning tire darkens a short patch of road under it, every few tenths of a second
       if ((car.burnout || 0) > 0.3 && Math.hypot(wp.x - a.x, wp.z - a.z) < SEGMENT && (a.patch = (a.patch || 0) + dt) > 0.3) {
         a.patch = 0;
@@ -173,11 +185,11 @@ function createSkidEffects(scene) {
     // streaks fade over time
     if (markCount) sinceLaid += dt;
     // all of them faded off the road: none left to fade, send or draw
-    if (markCount && sinceLaid > MARK_FADE) { markCount = markCursor = 0; }
+    if (markCount && sinceLaid > TRACK_FADE) { markCount = markCursor = 0; }
     if (markCount) {
       for (let i = 0; i < markCount; i++) {
         markAge[i] += dt;
-        dark.array[i] = markStrength[i] * Math.max(0, 1 - markAge[i] / MARK_FADE);
+        dark.array[i] = markStrength[i] * Math.max(0, 1 - markAge[i] / markFade[i]);
       }
       marks.count = markCount;
       dark.needsUpdate = true;

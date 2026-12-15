@@ -2926,6 +2926,11 @@ class ThirdPersonControllerManager {
     W.brake = D.brake * keep(road.brake * (brick ? 0.9 : 1) * (loose ? 0.85 : 1));
     W.grip = D.grip * keep(road.grip * (brick ? 0.94 : 1) * (loose ? 0.85 : 1));
     W.acceleration = D.acceleration * keep(road.pull * (loose ? 0.8 : 1));
+    // snow: the tires slow to take a slide back (`slick`, 0 to 1), and a car's tail steps out under power in a bend
+    // as the muscle car's does on a dry road (`loose`); a bike's wheels only slide a little wider
+    const slick = keep(1 - road.snow * (c.bike ? 0.4 : 1));
+    W.slick = 1 - slick;
+    W.loose = c.bike ? D.loose : Math.max(D.loose || 0, 0.7 * W.slick);
     return W;
   }
 
@@ -2960,6 +2965,7 @@ class ThirdPersonControllerManager {
   feelRoad(e, dt, throttle) {
     const road = roadCondition();
     e.roadWet = road.wet;
+    e.roadSnow = road.snow;
     e.surface = e.airborne ? 0 : surfaceAt(e.position.x, e.position.z);
     if (e === this.entities.car) {
       // the car's own way, for feelShove next frame
@@ -4262,7 +4268,7 @@ class ThirdPersonControllerManager {
     const step = dt / steps;
     const steerResponse = 1 - Math.exp(-D.steer * step);
     const yawResponse = 1 - Math.exp(-(D.yaw || 11) * step);
-    const tireResponse = 1 - Math.exp(-4 * step);
+    const tireResponse = 1 - Math.exp(-4 * (1 - 0.65 * (D.slick || 0)) * step);
     let lockedNow = 0;
     // what's near is gathered once for every step, as far as the car can go this frame at any heading (a copy: other
     // lookups reuse nearColliders' list)
@@ -4301,8 +4307,9 @@ class ThirdPersonControllerManager {
       // burnout, and the nitrous opened in a drift trims what they have (about 15%), so the slide runs on
       const v = Math.abs(forward);
       // (going forward, and fading out from about 65 to 110 mph)
-      const power = D.loose && throttle > 0.6 && !locked && forward > 0
-        ? D.loose * (throttle - 0.6) / 0.4 * Math.min(1, Math.abs(steerInput) / 0.6) * Math.min(1, Math.max(0, (v - 4) / 6)) * Math.min(1, Math.max(0, 1 - (v - 30) / 20)) : 0;
+      const t0 = 0.6 - 0.3 * (D.slick || 0);
+      const power = D.loose && throttle > t0 && !locked && forward > 0
+        ? D.loose * Math.min(1, (throttle - t0) / 0.4) * Math.min(1, Math.abs(steerInput) / 0.6) * Math.min(1, Math.max(0, (v - 4) / 6)) * Math.min(1, Math.max(0, 1 - (v - 30) / 20)) : 0;
       const nosDrift = nos?.on && (c.skid || 0) > 0.2 ? 0.15 * nos.on : 0;
       const tail = (1 - 0.6 * power) * (1 - nosDrift) * (1 - 0.35 * c.burnout);
       // the grand tourer at freeway speed: calmer steering and tires holding harder
