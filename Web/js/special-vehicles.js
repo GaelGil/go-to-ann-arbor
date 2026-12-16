@@ -1105,5 +1105,6 @@ function dropLifted(t) {
 
 export {
   SPECIALS, SPECIAL_HANDLING, SPECIAL_REVERSE, createSpecialEntity, stepSpecial, buildSpecialVehicles,
-  liftAction, liftCar, lowerCar, liftStep, reseatLift, bladeShove, specialsToPrepare, plowGeo, wreckerGeo, buggyGeo, knobbyGeo
+  liftAction, liftCar, lowerCar, liftStep, reseatLift, bladeShove, specialsToPrepare, plowGeo, wreckerGeo, buggyGeo, knobbyGeo,
+  BLADE
 };

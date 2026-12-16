@@ -2977,6 +2977,9 @@ function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, styl
     const { glass, rearGlass, edge } = evalWindowGlass();
     const cut = glass.mul(chmslMask(() => rearGlass).oneMinus()).mul(isWindow);
     mat.side = THREE.DoubleSide;
+    // Two-sided for the cabin, but only the back faces go into the shadow map,
+    // or the paint shadows itself in diagonal bands
+    mat.shadowSide = THREE.BackSide;
     mat.maskNode = cut.lessThan(.5);
     const inside = mix(color(0x14161b), color(0x474950), smoothstep(.012, .043, edge));
     mat.colorNode = frontFacing.select(mat.colorNode, inside);

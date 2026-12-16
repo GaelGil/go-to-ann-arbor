@@ -5,6 +5,7 @@ import { drawOver } from './terrain.js';
 import { createPuffMaterial } from './tsl-materials.js';
 import { blockAt } from './city-config.js';
 import { ROAD_LAYER_PULL, LIFT } from './ground-lifts.js';
+import { BLADE } from './special-vehicles.js';
 
 // Rubber and smoke from the player's car when its back tires slide (the handbrake, or the tail stepping out): a dark
 // streak laid behind each back wheel, fading the longer it's been on the road, and white tire smoke boiling up from
@@ -13,12 +14,16 @@ import { ROAD_LAYER_PULL, LIFT } from './ground-lifts.js';
 // slide's smoke is that spray too, and the rubber laid is fainter. A burnout (`car.burnout`) smokes and darkens the road
 // under the back wheels on the spot, and filling the nitrous bottle at a gas station ends in a puff of vapour. On a
 // snowy road (`car.roadSnow`) the back wheels leave tracks wherever they go, grey lines pressed in the snow and slush
-// that last a couple of minutes, and a slide there lays more tracks, not rubber.
+// that last a couple of minutes, and a slide there lays more tracks, not rubber. A snowplow's blade wipes the tracks and
+// streaks it passes over off the road (`plow`), and its own back wheels, rolling where the blade has just been, leave
+// none in the snow.
 
 const MAX_MARKS = 5000, MAX_SMOKE = 320;
 const MARK_WIDTH = 0.26, MARK_FADE = 40; // m, seconds a streak takes to fade from the road
 const SEGMENT = 0.35; // m between the points of a streak
 const TRACK_WIDTH = 0.26, TRACK_FADE = 150, TRACK_SEGMENT = 0.7; // the same for tracks in the snow
+const WIPE_FADE = 0.25; // s a streak the plow's blade passes over takes to go
+const CHUNK = 64; // streaks laid one after another, which lie near each other: the blade looks only in the chunks it's near
 
 function createSkidEffects(scene) {
   for (const old of scene.children.filter((c) => c.name === 'SkidEffects')) scene.remove(old);
@@ -46,6 +51,9 @@ function createSkidEffects(scene) {
   marks.renderOrder = 1;
   const markAge = new Float32Array(MAX_MARKS), markStrength = new Float32Array(MAX_MARKS), markFade = new Float32Array(MAX_MARKS);
   let markCursor = 0, markCount = 0, sinceLaid = 0; // (s since the newest streak was laid)
+  // each streak's middle, and the ground each chunk of them covers (minX, minZ, maxX, maxZ), for the plow's blade
+  const markX = new Float32Array(MAX_MARKS), markZ = new Float32Array(MAX_MARKS);
+  const chunkBox = new Float32Array(Math.ceil(MAX_MARKS / CHUNK) * 4);
 
   // smoke: soft round puffs turned to the camera
   const smokeGeo = new THREE.PlaneGeometry(1, 1);
@@ -78,6 +86,13 @@ function createSkidEffects(scene) {
     // turned along the way it went, and tilted up or down the hill between its two ends
     q.setFromEuler(tilt.set(-Math.atan2(dy, len), Math.atan2(dx, dz), 0));
     p.set((x + a.x) / 2, (y + a.y) / 2, (z + a.z) / 2);
+    markX[i] = p.x; markZ[i] = p.z;
+    {
+      // (a chunk starting over takes in only its first streak; one filling grows to take in each)
+      const b = (i / CHUNK | 0) * 4, fresh = i % CHUNK === 0;
+      chunkBox[b] = fresh ? p.x : Math.min(chunkBox[b], p.x); chunkBox[b + 1] = fresh ? p.z : Math.min(chunkBox[b + 1], p.z);
+      chunkBox[b + 2] = fresh ? p.x : Math.max(chunkBox[b + 2], p.x); chunkBox[b + 3] = fresh ? p.z : Math.max(chunkBox[b + 3], p.z);
+    }
     // (end to end, never overlapping: the see-through streak drawn twice where two pieces overlap shows as a dark band
     // across it)
     sc.set(track ? TRACK_WIDTH : MARK_WIDTH, 1, Math.hypot(len, dy));
@@ -89,6 +104,33 @@ function createSkidEffects(scene) {
     a.x = x; a.y = y; a.z = z;
     marks.instanceMatrix.needsUpdate = true;
   }
+
+  // The streaks within `r` of the way from (x0, z0) to (x1, z1) wiped off the road: each fades out in a moment from
+  // however dark it is now
+  function plow(x0, z0, x1, z1, r) {
+    if (!markCount) return 0;
+    const dx = x1 - x0, dz = z1 - z0, l2 = dx * dx + dz * dz, r2 = r * r;
+    const lox = Math.min(x0, x1) - r, loz = Math.min(z0, z1) - r, hix = Math.max(x0, x1) + r, hiz = Math.max(z0, z1) + r;
+    let wiped = 0;
+    for (let c = 0; c * CHUNK < markCount; c++) {
+      const b = c * 4;
+      if (chunkBox[b] > hix || chunkBox[b + 2] < lox || chunkBox[b + 1] > hiz || chunkBox[b + 3] < loz) continue;
+      const end = Math.min(markCount, (c + 1) * CHUNK);
+      for (let i = c * CHUNK; i < end; i++) {
+        if (markFade[i] <= WIPE_FADE || markAge[i] >= markFade[i]) continue; // (wiped already, or faded)
+        const ex = markX[i] - x0, ez = markZ[i] - z0;
+        const t = l2 > 0 ? Math.max(0, Math.min(1, (ex * dx + ez * dz) / l2)) : 0;
+        const fx = ex - dx * t, fz = ez - dz * t;
+        if (fx * fx + fz * fz > r2) continue;
+        markStrength[i] *= 1 - markAge[i] / markFade[i];
+        markAge[i] = 0; markFade[i] = WIPE_FADE;
+        wiped++;
+      }
+    }
+    return wiped;
+  }
+  // where the driven plow's blade was last frame
+  const bladeLast = { on: false, x: 0, z: 0 };
 
   // (the count last seen, and on which car: a different car's count is only taken in, never a purge)
   let ventedSeen = null, ventedCar = null, puffing = false;
@@ -115,7 +157,9 @@ function createSkidEffects(scene) {
     const skid = driving && car && !car.tumble && !car.airborne ? car.skid || 0 : 0;
     const wet = wetNow = driving && car && !car.bike && !car.airborne ? car.roadWet || 0 : 0;
     // tracks in the snow, wherever the wheels roll (not on a crash's tumble, nor in the air)
-    const tracking = driving && car && !car.tumble && !car.airborne && (car.roadSnow || 0) > 0.15 && Math.abs(car.speed || 0) > 0.4;
+    // (but not a snowplow's: its back wheels roll where its blade has just cleared)
+    const plowing = driving && car?.special === 'snowplow' && !car.tumble && !car.airborne;
+    const tracking = driving && car && !plowing && !car.tumble && !car.airborne && (car.roadSnow || 0) > 0.15 && Math.abs(car.speed || 0) > 0.4;
     const fast = Math.abs(car?.speed || 0);
     const spraying = wet > 0.3 && fast > 7;
     // the nitrous bottle filled under a gas station's canopy (controllers.js, `nos.vented` counts them): a short puff
@@ -179,6 +223,16 @@ function createSkidEffects(scene) {
       }
     }
 
+    // the plow's blade wipes what it passes over, the way its middle went since last frame and the width it sweeps
+    // (the blade turned across the way, BLADE.yaw)
+    if (plowing) {
+      const sn = Math.sin(car.heading), cs = Math.cos(car.heading), reach = BLADE.z + 0.45;
+      const bx = car.position.x + sn * reach, bz = car.position.z + cs * reach;
+      const near = bladeLast.on && Math.hypot(bx - bladeLast.x, bz - bladeLast.z) < 6;
+      if (markCount) plow(near ? bladeLast.x : bx, near ? bladeLast.z : bz, bx, bz, BLADE.W / 2 * Math.cos(BLADE.yaw));
+      bladeLast.on = true; bladeLast.x = bx; bladeLast.z = bz;
+    } else bladeLast.on = false;
+
     // streaks fade over time
     if (markCount) sinceLaid += dt;
     // all of them faded off the road: none left to fade, send or draw
@@ -213,7 +267,7 @@ function createSkidEffects(scene) {
     if (n) { smoke.instanceMatrix.needsUpdate = true; fade.needsUpdate = true; }
   }
 
-  return { update };
+  return { update, plow };
 }
 
 export { createSkidEffects };

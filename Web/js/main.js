@@ -113,6 +113,7 @@ import { buildBrickStreets } from './brick-streets.js';
 import { buildUtilityPoles } from './utility-poles.js';
 import { B2B_NAME, onB2B } from './b2b-route.js';
 import { dressForSnow, loadSnowCover } from './snow-cover.js';
+import { buildSnowBanks } from './snow-banks.js';
 import { createMoon } from './moon.js';
 import { createStars } from './sky-stars.js';
 import { cityUniforms, treeWind, waterDisturb, setShopHour } from './tsl-materials.js';
@@ -636,9 +637,13 @@ async function initApp() {
   const specialsPart = await live.keep('specials', () => cityPart((g) => buildSpecialVehicles(g, railways.nearTrack, allColliders, truckRigs.rollbacks, curbKeep)),
     { inputs: [heights, railPart, rigsPart], from: ['js/special-vehicles.js', ...busFiles, 'data/mtb-trails.json'] });
   const specials = specialsPart.made;
+  // The heaps of snow the plows leave in the parking lots' corners, shown on a snowy day and driven up like ramps
+  // (snow-banks.js); the lots' parked cars keep off them
+  const snowBanksPart = live.keep('snowBanks', () => cityPart((g) => buildSnowBanks(g)), { inputs: [heights], from: ['js/snow-banks.js'] });
+  const snowBanks = snowBanksPart.made;
   // Cars parked in the lots and along the main streets downtown, solid to the player (parked-cars.js)
-  const parkedPart = live.keep('parkedCars', () => cityPart((g) => buildParkedCars(g, railways.nearTrack, [...parkingPart.made.stalls, ...pumpSpots(gasStations), ...ARGUS_STALLS], (x, z) => truckRigs.keepOut(x, z) || specials.keepOut(x, z), truckRigs.pickupSpots,
-    (x, z) => controllerManager.solidAt(x, groundHeight(x, z) + 1, z), busBays)), { inputs: [heights, traffic, parkingPart, rigsPart, specialsPart], from: ['js/parked-cars.js', 'js/car-shade.js', 'js/axle-contact.js', 'js/curb-parking.js', 'js/railways.js', 'js/gas-stations.js', 'js/more-landmarks.js', 'data/curb-cuts.bin.gz'] });
+  const parkedPart = live.keep('parkedCars', () => cityPart((g) => buildParkedCars(g, railways.nearTrack, [...parkingPart.made.stalls, ...pumpSpots(gasStations), ...ARGUS_STALLS], (x, z) => truckRigs.keepOut(x, z) || specials.keepOut(x, z) || snowBanks.keepOut(x, z), truckRigs.pickupSpots,
+    (x, z) => controllerManager.solidAt(x, groundHeight(x, z) + 1, z), busBays)), { inputs: [heights, traffic, parkingPart, rigsPart, specialsPart, snowBanksPart], from: ['js/parked-cars.js', 'js/car-shade.js', 'js/axle-contact.js', 'js/curb-parking.js', 'js/railways.js', 'js/gas-stations.js', 'js/more-landmarks.js', 'data/curb-cuts.bin.gz'] });
   const parkedCars = parkedPart.made;
   // Kayaks pulled up on the river's banks at the parks, to get into there (kayak-launches.js)
   const launchesPart = live.keep('kayakLaunches', () => cityPart((g) => buildKayakLaunches(g), { cull: setupSceneCulling }), { inputs: [heights], from: ['js/kayak-launches.js'] });
@@ -936,7 +941,7 @@ async function initApp() {
   // the shops walked into on foot (more-landmarks.js: Washtenaw Dairy, the farm stop on W Liberty): their doors, and
   // their furniture in full only near the player
   const walkInsPart = live.keep('walkIns', () => cityPart((g) => buildWalkIns(g, landmarks.made.walkIns)), { inputs: [landmarks], from: ['js/more-landmarks.js'] });
-  const parts = [rigsPart, specialsPart, shopRoomsPart, walkInsPart, grid, bandShellPart, restroomsPart, draftedPart, cascadesPart, riverPeoplePart, animalsPart, outskirtsPart, landmarks, blocks, details, traffic, highway, arterial, farCityPart, roadPaint, controlsPart, pedSignalsPart, midblockPart, signsPart, railPart, parkedPart, launchesPart, liveryPart, roadWorkPart, potholesPart, humpsPart, cartsPart, metersPart, planesPart, scootersPart, racksPart, poolsPart, seatingPart, diamondsPart, footballPart, bleachersPart, roundaboutsPart, barriersPart, docksPart, skatePart, mtbPart, b2bPart, bikeRoutesPart, parkingPart, airportPart, moonPart, starsPart, helipadsPart, brickPart, polesPart];
+  const parts = [rigsPart, specialsPart, shopRoomsPart, walkInsPart, grid, bandShellPart, restroomsPart, draftedPart, cascadesPart, riverPeoplePart, animalsPart, outskirtsPart, landmarks, blocks, details, traffic, highway, arterial, farCityPart, roadPaint, controlsPart, pedSignalsPart, midblockPart, signsPart, railPart, parkedPart, snowBanksPart, launchesPart, liveryPart, roadWorkPart, potholesPart, humpsPart, cartsPart, metersPart, planesPart, scootersPart, racksPart, poolsPart, seatingPart, diamondsPart, footballPart, bleachersPart, roundaboutsPart, barriersPart, docksPart, skatePart, mtbPart, b2bPart, bikeRoutesPart, parkingPart, airportPart, moonPart, starsPart, helipadsPart, brickPart, polesPart];
   for (const part of parts) {
     scene.add(part.group);
     cullAlso(part.culled);
@@ -1077,6 +1082,7 @@ async function initApp() {
   // nothing says which pools are covered)
   // (asked again when Ann Arbor's date turns over while it's played: watchDate below; a material's dressed once)
   const coverWithSnow = () => loadSnowCover().then((cover) => {
+    snowBanks.show(cover);
     if (cover <= 0) return;
     poolsPart.group.traverse((o) => { if (o.isMesh && /^(Pool floor|Pool walls|Lane ropes)/.test(o.name)) for (const m of [o.material].flat()) m.userData.snow = 0; });
     const ground = streamedMaterials();
@@ -1188,6 +1194,7 @@ async function initApp() {
   // the player's flying machine is a helicopter or the plane they took last (airport.js dress)
   airportPart.made.dress(controllerManager.entities.helicopter);
   controllerManager.roadWork = roadWork;
+  controllerManager.snowBanks = snowBanks; // (snow-banks.js: the plowed heaps, driven up like ramps)
   specials.dress?.(roadWork.material); // (the parked snowplows' trucks in its material, as a driven one's is)
   controllerManager.specials = specials;
   specials.rigs = truckRigs; // (the rollbacks at the curb, taken as the specials are)
@@ -3734,6 +3741,8 @@ async function initApp() {
     coinSpill.update(dt);
     audioSystem?.gush?.(hydrantSpray.gushes(gushList));
     skidEffects.update(dt, controllerManager.entities.car, controllerManager.activeMode === 'car', cameraSystem.camera);
+    // (a snowplow driven through the snow leaves a windrow and heaps: snow-banks.js)
+    snowBanks.plowStep(dt, controllerManager.entities.car, controllerManager.activeMode === 'car');
 
     // Update 3rd-person controllers, camera, signals, traffic & vehicle collisions, building LODs, and dynamic shadow focus
     if (!mapSystem.isFullMapOpen) championPad(f.pads[0]);
