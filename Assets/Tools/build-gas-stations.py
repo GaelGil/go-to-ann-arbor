@@ -1,14 +1,18 @@
 # Ann Arbor's gas stations, in the game's frame (metres east and south of Main St & Liberty St), written to
 # Web/data/gas-stations.json for gas-stations.js: flat [cx, cz, angle, length, width, replaces] per pump canopy.
+# Optional profiles keyed by canopy index are counter-clockwise rings in local metres.
 # Each station is OpenStreetMap's amenity=fuel (ODbL). Its canopy is, in order: the station's own outline when OSM
-# maps it as a roof; else the city's building outline on the station's land use parcel that is a canopy's shape (a
+# maps it as a roof; else the city outline matching a separately mapped roof over the fuel node;
+# else a nearby city outline that is a canopy's shape (a
 # near-perfect rectangle of 90-700 m² within 30 m of the station; `replaces` 1, so the game draws a canopy in its
 # place rather than a building); else a canopy is set in the open part of the parcel, clear of its buildings.
 # Inputs in .lamp/reference/aa: fuel/fuel.json (Overpass: amenity=fuel, building=roof), aa_bldg.geojson,
 # aa_landuse.geojson. Run: python -I Assets/Tools/build-gas-stations.py <app folder>
 import json, math, os, sys
 import shapely
-from shapely.geometry import shape, Point, Polygon
+from shapely.affinity import rotate, translate
+from shapely.geometry import shape, Point, Polygon, box
+from shapely.geometry.polygon import orient
 from shapely.ops import polylabel, unary_union
 from shapely.validation import make_valid
 
@@ -43,6 +47,11 @@ parcels = [proj(shape(f['geometry'])) for f in json.load(open(os.path.join(REF, 
            if f.get('geometry') and f['properties'].get('LANDUSE') == 'Auto Sales or Service']
 ptree = shapely.STRtree(parcels)
 
+# The pump roof may be a different way from the station's amenity node.
+# Match the two maps by actual polygon overlap, before testing for rectangles.
+# The cutouts on W Stadium's roofs used to exclude them in favour of shops.
+roofs = [proj(Polygon([(q['lon'], q['lat']) for q in e['geometry']])) for e in osm
+         if e['type'] == 'way' and e.get('tags', {}).get('building') == 'roof' and e.get('geometry')]
 out, how = [], {}
 for e in osm:
     t = e.get('tags', {})
@@ -58,7 +67,20 @@ for e in osm:
         continue
     p = proj(Point(e['lon'], e['lat']))
     near = [buildings[i] for i in tree.query(p.buffer(30))]
-    shaped = [b for b in near if 90 <= b.area <= 700 and b.area / b.minimum_rotated_rectangle.area > 0.85]
+    candidates = [b for b in near if 90 <= b.area <= 700]
+    roof = next((r for r in roofs if r.contains(p)), None)
+    if roof is not None:
+        match = next((b for b in candidates if b.intersection(roof).area > 0.6 * b.union(roof).area), None)
+        if match is not None:
+            cx, cz, ang, L, W = box_of(match)
+            if match.area < L * W * .85:
+                # Trim the enclosing rectangle off neighbouring walls
+                # and keep the span over the single row of pump islands.
+                L, W = L - .4, min(W, 15)
+            out += [round(cx, 1), round(cz, 1), round(ang, 3), round(L, 1), round(W, 1), 1]
+            how['matched roof'] = how.get('matched roof', 0) + 1
+            continue
+    shaped = [b for b in candidates if b.area / b.minimum_rotated_rectangle.area > 0.85]
     if shaped:
         b = min(shaped, key=lambda b: b.distance(p))
         cx, cz, ang, L, W = box_of(b)
@@ -82,5 +104,30 @@ for e in osm:
     out += [round(c.x, 1), round(c.y, 1), round(ang, 3), round(L, 1), round(W, 1), 0]
     how['open lot'] = how.get('open lot', 0) + 1
 
-json.dump({'canopies': out}, open(os.path.join(ROOT, 'Web/data/gas-stations.json'), 'w'), separators=(',', ':'))
+# Keep the same enclosing boxes for identifying the superseded buildings.
+# A few surveyed roofs step around the shop or follow a bend in the lanes.
+# Save their actual perimeter in the pump row's local frame. Neighbouring
+# walls round to a half-metre grid in the game, so leave clearance for that.
+profiles = {}
+for i in range(0, len(out), 6):
+    x, z, a, length, width, replace = out[i:i + 6]
+    if not replace:
+        continue
+    rect = box(-length / 2, -width / 2, length / 2, width / 2)
+    nearby = [rotate(translate(buildings[k], -x, -z), -a, origin=(0, 0), use_radians=True)
+              for k in tree.query(Point(x, z).buffer(math.hypot(length, width) / 2 + 2))]
+    outline = max((b for b in nearby if rect.contains(b.centroid)), key=lambda b: b.intersection(rect).area, default=None)
+    if outline is None:
+        continue
+    clipped = outline
+    for b in nearby:
+        if b is not outline and b.distance(clipped) < .55:
+            clipped = clipped.difference(b.buffer(.55, join_style='mitre'))
+    if clipped is outline and outline.symmetric_difference(rect).area < .04 * rect.area:
+        continue
+    poly = clipped.simplify(.16)
+    assert poly.geom_type == 'Polygon' and not poly.interiors and poly.area > .85 * outline.area
+    profiles[i // 6] = [[round(u, 2), round(v, 2)] for u, v in orient(poly).exterior.coords[:-1]]
+
+json.dump({'canopies': out, 'profiles': profiles}, open(os.path.join(ROOT, 'Web/data/gas-stations.json'), 'w'), separators=(',', ':'))
 print(len(out) // 6, 'canopies', how)

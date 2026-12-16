@@ -80,6 +80,10 @@ function transmission(b, material, bracket, crankLength) {
   b.tube(lower, [-.058, .218, -.488], .0045, SLATE, SATIN, [-.057, .281, -.604], [-.053, RADIUS, -.632]);
   b.tube([-.062, RADIUS, -HALF_BASE], [-.07, .277, -.598], .012, BLACK, SATIN, [-.071, .232, -.488]);
   b.disc(.022, .016, -.063, .23, -.488, BLACK, SATIN, 14);
+  return crankSet(material, bracket, crankLength, x);
+}
+
+export function crankSet(material, bracket, crankLength, x = -.055) {
   const crank = bikeParts(true), pedal = bikeParts(true);
   crank.disc(.024, .165, 0, 0, 0, SLATE, SATIN);
   hoop(crank, .09, .0062, x, BLACK, SATIN, 36);

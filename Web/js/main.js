@@ -21,13 +21,14 @@ import { buildOutskirts, paintTown } from './outskirts.js';
 import { buildLandmarks } from './landmarks.js';
 import { buildWalkIns, ARGUS_STALLS } from './more-landmarks.js';
 import { buildRailways } from './railways.js';
-import { pumpSpots, canopyFootprints, insideCanopy } from './gas-stations.js';
+import { setForecourts } from './wheel-support.js';
+import { pumpSpots, canopyFootprints, insideCanopy, addForecourts } from './gas-stations.js';
 import { buildParkedCars } from './parked-cars.js';
 import { parkPavilions, pavilionRoofs } from './pavilion-sites.js';
 import { REAL_BUILDINGS } from './building-geodata.js';
 import { buildCityBlocks } from './buildings.js';
 import { setDistricts, setNeighborhoods } from './districts.js';
-import { setRoofShapes, setBuildingLooks, setLidarRoofs, readLidarRoofs, loadDriveways, setEntrySolids, setDraftedEntries, entryTop, onEntryStair, paved, onParkingLot } from './houses.js';
+import { setRoofShapes, setBuildingLooks, setLidarRoofs, readLidarRoofs, loadDriveways, setEntrySolids, setDraftedEntries, entryTop, entryStair, onEntryStair, paved, onParkingLot } from './houses.js';
 import { buildStreetDetails } from './street-details.js';
 import { createTrafficSystem, createHighwayTraffic, freewayLanes, VEHICLE_RADIUS } from './traffic.js';
 import { loadTheRide } from './theride.js';
@@ -99,6 +100,7 @@ import { setStreetLife } from './street-life.js';
 import { setSitSpots } from './pedestrian-system.js';
 import { buildBallDiamonds } from './ball-diamonds.js';
 import { buildFootballFields } from './football-fields.js';
+import { equipmentBox, raisedBars } from './sports-posts.js';
 import { buildBleachers } from './bleachers.js';
 import { buildRoundabouts } from './roundabouts.js';
 import { buildFreewayBarriers } from './freeway-barriers.js';
@@ -162,7 +164,7 @@ liveRuns.n++;
 // The generated data each part of the city is built from (its keep's `from`): a change to one, a street's lanes added to
 // the map or new tree points, builds those parts again in place.
 const CITY_MAP = 'js/city-geodata.js';
-const BUILDING_DATA = ['js/building-geodata.js', 'js/building-geodata.bin.gz'];
+const BUILDING_DATA = ['js/building-geodata.js', 'js/building-geodata.bin.gz', 'js/facade-data.js'];
 const TREE_DATA = ['js/tree-geodata.js', 'js/tree-geodata.bin.gz', 'js/tree-placements.js'];
 
 async function initApp() {
@@ -396,14 +398,20 @@ async function initApp() {
   // Lamp: the yards, woods and curb cuts, read from their own files (yards.js): where the city streams, the yards'
   // squares are read only as the player comes near; built whole, every square now
   await loadYardData();
+  const gasBytes = await asset('data/gas-stations.json');
+  const gasStations = gasBytes ? JSON.parse(new TextDecoder().decode(gasBytes)) : null;
+  const gasCanopies = canopyFootprints(gasStations, true);
+  setForecourts(gasCanopies);
   const grid = await live.keep('grid', () => cityPart(async (g) => {
     const made = buildCityGrid(g, TIER.stream ? null : await allYards());
+    addForecourts(g.getObjectByName('CityGrid'), gasCanopies);
     // Lamp: the street level built flat at y = 0, set on the ground (cut on several cores the first time, then read
     // back from what that start saved: terrain.js), and the yards near the player when they stream
     await Promise.all([setOnTerrain(g.getObjectByName('CityGrid')), streamNear(made.yardLayers)]);
     return made;
   }, { cull: setupSceneCulling, still: true }), { inputs: [heights], from: [CITY_MAP, 'js/gallup-docks.js', 'js/cascades.js', 'js/argo-dam.js', 'js/river.js', 'js/water-reads.js', 'js/river-bed.js', 'js/river-finish.js', 'js/surface-tile.js', 'js/bridge-finishes.js', 'js/bridge-structure.js', 'js/timber.js', 'js/tsl-materials.js', 'js/playgrounds.js',
-    'js/yards.js', 'js/transit-shelter.js', 'js/shelter-locations.js', 'data/yards/index.json', 'data/woods.bin.gz', 'data/curb-cuts.bin.gz'] });
+    'js/yards.js', 'js/transit-shelter.js', 'js/shelter-locations.js', 'data/yards/index.json', 'data/woods.bin.gz', 'data/curb-cuts.bin.gz',
+    'js/gas-stations.js', 'data/gas-stations.json'] });
   const cityGrid = grid.made;
   restoreCityGrid(cityGrid.shared);
   markInit('cityGrid');
@@ -423,7 +431,7 @@ async function initApp() {
   const seatingPart = await live.keep('outdoorSeating', () => cityPart((g) => buildOutdoorSeating(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/outdoor-seating.js', 'data/outdoor-seating.json'] });
   // the baseball and softball diamonds in the parks and at the schools (ball-diamonds.js)
   const diamondsPart = await live.keep('ballDiamonds', () => cityPart((g) => buildBallDiamonds(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/ball-diamonds.js', 'data/ball-diamonds.json'] });
-  const footballPart = await live.keep('footballFields', () => cityPart((g) => buildFootballFields(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/football-fields.js'] });
+  const footballPart = await live.keep('footballFields', () => cityPart((g) => buildFootballFields(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/football-fields.js', 'js/sports-posts.js'] });
   // the bleachers by the fields and tracks (bleachers.js)
   // the freeways' guardrails, cable and concrete median barriers (freeway-barriers.js)
   const barriersPart = await live.keep('freewayBarriers', () => cityPart((g) => buildFreewayBarriers(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: [CITY_MAP, 'js/freeway-barriers.js', 'js/overpass-data.js'] });
@@ -466,7 +474,7 @@ async function initApp() {
   const outskirts = outskirtsPart.made;
   markInit('outskirts');
   await showLoadingStage('Building the Big House...');
-  const landmarks = live.keep('landmarks', () => cityPart((g) => buildLandmarks(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: [CITY_MAP, 'js/stadium-geodata.js', 'js/campus-landmarks.js', 'js/more-landmarks.js', 'js/depot.js', 'js/depot-art.js', 'js/depot-site.js', 'js/depot-surface.js', 'js/street-reflections.js', 'js/metalwork.js', 'js/surface-tile.js', 'js/landmark-glass.js', 'js/skyline-reflections.js', 'js/merge-static.js', 'js/landmarks.js'] });
+  const landmarks = live.keep('landmarks', () => cityPart((g) => buildLandmarks(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: [CITY_MAP, 'js/stadium-geodata.js', 'js/sports-posts.js', 'js/campus-landmarks.js', 'js/more-landmarks.js', 'js/depot.js', 'js/depot-art.js', 'js/depot-site.js', 'js/depot-surface.js', 'js/street-reflections.js', 'js/metalwork.js', 'js/surface-tile.js', 'js/landmark-glass.js', 'js/skyline-reflections.js', 'js/merge-static.js', 'js/landmarks.js'] });
   // the parking structures, to drive up floor by floor; they stand in for the survey's blocks (parking-structures.js)
   const parkingPart = await live.keep('parkingStructures', () => cityPart((g) => buildParkingStructures(g), { cull: setupSceneCulling, still: true }),
     { inputs: [heights], from: ['js/parking-structures.js', 'data/parking-structures.json'] });
@@ -487,10 +495,6 @@ async function initApp() {
   setNeighborhoods(hoodBytes ? JSON.parse(new TextDecoder().decode(hoodBytes)) : null);
   const addressBytes = await asset('data/addresses.json');
   const addresses = addressBytes ? JSON.parse(new TextDecoder().decode(addressBytes)) : null;
-  const gasBytes = await asset('data/gas-stations.json');
-  const gasStations = gasBytes ? JSON.parse(new TextDecoder().decode(gasBytes)) : null;
-  // (under one, a car's nitrous bottle is filled: below)
-  const gasCanopies = canopyFootprints(gasStations, true);
   // the roof shapes OpenStreetMap's mappers tagged (build-roof-shapes.py), for the houses that have one
   const roofBytes = await asset('data/roof-shapes.json');
   setRoofShapes(roofBytes ? JSON.parse(new TextDecoder().decode(roofBytes)) : null);
@@ -512,7 +516,7 @@ async function initApp() {
     bleachersPart.made.colliders || [], blockAt);
   const blocks = live.keep('blocks', () => cityPart((g) => buildCityBlocks(g, landmarkColliders, addresses, gasStations, pavilions.replaces), { cull: setupSceneCulling, still: true }),
     { inputs: [heights, landmarks, parkingPart, bandShellPart, restroomsPart, draftedPart, bleachersPart], from: [CITY_MAP, ...BUILDING_DATA, 'js/pavilion-sites.js', 'data/street-furniture.json', 'data/addresses.json', 'data/districts.json', 'data/gas-stations.json', 'data/roof-shapes.json', 'data/building-looks.json', 'data/shop-types.json', 'js/shop-types.js', 'js/shop-canopies.js', 'js/building-footprints.js', 'js/entry-grade.js', 'js/building-details.js', 'js/buildings.js',
-      'js/tsl-materials.js', 'js/facade-trim.js', 'js/shop-awning.js', 'js/roof-fittings.js', 'js/roof-surface.js', 'js/room-decor.js', 'js/skyline-reflections.js', 'js/houses.js', 'js/trees.js'] });
+      'js/tsl-materials.js', 'js/facade-trim.js', 'js/shop-awning.js', 'js/roof-fittings.js', 'js/roof-surface.js', 'js/room-decor.js', 'js/skyline-reflections.js', 'js/houses.js', 'js/house-signs.js', 'js/trees.js'] });
   const cityBlocks = blocks.made;
   markInit('blocks');
   // Lamp: the far city, every building and house past the detailed ones' reach as a plain block (far-city.js)
@@ -528,7 +532,7 @@ async function initApp() {
     const made = buildStreetDetails(g, allColliders, streetFurniture, parkingPart.made.inside, draftedPart.made.yard || [], bleachersPart.made.colliders || [], paved, pavilions.sites);
     await setOnTerrain(g.getObjectByName('StreetDetails'));
     return made;
-  }, { cull: setupSceneCulling, still: true }), { inputs: [heights, grid, outskirtsPart, landmarks, blocks, parkingPart, draftedPart, bleachersPart, b2bPart], from: [...TREE_DATA, 'data/street-furniture.json', 'js/street-details.js',
+  }, { cull: setupSceneCulling, still: true }), { inputs: [heights, grid, outskirtsPart, landmarks, blocks, parkingPart, draftedPart, bleachersPart, b2bPart], from: [...TREE_DATA, 'data/street-furniture.json', 'js/street-details.js', 'js/sports-posts.js', 'js/court-nets.js',
     'js/pavilion-sites.js', 'js/park-pavilions.js', 'js/gallup-docks.js', 'js/park-art.js', 'js/park-fixtures.js', 'js/park-finish.js', 'js/park-ground.js', 'js/metalwork.js', 'js/surface-tile.js', 'js/timber.js', 'js/wheel-support.js', 'js/rail-grid.js', 'js/bridge-structure.js', 'js/globe-lamps.js', 'js/tree-pits.js', 'js/scene-culling.js', 'js/tree-placements.js', 'js/drafted-yards.js', 'js/trees.js', 'js/fallen-tree.js', 'js/champion-trees.js'] });
   const streetDetails = details.made;
   const streetField = createStreetField(cityBlocks.allBlocks, streetDetails.canopy);
@@ -605,7 +609,9 @@ async function initApp() {
   });
   allColliders.push(...boarding.colliders);
   // Signs over the real shops, restaurants and cafes (shop-signs.js, from OpenStreetMap)
-  const signsPart = live.keep('shopSigns', () => cityPart((g) => buildShopSigns(g, cityUniforms.uInteriorGlow), { cull: setupSceneCulling, still: true }), { inputs: [heights, blocks], from: ['js/shop-signs.js', 'js/shop-blades.js', 'js/shop-types.js', 'data/shop-types.json'] });
+  const signsPart = live.keep('shopSigns', () => cityPart((g) => buildShopSigns(g, cityUniforms.uInteriorGlow,
+    [...landmarks.made.signBands, ...cityBlocks.signBands, ...parkingPart.made.signBands]), { cull: setupSceneCulling, still: true }),
+    { inputs: [heights, blocks, landmarks, parkingPart], from: ['js/shop-signs.js', 'js/shop-mounts.js', 'js/shop-lettering.js', 'js/shop-blades.js', 'js/shop-types.js', 'data/shop-types.json'] });
   await showLoadingStage('Laying the railroads...');
   // The tracks and the trains on them, stood on the ground where they're built (railways.js)
   // where streets cross the tracks at grade, with gates (build-rail-crossings.py, OpenStreetMap)
@@ -751,6 +757,7 @@ async function initApp() {
     (x, z) => paved(x, z, true) || onParkingLot(x, z), () => roots?.invalidate());
   const roots = createRootZones(nearGround, gardens?.beds, streetDetails.understory);
   const obstacleBox = (o) => {
+    if (o.kind === 'net' || o.kind === 'hoop' || o.kind === 'goalpost') return equipmentBox(o);
     const g = groundHeight(o.x, o.z);
     const knock = o.kind && !o.fixed && (o.pose || o.parts?.length) ? { ...o, g, down: false } : null;
     const box = { minX: o.x - o.r, maxX: o.x + o.r, minZ: o.z - o.r, maxZ: o.z + o.r, minY: g - 1, maxY: g + 6, thin: true, knock };
@@ -767,6 +774,9 @@ async function initApp() {
     if (o.fixed && o.kind === 'tree') box.fixedTree = o;
     return box;
   };
+  for (const part of [landmarks, footballPart]) {
+    for (const post of part.made.obstacles || []) allColliders.push(obstacleBox(post));
+  }
   // (and the houses' curbside mailboxes, each on its post: houses.js)
   const knockBoxOf = new Map();
   for (const o of [...(details.made.obstacles || []), ...(controlsPart.made.obstacles || []), ...(pedSignalsPart.made.obstacles || []), ...(seatingPart.made.obstacles || [])]) {
@@ -859,8 +869,9 @@ async function initApp() {
     allColliders.push(obstacleBox(o));
   }
   // Fit the bike racks along the finished curbs, clear of cars, trees and street furniture.
-  const racksPart = await live.keep('bikeRacks', () => cityPart(async (g) => buildBikeRacks(g, { data: await rackData, colliders: allColliders, trees: details.made.streetTrees }), { cull: setupSceneCulling }),
-    { inputs: [heights, grid, details, blocks, parkedPart, metersPart, polesPart, rackData], from: ['js/bike-racks.js', 'js/rack-layout.js', 'data/bike-racks.json'] });
+  const racksPart = await live.keep('bikeRacks', () => cityPart(async (g) => buildBikeRacks(g, { data: await rackData, colliders: allColliders, trees: details.made.streetTrees, paved }), { cull: setupSceneCulling }),
+    { inputs: [heights, grid, details, blocks, parkedPart, metersPart, polesPart, rackData], from: ['js/bike-racks.js', 'js/bike-motion.js', 'js/rack-layout.js', 'js/cycle-station.js', 'js/metalwork.js', 'data/bike-racks.json'] });
+  for (const c of racksPart.made.obstacles) allColliders.push(c);
   // a hydrant knocked off its main gushes water (hydrant-spray.js)
   const hydrantSpray = createHydrantSpray(scene);
   const skidEffects = createSkidEffects(scene);
@@ -877,10 +888,12 @@ async function initApp() {
   const FENCES = new Set(['yardfence', 'chainlink', 'poolfence']);
   const knockdowns = createKnockdowns({
     paved,
+    onProp: f => controllerManager.settleProp(f),
     onFall: (it, speed) => {
       log(`[knock] a ${it.kind} went over at ${Math.round(speed * 3.6)} km/h`);
       if (it.kind === 'hydrant') hydrantSpray.start(it.x, it.z);
       if (it.kind === 'cart') cartsPart.made.shade?.invalidate();
+      if (it.fly?.bounds) groundShade.invalidate();
       // a meter off its base: a clank, and its coins flung out over the pavement (fewer each time it's hit again)
       if (METERS.has(it.kind)) {
         const f = it.fly, n = Math.round((it.kind === 'paystation' ? 22 : 10) * 0.35 ** (it.spills = (it.spills || 0) + 1) / 0.35);
@@ -903,11 +916,12 @@ async function initApp() {
         if (b?.knock && !b.knock.down) { b.knock.down = true; b.maxY = -1e6; }
       }
     },
-    onLand: (it, spin) => (it.kind === 'utility' && wireSparks.snap(it.x + it.dx * 9.6, it.z + it.dz * 9.6), audioSystem?.cue(it.kind === 'tree' || FENCES.has(it.kind) ? 'thud' : METERS.has(it.kind) ? 'meter' : 'crash',
+    onLand: (it, spin) => (it.kind === 'utility' && wireSparks.snap(it.x + it.dx * 9.6, it.z + it.dz * 9.6), audioSystem?.cue(it.kind === 'tree' || it.kind === 'net' || FENCES.has(it.kind) ? 'thud' : METERS.has(it.kind) ? 'meter' : 'crash',
       it.fly || { x: it.x + it.dx * it.height * 0.6, y: it.g, z: it.z + it.dz * it.height * 0.6 }, METERS.has(it.kind) ? 0.45 : Math.min(1, 0.4 + spin * 0.2))),
-    // a cart come to rest is solid where it lies: put its box in the collision cells there (controllers.js)
+    // A loose object is solid where it stops. Move its box to the new collision cells.
     onRest: (it, c) => {
       if (it.kind === 'cart') cartsPart.made.shade?.invalidate();
+      if (it.fly?.bounds) groundShade.invalidate();
       if (it.kind === 'transformer' && c._at == null) return addColliders([c]);
       for (const cm of colliderManagers) cm.refreshCollider(c);
     },
@@ -916,13 +930,14 @@ async function initApp() {
   // Reuse the standing tree or pole's entry in the spatial index.
   // Traffic avoids the full length. The player's wheels use the wood
   // itself, including the crossarm, once the bumper has cleared.
-  const LIE_KINDS = { tree: 'timber', utility: 'timber', lamp: 'bump', signal: 'bump', flagpole: 'bump' };
+  const LIE_KINDS = { tree: 'timber', utility: 'timber', goalpost: 'timber', hoop: 'timber', cycleKiosk: 'timber', lamp: 'bump', signal: 'bump', flagpole: 'bump' };
   function layDown(it) {
     const how = LIE_KINDS[it.kind];
     if (!how || it.removed) return;
     const tree = it.kind === 'tree', timber = how === 'timber';
     const wall = timber && (!it.log || it.log.propped);
-    const L = it.height * (tree ? 0.95 : 1), hx = tree ? Math.max(0.7, it.height * 0.12) : 0.3, hz = L / 2;
+    const L = it.log?.reach ?? it.height * (tree ? 0.95 : 1), hz = L / 2;
+    const hx = it.log?.width ?? (tree ? Math.max(0.7, it.height * 0.12) : 0.3);
     const cs = it.dz, sn = it.dx, cx = it.x + it.dx * hz, cz = it.z + it.dz * hz;
     const ex = Math.abs(cs) * hx + Math.abs(sn) * hz, ez = Math.abs(sn) * hx + Math.abs(cs) * hz;
     const c = timber ? it.box : {};
@@ -951,6 +966,7 @@ async function initApp() {
       };
     }
     for (const cm of colliderManagers) cm.refreshCollider(c);
+    if (it.log?.bars) addColliders(raisedBars(it));
     it.obstruction = { position: { x: cx, y: it.g, z: cz }, heading: Math.atan2(it.dx, it.dz), boxW: hx, boxL: hz };
     lying.add(it.obstruction);
     log(`[knock] a ${it.kind} lies across ${Math.round(L)} m, ${wall ? 'a wall' : timber ? 'a log' : 'a bump'}`);
@@ -1020,7 +1036,7 @@ async function initApp() {
     return lawnSquares.get(key);
   };
   const shoeContacts = createShoeContacts(scene);
-  const blades = createLawnBlades(scene, lawnsOf, streetFurniture?.courts, onAirfield, pavilions.sites.concat(landings));
+  const blades = createLawnBlades(scene, lawnsOf, streetFurniture?.courts, onAirfield, pavilions.sites.concat(landings, gasCanopies));
   const inRing = (r, x, z) => {
     let c = false;
     for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
@@ -1057,6 +1073,7 @@ async function initApp() {
     return out;
   };
   const housePosts = async (made, on) => {
+    if (on && made.userData.shopMounts) signsPart.made.attachHomes?.(made);
     // (its porches, stoops and steps while they're here: solid to a car, and walked up and stood on: houses.js)
     const solids = made.userData.entrySolids;
     roots?.changed(solids);
@@ -1205,6 +1222,7 @@ async function initApp() {
   controllerManager.houseSteps = cityBlocks.shopStep
     ? (x, z, y) => Math.max(entryTop(x, z, y), cityBlocks.shopStep(x, z, y)) : entryTop;
   controllerManager.onHouseStair = onEntryStair;
+  controllerManager.stairAt = entryStair;
   controllerManager.paved = paved;
   controllerManager.pavilionTop = (x, z, h) => Math.max(streetDetails.pavilionTop(x, z, h), boarding.top(x, z));
   controllerManager.mtbTrails = mtbPart.made;
@@ -1212,6 +1230,7 @@ async function initApp() {
   controllerManager.parking = parkingPart.made;
   controllerManager.walkIns = walkInsPart.made;
   controllerManager.bikeRacks = racksPart.made;
+  racksPart.made.confine = f => controllerManager.confineLoose(f);
   controllerManager.pools = poolsPart.made;
   controllerManager.scooters = scootersPart.made;
   controllerManager.airport = airportPart.made;
@@ -1244,6 +1263,10 @@ async function initApp() {
       parkedCars.reset?.();
       save('parkedSwaps', []);
     }
+  }
+  if (parkedCars.history.length) for (const c of parkedCars.colliders) {
+    const p = c.parked;
+    if (p && !p.gone && !p.deck) racksPart.made.reserve(p.kind, p.x, p.z);
   }
   // Where each way of getting around starts, a view of the city at each (heading 0 faces south, PI north)
   const SCENIC_STARTS = {
@@ -1307,6 +1330,10 @@ async function initApp() {
       controllerManager.setMode('car');
     }
     if (saved?.version === 2) {
+      // A bicycle can be saved between two stands where a sedan
+      // would not fit. Restore its footprint before teleporting.
+      const cycle = saved.carLook?.kind === 'bicycle' || saved.carLook?.kind === 'ebike';
+      if (cycle) controllerManager.restyleCar(saved.carLook);
       for (const mode of Object.keys(controllerManager.entities)) {
         const p = saved.entities?.[mode];
         if (!p || ![p.x, p.y, p.z, p.heading].every(Number.isFinite)) continue;
@@ -1317,7 +1344,10 @@ async function initApp() {
       // (a train: the one they had, back where it stood on its line, theirs again; a line without it leaves them their
       // own car there)
       if (saved.carLook?.kind === 'train') { if (!controllerManager.resumeTrain(saved.carLook)) log('[rail] the train the player had is not on its line'); }
-      else if (saved.carLook && !isOwnLook(saved.carLook)) controllerManager.restyleCar(saved.carLook);
+      else if (cycle) {
+        const p = controllerManager.entities.car.position;
+        if (p.y < groundHeight(p.x, p.z) + 2) racksPart.made.reserve(saved.carLook.kind, p.x, p.z, true);
+      } else if (saved.carLook && !isOwnLook(saved.carLook)) controllerManager.restyleCar(saved.carLook);
       // the machine they drove off in is no longer at its dig
       const sc = saved.entities?.car;
       // airstairs, the fuel truck or a tug driven and left standing are the airport's, the player's car hidden; while
@@ -1542,7 +1572,7 @@ async function initApp() {
       }
     }
     if (dvCar < OTHER_TUMBLE_DV || v.bus || v.trailer || v.moto || v.riderRig || v.held || v.trap) return;
-    const taken = trafficSystem.takeCar(v.x, v.z, 0.6);
+    const taken = trafficSystem.takeCar(v.x, v.z, 0.6, null, v);
     if (!taken) return;
     const done = parkedCars.take(null, { kind: taken.kind, hex: taken.hex, style: taken.style, deco: v.deco ?? taken.deco, ...(taken.rack ? { rack: taken.rack, bikeHex: taken.bikeHex, bike: v.bike } : {}), x: taken.x, z: taken.z, yaw: taken.yaw, y: 0, lit: true });
     const p = done?.collider?.parked;
@@ -1865,9 +1895,13 @@ async function initApp() {
     if (fishing.active) return 'Stop fishing';
     if (hookGame.active) return 'Stop playing';
     if (p.swing) return 'Jump off';
-    if (!p.sitting && teeToPlay(p) >= 0) return 'Play golf';
-    if (!p.sitting && spotToFish(p) >= 0) return 'Fish';
-    if (!p.sitting && hookGameNear(p)) return 'Play Hook Game';
+    if (p.sitting) {
+      const m = p.sitting.motion;
+      return m?.leaving ? 'Sit' : m && m.t < m.walk ? 'Cancel' : 'Stand up';
+    }
+    if (teeToPlay(p) >= 0) return 'Play golf';
+    if (spotToFish(p) >= 0) return 'Fish';
+    if (hookGameNear(p)) return 'Play Hook Game';
     if (trafficSystem.driveBus(p.position.x, p.position.z, 2.5, true)) return 'Drive the bus';
     if (trafficSystem.boardBus(p.position.x, p.position.z, 5, true)) return 'Board the bus';
     const c = cm.enterOrExit(parkedCars, trafficSystem, true);
@@ -1988,11 +2022,11 @@ async function initApp() {
     modeSwitch.style.setProperty('--ind-w', `${active.offsetWidth}px`);
   }
 
-  function selectMode(mode) {
+  function selectMode(mode, exit = null) {
     // (a landmark's flyover doesn't follow the player into another vehicle)
     endChampionFlyover();
     selectingMode = true;
-    try { controllerManager.setMode(mode); } finally { selectingMode = false; }
+    try { controllerManager.setMode(mode, exit); } finally { selectingMode = false; }
     showMode(mode);
 
     // If currently on a static scenic camera, switch to 3rd-Person Chase so user sees their selected character/vehicle
@@ -2004,6 +2038,8 @@ async function initApp() {
   // the page's half of a change of mode (buttons, hints, touch and pad controls), also for the changes the controller
   // makes on its own: thrown off a bike, knocked off by a car (controllers.js setMode)
   let selectingMode = false;
+  controllerManager.onExitBlocked = () => showNotice('No room to get out. Move the car a little.');
+  controllerManager.onDoorShut = at => audioSystem.cue('door', at, 0.9);
   controllerManager.onModeChange = (mode) => { if (!selectingMode) showMode(mode); };
   function showMode(mode) {
     touchControls.setMode(controllerManager.activeMode);
@@ -2033,7 +2069,7 @@ async function initApp() {
     // something else, what was left goes on without them rather than stopping dead where it was
     const was = cm.activeMode, left = cm.getActiveEntity();
     const jump = was !== 'person' ? cm.exitJump() : null;
-    if (jump && mode === 'person') { getInOrOut(); return; }
+    if ((jump || was === 'car') && mode === 'person') { getInOrOut(); return; }
     const here = left.position, there = cm.entities[mode].position;
     const close = Math.hypot(there.x - here.x, there.z - here.z) < 40;
     selectMode(mode);
@@ -2544,7 +2580,7 @@ async function initApp() {
       log(`[bike racks] borrowed a ${look.kind}`);
     }
     if (choice.parked || choice.moving) {
-      const taken = choice.moving ? trafficSystem.takeCar(cm.entities.person.position.x, cm.entities.person.position.z, 5, () => cm.carLook) : null;
+      const taken = choice.moving ? trafficSystem.takeCar(cm.entities.person.position.x, cm.entities.person.position.z, 5, () => cm.carLook, choice.moving) : null;
       if (choice.moving && !taken) { cm.entities.person.riding = null; return; }
       // (a parked pickup with a trailer hitched takes it along: trailers.js)
       const tow = choice.parked && choice.parked.kind === 'pickup' ? truckRigs.trailerAt(choice.parked.x, choice.parked.z) : null;
@@ -2557,7 +2593,7 @@ async function initApp() {
       cm.stopCar(car);
       // (a parked car up on a parking structure's deck or roof: at the deck under it within a step of where the player
       // stood to get in, as well as the height it was parked at, so it stays up there with them)
-      const parkedY = cm.getGroundHeight(at.x, at.z, 'car', choice.parked ? -Infinity : undefined) + (choice.parked?.y || 0);
+      const parkedY = cm.getGroundHeight(at.x, at.z, 'car', choice.parked ? -Infinity : taken.y) + (choice.parked?.y || 0);
       const stoodY = choice.parked ? cm.getGroundHeight(at.x, at.z, 'car', cm.entities.person.position.y) : -Infinity;
       car.position.set(at.x, Math.max(parkedY, stoodY), at.z);
       car.heading = choice.moving ? taken.yaw : choice.parked.yaw;
@@ -2668,7 +2704,8 @@ async function initApp() {
     }
     if (choice.mode === 'car' && !choice.ground && !choice.parked && !choice.moving && !choice.rack && !choice.machine &&
       GROUND_KINDS.has(car.machine) && !airportPart.made.groundHeld) airportPart.made.claimGround?.(car.position.x, car.position.z, car.machine);
-    selectMode(choice.mode);
+    selectMode(choice.mode, choice.exit);
+    if (choice.rack && !choice.rack.from) cm.beginPickup(choice.rack.slot);
     const stairsLeft = choice.mode === 'person' && was === 'car' && GROUND_KINDS.has(car.machine) && airportPart.made.groundHeld;
     if (stairsLeft) parkGround();
     if (onto && choice.mode === 'person') loadBoat(onto);
@@ -2680,8 +2717,12 @@ async function initApp() {
       const on = input(), key = on.kind === 'keyboard' ? label('Space', on) : label(BUTTON.A, on);
       showNotice(key ? `${key} to open your parachute` : 'Jump to open your parachute', 3);
     }
-    const at = cm.getActiveEntity().position;
-    if (choice.mode === 'car' || was === 'car') audioSystem.cue('door', at, 0.9);
+    if (choice.rack) {
+      const slot = choice.rack.slot;
+      if (!choice.rack.from && !slot.rest && (slot.side || slot.dock != null)) audioSystem.cue('bikeLock', slot);
+    } else if (!car.bike && !cm.doorMove && (choice.mode === 'car' || was === 'car')) {
+      cm.onDoorShut(cm.getActiveEntity().position);
+    }
     savePlayerState();
   }
 
@@ -3676,7 +3717,7 @@ async function initApp() {
     const cm = controllerManager;
     split.second = createSecondPlayer({ scene, colliders: allColliders, beside: cm, map: mapSystem, kept: split.kept,
       share: { knockdowns: cm.knockdowns, wireSparks: cm.wireSparks, parkedCars: cm.parkedCars, railways: cm.railways, potholes: cm.potholes, parking: cm.parking,
-        paved: cm.paved, pavilionTop: cm.pavilionTop, houseSteps: cm.houseSteps, onHouseStair: cm.onHouseStair,
+        paved: cm.paved, pavilionTop: cm.pavilionTop, houseSteps: cm.houseSteps, onHouseStair: cm.onHouseStair, stairAt: cm.stairAt,
         playTop: cm.playTop, swings: cm.swings, skatePark: cm.skatePark, bleachers: cm.bleachers, mtbTrails: cm.mtbTrails, bikeRoutes: cm.bikeRoutes, pools: cm.pools, riverScale: cm.riverScale,
         // the humps' jolts and the road work's dirt pile to drive up (its machines are the first player's to take)
         speedHumps: cm.speedHumps, roadWork: { pileTop: (x, z) => roadWork.pileTop(x, z), nearestMachine: () => null },

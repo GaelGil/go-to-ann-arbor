@@ -2,7 +2,8 @@ import * as THREE from 'three/webgpu';
 import { WALL_KINDS } from './tsl-materials.js';
 import { polygonContains } from './building-collision.js';
 import { entryGrade, lowerFloors, upperStorey } from './entry-grade.js';
-import { shopEntries, shopWallRow, wallKey } from './shop-types.js';
+import { namedFront, shopEntries, shopWallRow, wallKey } from './shop-types.js';
+import { facadeSeed } from './facade-data.js';
 
 const whole = [{ end: 1, depth: 0 }];
 
@@ -29,9 +30,9 @@ function partyWallHeight(record, a, b, neighbours) {
 }
 
 // One merged facade/roof mesh per 1 km cell. Explicit wall coordinates keep window bays metre-sized on any angle.
-function createBuildingFootprints(material, records, getNeighbours, groundHeight) {
+function createBuildingFootprints(material, records, getNeighbours, groundHeight, signBands) {
   const cells = new Map();
-  records.forEach((record, index) => {
+  records.forEach(record => {
     if (!(record.height > 0)) return;
     const key = Math.floor(record.cx / 1000) + ',' + Math.floor(record.cz / 1000);
     let cell = cells.get(key);
@@ -43,7 +44,7 @@ function createBuildingFootprints(material, records, getNeighbours, groundHeight
     const height = record.height, base = Math.min(minG, g) - 0.4, top = g + height + 0.22, spanY = top - base;
     const pitch = upperStorey(height, material.facadeFloorHeight);
     if (height > cell.maxH) cell.maxH = height;
-    const seed = Math.floor(record.seed ?? index * 29) % 1000 + 0.1 + 0.8 * (record.tone ?? 0.5);
+    const seed = Math.floor(record.seed ?? facadeSeed(record.cx, record.cz)) % 1000 + 0.1 + 0.8 * (record.tone ?? 0.5);
     const neighbours = getNeighbours(record);
     const canShareWall = height <= 60 && !material.facadeFrame && neighbours.length;
 
@@ -75,6 +76,29 @@ function createBuildingFootprints(material, records, getNeighbours, groundHeight
           const shopWall = record.frontsOnly ? front || signRow : record.storefronts || signRow || front;
           const kind = i ? WALL_KINDS.rear : shared ? WALL_KINDS.lotLine
             : shopWall ? WALL_KINDS.shop + ((look >> 5 & 3) * 16 + (look >> 7 & 15)) / 128 - signRow : WALL_KINDS.front;
+          // Offices and campus buildings have ordinary windows. A
+          // tenant name fits on the spandrel at the first floor line.
+          if (signBands && !record.signFronts && kind === WALL_KINDS.front && width > 2.4 && height >= 3) {
+            const x = (a.x + b.x) / 2, z = (a.y + b.y) / 2, nx = -dz / width, nz = dx / width;
+            // Two campus POIs lie on the join between wings. Use
+            // the facing courses on the outside of the same wings.
+            const tenant = record.kind === 5 && nz > .98 && (
+              a.x === 1598 && a.y === -100.5 ? 'Markley Dining Hall' :
+              a.x === 1599.5 && a.y === 4851 ? 'UM Research Museums Center' : null);
+            if (tenant || namedFront(x, z, nx, nz, width / 2)) {
+              const stone = material.facadeStone;
+              const light = stone && stone.r * .213 + stone.g * .715 + stone.b * .072 > .20;
+              // Stay below the projecting string course on masonry
+              // (facade-trim.js) and clear the fins on glazed walls.
+              const clear = material.facadeFrame ? .13 : 0;
+              const level = material.facadeFloorHeight - (clear ? 0 : .37);
+              const band = { x: x + nx * clear, z: z + nz * clear, nx, nz,
+                y: g + Math.min(level, height - .42), width: width - .36,
+                height: clear ? .55 : .445, continuous: true, light };
+              if (tenant) band.tenant = tenant;
+              signBands.push(band);
+            }
+          }
           const exposedHeight = shared ? Math.max(0, top - adjacentHeight) : height;
           const foyer = kind === WALL_KINDS.front ? entryGrade(a.x, a.y, -dz / width, dx / width,
             width, g, top, material.facadePier ?? 0, material.facadeWindowWidth, neighbours, groundHeight) : null;

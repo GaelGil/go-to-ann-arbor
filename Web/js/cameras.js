@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { driverView } from './cockpit-layout.js';
+import { transferView } from './door-transfer.js';
 import { coachView } from './bus-layout.js';
 import { TIER, XBOX } from './device-tier.js';
 import { groundHeight, riverbedHeight, stadiumGround, waterLevel, riverDepth } from './terrain.js';
@@ -22,6 +23,8 @@ const floorUnder = (x, z, y) => {
 
 // Lamp: scenic views placed at street level, which stand on the ground where they are
 const clamp01 = (t) => Math.max(0, Math.min(1, t));
+const angleDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
+const ACTION_SIDE = .95, ACTION_BACK = 2.8, ACTION_ANGLE = Math.atan2(ACTION_SIDE, ACTION_BACK);
 
 // The follow views' feel of speed and of a hit (CameraSystem.feel): the view widens with speed, up to this many degrees
 // (less on the Xbox, whose drawing budget a wider view strains); a hit shakes it briefly, a fast car hums it faintly
@@ -94,6 +97,7 @@ class CameraSystem {
     this.followOffset = new THREE.Vector3();
     this.followLookOffset = new THREE.Vector3();
     this.followBaseY = 0;
+    this._standTurn = 0;
     this.smoothedSpeed = 0;
     this._desiredPos = new THREE.Vector3();
     this._desiredLook = new THREE.Vector3();
@@ -194,6 +198,7 @@ class CameraSystem {
   }
 
   resetForTeleport() {
+    this._pickup = null;
     // Arrive with a fresh chase view, without carrying a previous drive or gesture into the destination.
     this._clearPointers();
     this.isDragging = false;
@@ -207,6 +212,8 @@ class CameraSystem {
     // champion card away once the player is well clear of the tree)
     this.flyover = null;
     this.jumpCam = null;
+    this.swingCam = null;
+    this._standTurn = 0;
     this._jumpLooked = false;
     this.setCameraPreset('chase', true);
   }
@@ -560,6 +567,60 @@ class CameraSystem {
     this._desiredPos.set(cx, Math.max(indoors ? g0 + 1.7 : groundHeight(cx, cz) + 1.7, g0 + 1.6 + 1.3 * sc.back / 12), cz);
     if (sc.front) this._desiredLook.set(ox - dz * a * 0.6, g0 + 1.0, oz + dx * a * 0.6);
     else this._desiredLook.set(ox + dx * 30, g0 + (indoors ? 1.2 : 2.2) + 1.3 * Math.sin(sc.t * 0.11 + 0.7), oz + dz * 30);
+    if (sit?.motion && !what.covered) {
+      // Keep a shoulder view of the turn. The approach can start
+      // opposite the scenic view. Swing round in an arc so the camera
+      // never moves straight through the sitter to reach it.
+      const p = entity.position, m = sit.motion, math = THREE.MathUtils;
+      if (!sc.arc) {
+        const x = this.currentPos.x - p.x, z = this.currentPos.z - p.z;
+        const radius = Math.max(1.2, Math.hypot(x, z)), angle = Math.atan2(x, z);
+        const side = Math.sin(angle - what.yaw) < 0 ? -1 : 1;
+        const look = this.currentLookAt.clone().sub(this.currentPos).setLength(radius).add(this.currentPos).sub(p);
+        sc.arc = { angle, radius, look, y: this.currentPos.y - p.y, side, rest: 0 };
+      }
+      const v = sc.arc;
+      if (m.seated === 1 && !m.leaving) v.rest = Math.min(4.6, v.rest + dt);
+      else v.rest = Math.max(0, v.rest - dt * 5.5);
+      const focus = this._sight ??= new THREE.Vector3();
+      focus.copy(p); focus.y += 1 - .2 * m.seated;
+      this.camera.userData.sightLine = focus;
+      const wide = math.smoothstep(v.rest, .25, 4.6);
+      if (wide < 1 || m.leaving) {
+        const action = m.leaving && this.activePresetId === 'action';
+        const ease = 1 - Math.exp(-dt * (action ? 3.6 : 2.5));
+        const turn = m.leaving ? 1 : math.smoothstep(v.rest, .1, 2.85);
+        const threeQuarter = what.yaw + v.side * 1.08;
+        const dest = m.leaving ? m.from.heading + Math.PI - (action ? ACTION_ANGLE : 0) : Math.atan2(cx - ox, cz - oz);
+        const goal = threeQuarter + angleDiff(dest, threeQuarter) * turn;
+        const speed = action ? 2.36 : m.leaving ? 1.9 : 1.22;
+        v.angle += math.clamp(angleDiff(goal, v.angle) * ease, -speed * dt, speed * dt);
+        const sx = Math.sin(v.angle), sz = Math.cos(v.angle);
+        let dist = math.lerp(action ? 3 : m.leaving ? entity.chaseDistance : 3.25, sc.back, wide);
+        for (let r = .7; r < dist && cm.solidAt; r += .22) {
+          if (cm.solidAt(p.x + r * sx, p.y + 1.3 + .13 * r, p.z + r * sz)) {
+            dist = Math.max(1, r - .2); break;
+          }
+        }
+        v.radius += (dist - v.radius) * (dist < 3 ? 1 : ease);
+        v.y += (math.lerp(action ? 1.04 : m.leaving ? entity.chaseHeight : 1.54, this._desiredPos.y - p.y, wide) - v.y) * ease;
+        const x = p.x + sx * v.radius, z = p.z + sz * v.radius;
+        this.currentPos.set(x, Math.max(p.y + v.y, floorUnder(x, z, p.y) + .65), z);
+        // Keep the target at the same depth as the sitter while
+        // easing the gaze out toward the horizon.
+        this._desiredLook.sub(this.currentPos).setLength(v.radius).add(this.currentPos).sub(p);
+        const target = this._desiredPos.set(0, 1.08 - .21 * m.seated, 0).lerp(this._desiredLook, wide);
+        v.look.lerp(target, ease);
+        this.currentLookAt.copy(p).add(v.look);
+        this.camera.position.copy(this.currentPos);
+        this.camera.lookAt(this.currentLookAt);
+        return true;
+      }
+      v.angle = Math.atan2(this.currentPos.x - p.x, this.currentPos.z - p.z);
+      v.radius = Math.hypot(this.currentPos.x - p.x, this.currentPos.z - p.z);
+      v.y = this.currentPos.y - p.y;
+      v.look.subVectors(this.currentLookAt, this.currentPos).setLength(v.radius).add(this.currentPos).sub(p);
+    }
     const k = 1 - Math.exp(-dt * (sc.t < 3 ? 0.8 : 1.8));
     this.currentPos.lerp(this._desiredPos, k);
     this.currentLookAt.lerp(this._desiredLook, k);
@@ -701,8 +762,30 @@ class CameraSystem {
     this.camera.updateMatrixWorld();
   }
 
+  // A nose-in rental faces the other way on release. Follow the rider
+  // around the bike, keeping the horizontal arc even when the throttle
+  // shortens the animation. A straight lerp cuts through the rider.
+  pickupTurn(entity, dt) {
+    const move = this.controllerManager.cycleMove;
+    if (move && move !== this._pickup) {
+      this._pickup = move;
+      this._pickupTime = 0;
+    }
+    const m = this._pickup;
+    if (!m) return 0;
+    if (entity.type !== 'car' || m.chassis !== entity.chassisPivot || entity.tumble || entity.airborne) {
+      this._pickup = null;
+      return 0;
+    }
+    this._pickupTime = Math.min(move ? move.t : 1, this._pickupTime + dt * 1.15);
+    const f = THREE.MathUtils.smoothstep(this._pickupTime, .028, .94);
+    if (f === 1 && !move) this._pickup = null;
+    return 1 - f;
+  }
+
   update(dt, elapsed) {
     this.busFrame = null;
+    this.camera.userData.sightLine = null;
     const entity = this.controllerManager.getActiveEntity();
     const desiredPos = this._desiredPos;
     const desiredLook = this._desiredLook;
@@ -730,13 +813,26 @@ class CameraSystem {
     // what's behind, at once (a glance, not a pan), and back as it's let go
     const back = this.controllerManager.keys?.lookBack ? Math.PI : 0;
     if (back !== (this._back || 0)) { this._back = back; this._snap = true; }
-    const totalYaw = entity.heading + this.orbitYawOffset + back;
-    const ahead = entity.heading + back;
+    const pickup = this.pickupTurn(entity, dt);
+    const yaw = entity.heading + (pickup ? pickup * this._pickup.yaw : 0);
+    // Resume on the same side after standing up, even if the
+    // player started walking part way through the turn. The action
+    // view has a fixed shoulder offset, so ease that angle back in.
+    if (entity.type !== 'person' || entity.sitting || this.activePresetId !== 'action') this._standTurn = 0;
+    if (this.swingCam?.arc && !entity.sitting && entity.type === 'person') {
+      const residual = angleDiff(this.swingCam.arc.angle - Math.PI, yaw + back);
+      if (this.activePresetId === 'chase') this.orbitYawOffset = residual;
+      if (this.activePresetId === 'action') this._standTurn = angleDiff(residual, -ACTION_ANGLE);
+    }
+    if (this._standTurn) this._standTurn -= THREE.MathUtils.clamp(this._standTurn, -2.5 * dt, 2.5 * dt);
+    const totalYaw = yaw + this.orbitYawOffset + back;
+    const ahead = yaw + back + (this._standTurn ?? 0);
     // heard from inside (audio-sources.js: no electric car's warning hum from the driver's seat)
     this.controllerManager.viewInside = this.activePresetId === 'pov';
     // Clear the driver's head while keeping the headliner and side
     // glass inside the frustum. Restore the street lens on exit.
-    const near = entity.cockpit && this.controllerManager.viewInside && !back ? .142 : .35;
+    const transfer = this.controllerManager.doorMove;
+    const near = (entity.cockpit || transfer) && this.controllerManager.viewInside && !back ? .142 : .35;
     if (this.camera.near !== near) {
       this.camera.near = near;
       this.camera.updateProjectionMatrix();
@@ -776,8 +872,8 @@ class CameraSystem {
       }
 
       case 'action': {
-        const sideOffset = entity.type === 'car' ? 2.65 : (entity.type === 'helicopter' ? 4.2 : 0.95);
-        const backDist = (entity.type === 'car' ? 3.6 : (entity.type === 'helicopter' ? 8.5 : 2.8)) + speedLag;
+        const sideOffset = entity.type === 'car' ? 2.65 : (entity.type === 'helicopter' ? 4.2 : ACTION_SIDE);
+        const backDist = (entity.type === 'car' ? 3.6 : (entity.type === 'helicopter' ? 8.5 : ACTION_BACK)) + speedLag;
         const lowY = entity.type === 'helicopter' ? entity.position.y + 1.2 : entity.position.y + 0.92;
 
         desiredPos.set(
@@ -794,6 +890,11 @@ class CameraSystem {
       }
 
       case 'pov': {
+        if (transfer && !back) {
+          const { car, person } = this.controllerManager.entities;
+          transferView(transfer, car, person, desiredPos, desiredLook, this.orbitYawOffset, this.orbitPitchOffset);
+          break;
+        }
         if (entity.cockpit) {
           entity.chassisPivot.updateWorldMatrix(true, false);
           driverView(entity.cockpit.layout, entity.chassisPivot.matrixWorld, desiredPos, desiredLook,
@@ -816,11 +917,12 @@ class CameraSystem {
         let fwdOffset = 0.35;
         let eyeY = 1.68;
         if (entity.type === 'person' && entity.sitting) {
-          fwdOffset = .136;
-          eyeY = entity.sitting.hipY + .765 * (entity.rig?.s ?? 1);
+          const t = entity.sitting.motion?.seated ?? 1;
+          fwdOffset -= .214 * t;
+          eyeY += (entity.sitting.hipY + .765 * (entity.rig?.s ?? 1) - eyeY) * t;
         } else if (entity.type === 'car') {
-          fwdOffset = 0.55;
-          eyeY = 1.52;
+          fwdOffset = .55 - .2 * pickup;
+          eyeY = 1.52 + (pickup ? (.16 + this._pickup.startY) * pickup : 0);
         } else if (entity.type === 'cyclist') {
           fwdOffset = 0.35;
           eyeY = 1.55;
@@ -834,9 +936,9 @@ class CameraSystem {
         }
 
         desiredPos.set(
-          entity.position.x + Math.sin(entity.heading) * fwdOffset,
+          entity.position.x + Math.sin(yaw) * fwdOffset,
           entity.position.y + eyeY,
-          entity.position.z + Math.cos(entity.heading) * fwdOffset
+          entity.position.z + Math.cos(yaw) * fwdOffset
         );
         desiredLook.set(
           entity.position.x + Math.sin(totalYaw) * 40.0,
@@ -922,6 +1024,14 @@ class CameraSystem {
       const ground = groundHeight(desiredPos.x, desiredPos.z);
       desiredPos.y += ground;
       desiredLook.y += ground;
+    }
+
+    if (pickup && (this.activePresetId === 'chase' || this.activePresetId === 'action' || this.activePresetId === 'pov')) {
+      const m = this._pickup;
+      const x = (m.startX * m.cs + m.startZ * m.sn) * pickup;
+      const z = (m.startZ * m.cs - m.startX * m.sn) * pickup;
+      desiredPos.x += x; desiredLook.x += x;
+      desiredPos.z += z; desiredLook.z += z;
     }
 
     if (!this.initialized || this.activePresetId === 'pov') {
@@ -1016,6 +1126,18 @@ class CameraSystem {
     this.camera.position.copy(this.currentPos);
     this.camera.lookAt(this.currentLookAt);
     this.feel(entity, dt, elapsed);
+    if (this.activePresetId === 'chase' || this.activePresetId === 'action') {
+      // Aim through foreground leaves at the player. Use the visible
+      // hip while walking a bike out, before rider and bike coincide.
+      const at = this.controllerManager.cycleMove?.pose.hip;
+      const focus = this._sight ??= new THREE.Vector3();
+      if (at) focus.copy(at);
+      else {
+        focus.copy(entity.position);
+        focus.y += entity.type === 'kayak' ? .55 : 1;
+      }
+      this.camera.userData.sightLine = focus;
+    }
   }
 
   // Speed and hits felt in the follow views (SPEED_FOV): in the car or on the bike the chase and action views widen

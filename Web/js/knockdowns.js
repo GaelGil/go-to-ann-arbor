@@ -1,7 +1,8 @@
 import * as THREE from 'three/webgpu';
 import { groundHeight, groundSlope } from './terrain.js';
+import { parkSolid } from './park-solids.js';
 import { cartRest } from './cart-rest.js';
-import { treeGive, fallingLog, poseLog, isTimber } from './tree-contact.js';
+import { treeGive, fallingLog, poseLog, hasShaft } from './tree-contact.js';
 import { blockLift } from './wheel-support.js';
 import { blockAt, TOWN_BOUNDS } from './city-config.js';
 import { random } from '../lamp-game.js';
@@ -22,7 +23,8 @@ import { random } from '../lamp-game.js';
 const G = 9.8;
 // The speed (m/s) at which a 1500 kg car fells each kind head on; a tree's grows with its trunk
 const GIVE = { sign: 3.5, lamp: 9, signal: 12, hydrant: 2.2, mailbox: 3, postbox: 2, trash: 1.2, cart: 1.0, bench: 2.6, chair: 0.8, table: 1.4, picnic: 3, parasol: 2, fence: 4, backstop: 6, utility: 13,
-  flagpole: 6, fountain: 4.5, rack: 3, grill: 2.5, shelter: 8,
+  flagpole: 6, fountain: 4.5, rack: 3, cycleDock: 3.6, cycleKiosk: 6, grill: 2.5, shelter: 8,
+  goalpost: 9, hoop: 7.5, net: 1.3,
   // a yard's fence panel (drafted-yards.js): wood breaks off its posts at about 18 mph, chain link at about 25
   yardfence: 8, chainlink: 11.2,
   // a public pool's chain-link fence (pools.js), at about 25 mph
@@ -52,7 +54,7 @@ const THROWN = {
   // a park grill's box off the top of its iron post
   grill: { lift: 0.55, rest: 0.25, spin: 0.9, take: 0.25 },
   // a gas pump sheared off its island: a heavy cabinet, so it topples and slides more than it flies, ending on its side
-  pump: { lift: 0.8, rest: 0.3, spin: 0.45, take: 0.45, lie: true },
+  pump: { lift: .85, rest: .3, spin: .38, take: .45, fling: .54 },
   // a single meter snapped off at its post's foot: the head high on a light pipe, so it goes end over end, coming to
   // rest on its side, the head holding the post a little off the ground
   meter: { lift: 0.85, rest: 0.1, spin: 1.3, take: 0.1, lie: true, fling: 0.6, curb: true },
@@ -63,8 +65,9 @@ const THROWN = {
 // How far over (radians) one tipped comes to rest, where not lying flat: a shelter only sags, on its other posts
 const REST = { shelter: 0.3, yardfence: 1.5, chainlink: 1.5, poolfence: 1.5 };
 // The ground a thrown thing lands on: the sidewalk's top on a curbed block for what's thrown off one (`curb`), else the ground
-const floorOf = (kind, x, z) => {
+const floorOf = (kind, x, z, paved, bounds) => {
   const g = groundHeight(x, z);
+  if (bounds) return g + blockLift(x, z, paved);
   if (kind === 'cart' || kind === 'transformer') return g + blockLift(x, z);
   if (!THROWN[kind]?.curb) return g;
   const b = blockAt(x, z);
@@ -74,9 +77,9 @@ const floorOf = (kind, x, z) => {
 // What's thrown can be hit again once it's come to rest, where it lies
 const AGAIN = new Set(['cart', 'trash', 'mailbox', 'postbox', 'pump', 'meter', 'paystation', 'transformer']);
 // ...and then gives far sooner than it did bolted down: a pump lying loose is a cabinet pushed along the ground
-const LOOSE = { pump: 2.5, meter: 1, paystation: 2, transformer: 3 };
+const LOOSE = { bench: .95, picnic: 1.36, trash: .7, pump: 2.5, meter: 1, paystation: 2, transformer: 3 };
 
-function createKnockdowns({ onFall = null, onLand = null, onRest = null, onLie = null, paved = null } = {}) {
+function createKnockdowns({ onFall = null, onLand = null, onRest = null, onLie = null, onProp = null, paved = null } = {}) {
   const falling = [];
   const forestFloor = (x, z) => groundHeight(x, z) + blockLift(x, z, paved);
   const turn = new THREE.Matrix4();
@@ -102,7 +105,7 @@ function createKnockdowns({ onFall = null, onLand = null, onRest = null, onLie =
     }
     turn.premultiply(fromFoot).multiply(toFoot);
     if (item.log) poseLog(item, turn);
-    if (item.pose) { item.pose(turn, item.log ? item : null); return; }
+    if (item.pose) { item.pose(turn, item.log ? item : null, place); return; }
     const parts = item.parts;
     for (let k = 0; k < parts.length; k += 2) {
       m.fromArray(item.base, k * 8).premultiply(turn);
@@ -151,7 +154,7 @@ function createKnockdowns({ onFall = null, onLand = null, onRest = null, onLie =
     if (speed < give) return null;
     item.down = true;
     item.box = collider;
-    if (!isTimber(item)) collider.maxY = -1e6;
+    if (!hasShaft(item)) collider.maxY = -1e6;
     const len = Math.hypot(dx, dz) || 1;
     item.dx = dx / len;
     item.dz = dz / len;
@@ -169,7 +172,11 @@ function createKnockdowns({ onFall = null, onLand = null, onRest = null, onLie =
     item.spin = Math.min(2.6, (speed - give * 0.7) / Math.max(2, item.height) * 1.6 + 0.3);
     item.bounced = false;
     item.rest = REST[item.kind] ?? (item.kind === 'tree' ? 1.42 : 1.53); // a crown or a lamp head keeps it a little off the ground
-    if (isTimber(item)) {
+    if (item.kind === 'net') {
+      item.catchNet(from);
+      item.spin = Math.min(13, 3.7 + speed * .55);
+    }
+    if (hasShaft(item)) {
       item.log = fallingLog(item, forestFloor);
       if (item.log) {
         item.rest = item.log.rest;
@@ -185,10 +192,11 @@ function createKnockdowns({ onFall = null, onLand = null, onRest = null, onLie =
       }
     }
     falling.push(item);
-    item.out?.(); // a streetlight goes dark
+    item.out?.(speed); // a streetlight goes dark, a rack releases its bikes
     onFall?.(item, speed);
     // a sign post barely slows the car; a tree it only just fells, nearly stops it
-    result.keep = Math.max(0.15, 1 - 0.85 * (give / speed) ** 2);
+    result.keep = item.kind === 'net' ? 1 - (item.onPost ? .26 : .11) * Math.sqrt(give / speed)
+      : Math.max(0.15, 1 - 0.85 * (give / speed) ** 2);
     return result;
   }
 
@@ -204,19 +212,27 @@ function createKnockdowns({ onFall = null, onLand = null, onRest = null, onLie =
     item.base = again ? item.last.slice() : new Float32Array(16);
     if (released) released.toArray(item.base);
     else if (!again) { item.parts[0].getMatrixAt(item.parts[1], m); m.toArray(item.base, 0); }
-    const cart = item.kind === 'cart' || item.kind === 'transformer' ? cartRest(item) : null;
-    const ox = cart ? cart.local.x : again ? item.fly.x : item.x;
-    const oy = cart ? cart.local.y : again ? item.fly.y : m.elements[13] + T.lift;
-    const oz = cart ? cart.local.z : again ? item.fly.z : item.z;
+    const fixture = parkSolid(item);
+    const support = fixture || item.kind === 'cart' || item.kind === 'transformer' || item.kind === 'pump'
+      ? cartRest(item, fixture, forestFloor) : null;
+    const ox = support ? support.local.x : again ? item.fly.x : item.x;
+    const oy = support ? support.local.y : again ? item.fly.y : m.elements[13] + T.lift;
+    const oz = support ? support.local.z : again ? item.fly.z : item.z;
     // (`fling`: how far it carries for the car's speed, a heavy cabinet less than a light can)
-    const fl = T.fling ?? 1;
+    const fl = fixture?.fling ?? T.fling ?? 1;
     const along = speed * (0.95 + random() * 0.3) * fl, side = (random() - 0.5) * speed * 0.25 * fl;
     item.fly = {
       ox, oy, oz, x: ox, y: oy, z: oz,
       vx: item.dx * along - item.dz * side, vy: (2.5 + speed * 0.32 + random() * 1.5) * Math.sqrt(fl), vz: item.dz * along + item.dx * side,
       q: new THREE.Quaternion(), ax: item.dz, ay: (random() - 0.5) * 0.6, az: -item.dx,
-      w: (6 + speed * 0.9) * T.spin, bounces: 0, rest: T.rest, cart
+      w: (6 + speed * 0.9) * T.spin, bounces: 0, rest: T.rest, support
     };
+    // A cabinet or park fixture slides and rolls in front of the bumper.
+    if (fixture || item.kind === 'pump') {
+      item.fly.vy = Math.min(item.fly.vy, fixture?.launch ?? 3.25);
+      item.fly.bounds = {};
+      support.setBounds(item.fly.bounds, item.fly);
+    }
     flying.push(item);
     if (released) {
       // Keep part of the downward speed and roll off to one side,
@@ -232,6 +248,13 @@ function createKnockdowns({ onFall = null, onLand = null, onRest = null, onLie =
   }
   function poseFlying(item) {
     const f = item.fly;
+    if (f.bounds) {
+      const b = f.bounds, dx = f.x - b.obb.cx, dz = f.z - b.obb.cz;
+      const dy = f.y - (b.minY + b.maxY) * .5;
+      b.minY += dy; b.maxY += dy;
+      b.minX += dx; b.maxX += dx; b.obb.cx = f.x;
+      b.minZ += dz; b.maxZ += dz; b.obb.cz = f.z;
+    }
     m.fromArray(item.base, 0);
     toFoot.makeTranslation(-f.ox, -f.oy, -f.oz);
     turnM.makeRotationFromQuaternion(f.q);
@@ -239,7 +262,7 @@ function createKnockdowns({ onFall = null, onLand = null, onRest = null, onLie =
     m.premultiply(toFoot).premultiply(turnM).premultiply(fromFoot);
     // (a pump's cabinet and its band, two copies posed as one)
     for (let k = 0; k < item.parts.length; k += 2) place(item.parts[k], item.parts[k + 1], m);
-    if (AGAIN.has(item.kind)) m.toArray(item.last ??= new Float32Array(16), 0);
+    if (f.bounds || AGAIN.has(item.kind)) m.toArray(item.last ??= new Float32Array(16), 0);
   }
   function updateFlying(dt) {
     for (let n = flying.length - 1; n >= 0; n--) {
@@ -248,16 +271,20 @@ function createKnockdowns({ onFall = null, onLand = null, onRest = null, onLie =
       f.x += f.vx * dt; f.y += f.vy * dt; f.z += f.vz * dt;
       spinAxis.set(f.ax, f.ay, f.az).normalize();
       f.q.premultiply(spinQ.setFromAxisAngle(spinAxis, f.w * dt));
-      const ground = floorOf(it.kind, f.x, f.z);
+      if (f.bounds && !f.sliding) {
+        f.support.setBounds(f.bounds, f);
+        onProp?.(f);
+      }
+      const ground = floorOf(it.kind, f.x, f.z, paved, f.bounds);
       // Check a cart's actual supporting wheels, rim or body near the
       // surface. Once sliding, follow the ground over a crest or curb.
-      const slope = f.cart && (f.sliding || f.y < ground + 1) ? groundSlope(f.x, f.z, it.r) : null;
-      const floor = ground + (slope ? f.cart.height(f.q, ...slope) : f.rest);
+      const slope = f.support && (f.sliding || f.y < ground + 1) ? groundSlope(f.x, f.z, it.r) : null;
+      const floor = f.sliding ? f.y : slope ? f.support.surface(f, ground, slope) : ground + f.rest;
       if (f.y < floor || f.sliding) {
         f.y = floor;
         // A rotating corner can reach the road while still rising.
         // Lift it clear without cancelling the launch or a rebound.
-        if (f.cart && f.vy > 0) {
+        if (f.support && f.vy > 0) {
           poseFlying(it);
           continue;
         } else if (f.vy < -1.2) {
@@ -272,11 +299,16 @@ function createKnockdowns({ onFall = null, onLand = null, onRest = null, onLie =
           f.vx *= k; f.vz *= k; f.w *= Math.exp(-5 * dt);
           // (and one that lies down goes over onto its side, its top turned level the way it's leaning)
           let level = true;
-          if (f.cart) {
+          if (f.support) {
             f.sliding = true;
             f.w = 0;
-            level = f.cart.settle(f.q, ...slope, dt);
-            f.y = ground + f.cart.height(f.q, ...slope);
+            level = f.support.settle(f.q, ...slope, dt);
+            // The outer edge can sweep into a wall as the body levels.
+            if (f.bounds) {
+              f.support.setBounds(f.bounds, f);
+              onProp?.(f);
+            }
+            f.y = f.support.surface(f, ground, slope);
           } else if (THROWN[it.kind].lie) {
             up.set(0, 1, 0).applyQuaternion(f.q);
             if (Math.hypot(up.x, up.z) < 0.05) up.set(it.dx, 0.04, it.dz).normalize();
@@ -288,13 +320,18 @@ function createKnockdowns({ onFall = null, onLand = null, onRest = null, onLie =
           }
           if (Math.hypot(f.vx, f.vz) < 0.15 && f.w < 0.3 && level) {
             flying.splice(n, 1);
-            if (AGAIN.has(it.kind) && it.box) {
+            if ((f.bounds || AGAIN.has(it.kind)) && it.box) {
               // lying where it stopped: solid there again, to be sent flying once more
-              it.x = f.x; it.z = f.z; it.g = floorOf(it.kind, f.x, f.z); it.down = false; it.loose = true;
+              it.x = f.x; it.z = f.z; it.g = floorOf(it.kind, f.x, f.z, paved, f.bounds); it.down = false; it.loose = true;
               const c = it.box, r = it.r || 0.36;
-              delete c.obb; // (its box where it stood no longer)
-              c.minX = f.x - r; c.maxX = f.x + r; c.minZ = f.z - r; c.maxZ = f.z + r;
-              c.minY = it.g - 1; c.maxY = it.g + 1.2;
+              if (f.bounds) {
+                f.support.setBounds(c, f);
+                it.yaw = Math.atan2(c.obb.sn, c.obb.cs);
+              } else {
+                delete c.obb; // (its box where it stood no longer)
+                c.minX = f.x - r; c.maxX = f.x + r; c.minZ = f.z - r; c.maxZ = f.z + r;
+                c.minY = it.g - 1; c.maxY = it.g + 1.2;
+              }
               onRest?.(it, c);
             }
           }
@@ -321,15 +358,15 @@ function createKnockdowns({ onFall = null, onLand = null, onRest = null, onLie =
           it.spin = 0;
           falling.splice(n, 1);
           it.landed = true;
-          onLie?.(it); // lying there: in the way where it lies (main.js)
         }
       }
       pose(it);
+      if (it.landed) onLie?.(it); // use the final position of every part
     }
   }
 
   // what's in the air or still sliding, each with `fly` { x, y, z, vx, vy, vz }, for main.js to see what it hits
-  return { hit, update, flying, get falling() { return falling.length + flying.length; } };
+  return { hit, update, flying, poseFlying, get falling() { return falling.length + flying.length; } };
 }
 
 export { createKnockdowns };

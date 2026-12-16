@@ -6,9 +6,9 @@ import {
 } from 'three/tsl';
 import { carLayout, buildCarCabin } from './cars.js';
 import { localReflections, streetRadiance } from './street-reflections.js';
-import { dropletTile } from './surface-tile.js';
+import { bumpNormal, dropletTile } from './surface-tile.js';
 import { cityUniforms as u } from './tsl-materials.js';
-import { drivingPosition, seatedDriver } from './cockpit-layout.js';
+import { brakeMotion, drivingPosition, leverAngle, seatedDriver } from './cockpit-layout.js';
 import { cockpitModel, TRIM } from './cockpit-model.js';
 import { dashboardArt, mapDisplay } from './cockpit-art.js';
 import { mirrorFaces, mirrorKit } from './driving-mirrors.js';
@@ -16,7 +16,7 @@ import { instrumentCluster } from './gearbox.js';
 
 const kind = () => attribute('finish', 'vec4').b.mul(255).round();
 
-function cabinMaterial(art, display, drive) {
+function cabinMaterial(art, display, drive, parking) {
   const m = new THREE.MeshStandardNodeMaterial({ side: THREE.DoubleSide });
   const k = kind(), f = attribute('finish', 'vec4');
   const select = i => float(k.equal(i));
@@ -29,11 +29,11 @@ function cabinMaterial(art, display, drive) {
   m.positionNode = Fn(() => {
     const p = positionGeometry.toVar();
     const blank = step(100, speed).oneMinus().add(step(10, speed).oneMinus());
-    p.x.addAssign(select(TRIM.DIGIT).mul(blank).mul(.012));
+    p.x.addAssign(select(TRIM.DIGIT).mul(blank).mul(.0085));
     If(k.equal(TRIM.MPH).or(k.equal(TRIM.REV)), () => {
-      const value = mix(drive.x.div(160), drive.z.div(8000), select(TRIM.REV)).clamp();
+      const value = mix(drive.x.div(160), drive.z, select(TRIM.REV)).clamp();
       const t = value.mul(-4.62).add(2.31);
-      const x = uv().x.mul(-.003).add(.0015), y = uv().y.mul(-.064).add(.052);
+      const x = uv().x.mul(-.004).add(.002), y = uv().y.mul(-.065).add(.053);
       p.x.addAssign(x.mul(cos(t)).add(y.mul(sin(t))).sub(x));
       p.y.addAssign(y.mul(cos(t)).sub(x.mul(sin(t))).sub(y));
     });
@@ -44,7 +44,7 @@ function cabinMaterial(art, display, drive) {
   const screen = texture(display.map, uv()).rgb;
   const powered = drive.w;
   const night = smoothstep(.39, 1.29, u.uInteriorGlow);
-  const atlas = select(TRIM.PRINT).add(select(TRIM.DIGIT)).add(select(TRIM.GEAR));
+  const atlas = select(TRIM.PRINT).add(select(TRIM.DIGIT)).add(select(TRIM.GEAR)).add(select(TRIM.BRAKE));
   const map = select(TRIM.MAP);
   const readout = atlas.add(map);
   const light = select(TRIM.LIGHT).add(select(TRIM.REV)).add(select(TRIM.MPH));
@@ -53,8 +53,17 @@ function cabinMaterial(art, display, drive) {
   if (localReflections) {
     const p = positionGeometry;
     const grain = texture(dropletTile(), p.xy.add(p.z.mul(vec2(.847, .698))).mul(3.127));
-    const relief = grain.g.sub(.5).mul(.233).add(grain.b.sub(.5).mul(select(TRIM.FABRIC).mul(.66)));
-    base = base.mul(relief.mul(readout.oneMinus()).add(1));
+    const relief = grain.g.sub(.5).mul(.27).add(grain.b.sub(.5).mul(select(TRIM.FABRIC).mul(.6)));
+    // Staggered perforations on the leather side grips. The pattern
+    // turns with the wheel and fades when a pixel spans a row.
+    const grid = p.xy.add(p.z.mul(vec2(.577, .281))).mul(247);
+    const cell = vec2(grid.x.add(grid.y.floor().mul(.5)), grid.y).fract().sub(.5);
+    const span = fwidth(grid).length();
+    const grip = select(TRIM.RIM).mul(smoothstep(.10, .131, p.x.abs())).mul(smoothstep(.94, .38, span));
+    const dots = smoothstep(.176, .035, cell.dot(cell)).mul(grip);
+    const grainHeight = relief.mul(readout.oneMinus()).mul(f.g.oneMinus());
+    m.normalNode = bumpNormal(grainHeight.mul(.00048).sub(dots.mul(.00016)));
+    base = base.mul(grainHeight.add(1).sub(dots.mul(.55)));
   }
   const lit = readout.mul(.872).add(light.mul(1.17)).add(select(TRIM.ACCENT).mul(night).mul(.415));
   const lamp = base.mul(lit.mul(powered).mul(night.mul(-.384).add(1))
@@ -62,7 +71,8 @@ function cabinMaterial(art, display, drive) {
   // At the driver's eye the head restraint is just behind the lens.
   // Looking over a shoulder should see the back window. Only clip it
   // in that view (the other player must still see the complete seat).
-  m.maskNode = k.notEqual(TRIM.REST).or(positionWorld.sub(cameraPosition).length().greaterThan(.52));
+  m.maskNode = k.notEqual(TRIM.REST).or(positionWorld.sub(cameraPosition).length().greaterThan(.52))
+    .and(k.notEqual(TRIM.BRAKE).or(parking.greaterThan(.5)));
   m.envMapIntensity = .37;
   m.colorNode = base.mul(mix(.728, .147, readout));
   m.emissiveNode = lamp;
@@ -144,9 +154,10 @@ function glassMaterial(pane, drive) {
 // the individual shell are disposed when the player changes cars.
 export function driverMaterials() {
   const motion = uniform(new THREE.Vector4());
+  const parking = uniform(0);
   const pane = uniform(new THREE.Vector3());
   const art = dashboardArt(), display = mapDisplay();
-  return { motion, pane, art, mirrors: mirrorKit(), trim: cabinMaterial(art, display, motion),
+  return { motion, pane, art, mirrors: mirrorKit(), parking, trim: cabinMaterial(art, display, motion, parking),
     windows: glassMaterial(pane, motion), radar: display.update };
 }
 
@@ -161,40 +172,54 @@ export function outfitCar(pivot, spec, kit) {
     parent.add(mesh);
     return mesh;
   }
-  add(model.fittings, kit.trim, 'Cabin');
+  const cabin = add(model.fittings, kit.trim, 'Cabin');
   const column = new THREE.Group();
   const { wheel } = layout;
   column.position.set(wheel.x, wheel.y, wheel.z);
   column.rotation.x = wheel.tilt;
   pivot.add(column);
   const rim = add(model.rim, kit.trim, 'SteeringWheel', column);
-  add(buildCarCabin(spec), kit.windows, 'Windows');
-  add(mirrorFaces(spec, shape, layout), kit.mirrors.material, 'Mirrors');
+  const lever = add(model.lever, kit.trim, 'Handbrake');
+  lever.position.copy(layout.brake);
+  lever.rotation.x = -leverAngle(0);
+  const windows = add(buildCarCabin(spec), kit.windows, 'Windows');
+  const mirrors = add(mirrorFaces(spec, shape, layout), kit.mirrors.material, 'Mirrors');
   kit.pane.value.set(spec.cabin.cowl, 1 / (spec.cabin.cowl - spec.cabin.roofFront), 1 / shape.belt.cowl.x);
   const seat = new THREE.Group();
   seat.position.copy(layout.seat);
   pivot.add(seat);
   const instrument = instrumentCluster();
   const pose = seatedDriver(layout);
-  let clock = 0;
+  const animateBrake = brakeMotion();
+  let clock = 0, pull = 0;
   kit.motion.value.set(0, 0, 0, 0);
+  kit.parking.value = 0;
   return {
     layout, seat, motion: kit.motion, radar: kit.radar, mirrors: kit.mirrors,
-    driver: () => pose(rim.rotation.z),
-    update(car, dt, active) {
+    panels: { spec, shape, cabin, windows, mirrors },
+    driver: () => pose(rim.rotation.z, pull),
+    update(car, dt, active, handbrake = false, pedal = 0) {
       rim.rotation.z = -car.steerAngle * 3.41;
+      pull = animateBrake(active, handbrake, dt);
+      lever.rotation.x = -leverAngle(pull);
+      kit.parking.value = active && handbrake ? 1 : 0;
       const m = kit.motion.value;
       if (!active) { m.set(0, 0, 0, 0); return; }
       clock += dt;
       m.x = Math.abs(car.speed) * 2.237;
-      m.w = 1;
       if (layout.electric) {
         m.y = car.speed < -.2 ? 1 : 2;
+        // First quarter of the sweep is regenerative braking. Mechanical
+        // handbrake input is separate and lights the red indicator above.
+        const load = car.speed * pedal < 0 ? -.25 : .75;
+        const target = .25 + Math.abs(pedal) * load;
+        m.z = m.w ? m.z + (target - m.z) * (1 - Math.exp(-12 * dt)) : target;
       } else {
         this.reading = instrument(car, spec.name, clock);
         m.y = this.reading.index;
-        m.z = this.reading.rpm;
+        m.z = this.reading.rpm / 8000;
       }
+      m.w = 1;
     }
   };
 }

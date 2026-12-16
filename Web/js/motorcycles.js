@@ -122,7 +122,7 @@ function makeBuilder(detail, wheels = true) {
   const len = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
   const bodyOn = true;
   const b = {
-    parts, detail, add,
+    parts, detail, add, wheels,
     get on() { return bodyOn; },
     box(w, h, d, x, y, z, hex, opts, rx = 0) { if (bodyOn) add(place(new THREE.BoxGeometry(w, h, d), x, y, z, rx), hex, opts); },
     // an ellipsoid of radii (sx, sy, sz)
@@ -262,7 +262,15 @@ function stander(b, deck, front, back, hand, lean = 0.08) {
 function cycleFittings(b, s, electric) {
   const f = s.wb / 2;
   const ring = electric ? 0.085 : 0.09;
-  b.disc(ring, 0.008, -0.05, 0.3, 0.02, 0x686b70, { metal: 0.85, rough: 0.35 }, 18);
+  // A player has separate moving cranks and pedals. Distant and
+  // parked copies keep one fixed crankset in the frame's mesh.
+  if (b.wheels) {
+    b.disc(ring, 0.008, -0.05, 0.3, 0.02, 0x686b70, { metal: 0.85, rough: 0.35 }, 18);
+    for (const x of [-1, 1]) {
+      b.tube([x * .07, .3, .02], [x * .08, .3 + x * .12, .02 + x * .1], .01, ALU, SHINY);
+      b.box(.08, .02, .06, x * .12, .3 + x * .12, .02 + x * .1, 0x1a1a1a);
+    }
+  }
   for (const sign of [-1, 1]) {
     b.tube([-0.055, 0.3 + sign * ring, 0.02], [-0.055, s.rr + sign * 0.04, -f], 0.006, 0x333333, DARKMETAL);
   }
@@ -271,7 +279,7 @@ function cycleFittings(b, s, electric) {
   b.box(0.056, 0.046, 0.1, 0, y, z - 0.048, BLACK, DARKMETAL);
   b.box(0.035, 0.04, 0.08, 0, electric ? 0.826 : 0.82, electric ? -f - 0.12 : -0.218, BLACK, DARKMETAL);
   b.disc(0.042, 0.021, -0.045, s.rr, -f, ALU, DARKMETAL, 10);
-  b.disc(0.067, 0.011, -0.05, 0.3, 0.02, 0x25262a, DARKMETAL, 12);
+  if (b.wheels) b.disc(0.067, 0.011, -0.05, 0.3, 0.02, 0x25262a, DARKMETAL, 12);
   const h = electric ? 1.045 : 0.98, bars = f - (electric ? 0.31 : 0.22);
   for (const sign of [-1, 1]) {
     b.tube([sign * 0.155, h, bars], [sign * 0.215, h - 0.042, bars + 0.052], 0.009, METAL, DARKMETAL);
@@ -305,10 +313,6 @@ const MODELS = {
     b.tube(seatTop, [0, 0.95, -0.22], 0.013, ALU, SHINY);
     b.shell([[-0.08, 0.97, 0.03, 0.02], [-0.18, 0.97, 0.05, 0.022], [-0.32, 0.98, 0.075, 0.03]], SEAT, { rough: 0.8 });
     cycleFittings(b, s, false);
-    for (const x of [-1, 1]) {
-      b.tube([x * 0.07, 0.3, 0.02], [x * 0.08, 0.3 + x * 0.12, 0.02 + x * 0.1], 0.01, ALU, SHINY);
-      b.box(0.08, 0.02, 0.06, x * 0.12, 0.3 + x * 0.12, 0.02 + x * 0.1, 0x1a1a1a);
-    }
     b.blob(0.03, 0.025, 0.02, 0, 0.9, f - 0.1, 0xfff6e0, { lamp: 1, rough: 0.15 });
     b.blob(0.02, 0.02, 0.012, 0, 0.82, -0.26, 0x6a0a0e, { lamp: 2, rough: 0.2 });
     rider(b, { hip: [0, 1.04, -0.25], shoulder: [0, 1.5, -0.02],
@@ -322,7 +326,8 @@ const MODELS = {
     b.tube(headLow, head, 0.026, 0xffffff, PAINT);
     b.tube(headLow, [0, 0.42, 0.22], 0.032, 0xffffff, PAINT, bb);
     b.tube(bb, seatTop, 0.022, 0xffffff, PAINT);
-    b.tube([0, 0.84, f - 0.21], [0, 0.66, -0.14], 0.016, 0xffffff, PAINT);
+    // Reinforce the battery cradle below the step-through opening.
+    b.tube([0, .762, f - .18], [0, .587, .24], .022, 0xffffff, PAINT, [0, .447, -.045]);
     for (const x of [-0.055, 0.055]) {
       b.tube([x, r, -f], [x * 0.4, 0.3, 0.02], 0.011, 0xffffff, PAINT);
       b.tube([x, r, -f], [x * 0.4, 0.78, -0.19], 0.011, 0xffffff, PAINT);
@@ -346,10 +351,6 @@ const MODELS = {
     b.tube(seatTop, [0, 0.95, -0.24], 0.014, BLACK, DARKMETAL);
     b.shell([[-0.1, 0.97, 0.04, 0.025], [-0.2, 0.97, 0.07, 0.03], [-0.33, 0.98, 0.095, 0.035]], SEAT, { rough: 0.8 });
     cycleFittings(b, s, true);
-    for (const x of [-1, 1]) {
-      b.tube([x * 0.07, 0.3, 0.02], [x * 0.08, 0.3 + x * 0.12, 0.02 + x * 0.1], 0.01, ALU, SHINY);
-      b.box(0.08, 0.02, 0.06, x * 0.12, 0.3 + x * 0.12, 0.02 + x * 0.1, 0x1a1a1a);
-    }
     b.blob(0.035, 0.03, 0.025, 0, 0.95, f - 0.12, 0xfff6e0, { lamp: 1, rough: 0.15 });
     b.blob(0.03, 0.015, 0.012, 0, 0.84, -f - 0.15, 0x6a0a0e, { lamp: 2, rough: 0.2 });
     // sat more upright than on a bicycle
@@ -604,7 +605,8 @@ export function distantRackBike(spec) {
   tube(r, -f, 0.3, 0.02, 0.018);
   tube(r, -f, 0.82, -0.18, 0.018);
   tube(0.3, 0.02, 0.96, -0.225, 0.023);
-  tube(electric ? 0.66 : 0.82, -0.18, 0.85, f - 0.2, 0.023);
+  if (electric) tube(.447, -.045, .71, f - .18, .027);
+  else tube(.82, -.18, .85, f - .2, .023);
   tube(0.3, 0.02, 0.72, f - 0.16, electric ? 0.054 : 0.026);
   const h = electric ? 1.045 : 0.98, z = f - (electric ? 0.27 : 0.24);
   tube(r, f, h, z, 0.025);

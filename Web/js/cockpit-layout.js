@@ -24,21 +24,45 @@ export function drivingPosition(spec, shape) {
   const my = Math.min(y + .132, shape.cabinTop(shape.cabin(mz), 0) - .066);
   return {
     mirror: spec.cargo || spec.noRearGlass ? null : { y: my, z: mz },
+    // Hinge beside the driver's seat. Grip distance measured along the lever.
+    brake: { x: .101, y: hip + .182, z: seat.z + .038, grip: .165 },
     seat, wheel, eye: { x, y, z }, top, floor, low, pickup, electric, rear: spec.zRear,
     dashY: y - rise, dashZ: z + .646, width: c.beltX - .042
   };
 }
 
+const ease = t => t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t);
+const contact = .68;
+export const leverAngle = t => .154 + .446 * ease((t - contact) / (1 - contact));
+
+// The brakes respond immediately in the driving simulation. Even a tap
+// finishes one short pull. Reapplying during the return reverses it.
+export function brakeMotion() {
+  let t = 0, pulling = false;
+  return (active, held, dt) => {
+    if (!active) {
+      pulling = false;
+      return t = 0;
+    }
+    if (held) pulling = true;
+    if (pulling) {
+      t = Math.min(1, t + dt / .405);
+      if (t === 1) pulling = false;
+    } else t = Math.max(0, t - dt / .365);
+    return t;
+  };
+}
+
 // Let the rim slide through the fingers near either lock. The two
 // grips travel in the steering column's plane, including its rake.
-export function seatedDriver({ seat, wheel, floor, low }) {
+export function seatedDriver({ seat, wheel, floor, low, brake }) {
   const sn = Math.sin(wheel.tilt), cs = Math.cos(wheel.tilt);
   const pose = {
     hip: [0, 0, 0], shoulder: [0, .505, low ? -.092 : -.05],
     foot: [.113, floor - seat.y + .084, low ? .775 : .66], seatKnees: true,
-    hand: [wheel.r, wheel.y - seat.y, wheel.z - seat.z], hands: [[], []], handAxes: [[], []], handRoll: -.255, grip: [0, -cs, -sn]
+    hand: [wheel.r, wheel.y - seat.y, wheel.z - seat.z], hands: [[], []], handAxes: [[], []], handRoll: -.42, grip: [0, -cs, -sn]
   };
-  return angle => {
+  return (angle, pull = 0) => {
     const a = Math.max(-.53, Math.min(.53, angle));
     for (let i = 0; i < 2; i++) {
       const t = (i ? Math.PI - .072 : .072) + a;
@@ -50,6 +74,26 @@ export function seatedDriver({ seat, wheel, floor, low }) {
       axis[0] = Math.sin(t);
       axis[1] = -Math.cos(t) * cs;
       axis[2] = -Math.cos(t) * sn;
+    }
+    pose.reach = pose.open = 0;
+    if (pull > 0) {
+      const h = pose.hands[1], axis = pose.handAxes[1];
+      const phase = pull / contact;
+      const t = ease(phase), arc = t * (1 - t) * 4;
+      const lift = leverAngle(pull), y = Math.sin(lift), z = Math.cos(lift);
+      // Clear the rim towards the driver before reaching down. The
+      // return arc always ends on the *current* steering tangent.
+      h[0] += (brake.x - seat.x - h[0]) * t - .039 * arc;
+      h[1] += (brake.y - seat.y + brake.grip * y - h[1]) * t + .038 * arc;
+      h[2] += (brake.z - seat.z + brake.grip * z - h[2]) * t - .067 * arc;
+      const turn = ease((phase - .16) / .76);
+      axis[0] *= 1 - turn;
+      axis[1] += (y - axis[1]) * turn;
+      axis[2] += (z - axis[2]) * turn;
+      const scale = 1 / Math.hypot(...axis);
+      for (let j = 0; j < 3; j++) axis[j] *= scale;
+      pose.reach = turn;
+      pose.open = ease(phase / .33) * ease((1 - phase) / .28);
     }
     return pose;
   };

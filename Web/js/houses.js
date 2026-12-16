@@ -7,6 +7,7 @@ import { Fn, attribute, float, vec2, vec3, log2, color, fract, floor, abs, clamp
 import { bumpNormal, cityUniforms, filteredPulse, menorahNodes } from './tsl-materials.js';
 import { localReflections } from './street-reflections.js';
 import { houseGlass } from './house-glass.js';
+import { houseSign, fasciaHeight } from './house-signs.js';
 import { postbox } from './postbox.js';
 import { gutterRun, installGutters, selectGutters } from './house-gutters.js';
 import { BLOCK, BRICK, LATTICE, cladding, roofFinish, stepFinish, walkFinish } from './house-finishes.js';
@@ -71,6 +72,7 @@ const lawnLevel = (x, z) => groundHeight(x, z) + LAWN_Y;
 // how far up a house's wall the uphill lawn may reach on a sloping lot
 const UPHILL = 0.7, DOWNHILL = 0.8, BANKED = 1.5;
 import { LIFT } from './ground-lifts.js';
+import { forecourtAt } from './wheel-support.js';
 import { drivewayCuts } from './driveway-cuts.js';
 import { curbCuts, squareYards, yardSquares } from './yards.js';
 const STUCCO = [0xe6dcc4, 0xd7cbb0, 0xc9bfa8, 0xe9e2d2];
@@ -274,8 +276,10 @@ function drivewaysRead(x0, z0, x1, z1) {
   return ready;
 }
 function paved(x, z, any) {
+  const key = Math.floor(x / 20) * 100000 + Math.floor(z / 20);
+  if (forecourtAt(x, z)) return true;
   const sq = driveSquares.get(squareKey(x, z));
-  const l = sq && sq.cells && sq.cells.get(Math.floor(x / 20) * 100000 + Math.floor(z / 20));
+  const l = sq && sq.cells && sq.cells.get(key);
   if (!l) return false;
   for (const { rings, x0, z0, x1, z1, drive } of l) {
     if (x < x0 || x > x1 || z < z0 || z > z1 || !(any || drive) || !inRing(rings[0], x, z)) continue;
@@ -1297,10 +1301,17 @@ function entryTop(x, z, y = Infinity) {
 }
 // whether (x, z) is on a flight of steps or a landing within a step of feet at `y`: where the survey's outline of the
 // house reaches out past its walls as they're drawn, over the steps beside it, someone on them walks on (controllers.js)
-function onEntryStair(x, z, y = Infinity) {
+export function entryStair(x, z, y = Infinity) {
   const l = stepCells.get(Math.floor(x / 8) * 100000 + Math.floor(z / 8));
-  if (l) for (const c of l) if (c.walk.stair && entryTopAt(c, x, z, false) <= y + STEP_UP) return true;
-  return false;
+  if (l) for (const c of l) {
+    if (!c.walk.stair) continue;
+    const top = entryTopAt(c, x, z, false);
+    if (top !== -Infinity && top <= y + STEP_UP) return c.walk;
+  }
+  return null;
+}
+function onEntryStair(x, z, y = Infinity) {
+  return !!entryStair(x, z, y);
 }
 
 function addBox(c, p, ux, uz, len, dep, y0, y1, rgb, facing = 0, taper = 0) {
@@ -1549,6 +1560,7 @@ function buildHouses(records, addresses = null, { quiet = false, streamed = fals
   const lamps = [], entryColors = [];  // x, y, z, yaw and, on desktop, the casing colour
   const channels = [];
   const mailboxes = [], postLabels = []; // x, y, z, yaw: a mailbox on a post at the curb, out front of a newer house (knockdowns.js)
+  const shopMounts = [];
   const entrySolids = []; // the porches', stoops' and steps' boxes, solid to a car (main.js adds them as they're built)
 
   wallMaterial ||= createHouseWallMaterial();
@@ -2123,6 +2135,24 @@ function buildHouses(records, addresses = null, { quiet = false, streamed = fals
       }
     }
     rects.forEach((R, k) => { frames[k] = roofOf(hc, R, roofSpecs[k]); });
+    if (r.outlet) {
+      const { wing } = r.outlet;
+      const quad = (a, b, d, e, paint) => sQuad(c, a, b, d, e, lin(paint));
+      if (wing && rects[wing.rect]) {
+        const S = sideOf(rects[wing.rect], wing.side), t = S.L - wing.inset;
+        const centre = P(S.au + S.du * t, S.av + S.dv * t);
+        shopMounts.push(houseSign(r.outlet, centre, wn(S), 2 * Math.min(t, wing.inset),
+          g + fh, g + wallEave(wing.rect, wing.side), null, quad));
+      } else if (door && !garage) {
+        const { Q, doorT, N, segLen, deckY, kR, porch, S } = layout;
+        // A low gable can take a little more cloth above the door.
+        // Clear both sloping ends and stop below the attic sill.
+        const edge = Math.abs(doorT - S.L / 2) + r.outlet.width / 2;
+        const rise = Math.max(0, Math.min(.38, gableAt(kR, door.side, edge) - .12));
+        shopMounts.push(houseSign(r.outlet, Q(doorT, 0), N, segLen, deckY,
+          g + wallEave(kR, door.side) + rise, porch, quad));
+      }
+    }
     const firstGutter = channels.length;
     const gutterPaint = richHomes && (id(34) < .78 ? trimRGB : lin(id(35) < .57 ? 0x676966 : 0xedece6));
     rects.forEach((R, k) => {
@@ -2326,8 +2356,11 @@ function buildHouses(records, addresses = null, { quiet = false, streamed = fals
         const yb = porch.yb, yf = ph + 0.05;
         const e0 = Q(t0 - 0.3, 0), e1 = Q(t1 + 0.3, 0), f0 = Q(t0 - 0.3, pd + 0.3), f1 = Q(t1 + 0.3, pd + 0.3);
         sQuad(c, [e0.x, yb, e0.z], [e1.x, yb, e1.z], [f1.x, yf, f1.z], [f0.x, yf, f0.z], hc.shade);
-        fQuad(c, [f0.x, yf, f0.z], [f1.x, yf, f1.z], [f1.x, yf - 0.2, f1.z], [f0.x, yf - 0.2, f0.z], trimRGB);
-        for (const [e, f] of [[e0, f0], [e1, f1]]) fQuad(c, [e.x, yb, e.z], [f.x, yf, f.z], [f.x, yf - 0.2, f.z], [e.x, yb - 0.2, e.z], trimRGB);
+        // A lettered fascia stays with its roof when the fine trim is culled.
+        const lettered = r.outlet && !r.outlet.wing;
+        const fascia = lettered ? sQuad : fQuad, drop = lettered ? fasciaHeight(porch, deckY) : .2;
+        fascia(c, [f0.x, yf, f0.z], [f1.x, yf, f1.z], [f1.x, yf - drop, f1.z], [f0.x, yf - drop, f0.z], trimRGB);
+        for (const [e, f] of [[e0, f0], [e1, f1]]) fascia(c, [e.x, yb, e.z], [f.x, yf, f.z], [f.x, yf - drop, f.z], [e.x, yb - drop, e.z], trimRGB);
         // railings round the deck, open at the steps
         if (fh >= 0.4 && id(23) < 0.85) {
           const rail = (p, q) => {
@@ -2702,6 +2735,7 @@ function buildHouses(records, addresses = null, { quiet = false, streamed = fals
     group.userData.mailboxes = { meshes: meshes.filter(Boolean), sites };
   }
   group.userData.entrySolids = entrySolids;
+  if (shopMounts.length) group.userData.shopMounts = shopMounts;
 
   if (plates.length) {
     plateMaterial ||= createPlateMaterial();

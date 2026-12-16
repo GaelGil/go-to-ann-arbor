@@ -191,6 +191,11 @@ function michiganLeague(B, T) {
     K.face(e, 0, e.L, Y(1.2), Y(EAVE), 0.01, BRICK_LEAGUE, B.brick);
     T.ebox(e, -0.05, e.L + 0.05, Y(1.1), Y(1.35), 0, 0.15, LIME);
     T.ebox(e, -0.05, e.L + 0.05, Y(4.8), Y(5.1), 0, 0.15, LIME);
+    if (e.L > 3.2) {
+      const [x, y, z] = K.P(e, e.L / 2, Y(4.95), .15);
+      B.signBands.push({ x, y, z, nx: e.nx, nz: e.nz, continuous: true,
+        height: .285, width: e.L - .4, light: true });
+    }
     T.ebox(e, -0.15, e.L + 0.15, Y(12.6), Y(13.0), 0, 0.25, LIME);
     for (let u = 0.25; u < e.L - 0.1; u += 0.5) T.ebox(e, u - 0.09, u + 0.09, Y(12.4), Y(12.6), 0, 0.18, LIME);
     T.ebox(e, -0.3, e.L + 0.3, Y(13.0), Y(EAVE), 0, 0.45, LIME);
@@ -500,6 +505,12 @@ function museumOfArt(B, T) {
         T.ebox(e, 0.5, e.L - 0.5, Y(2.9), Y(3.0), 0, 0.12, MA_MULLION);
         const out = 3.2;
         T.ebox(e, 2, e.L - 6, Y(5.0), Y(FH - 0.2), 0, out, MA_PANEL);
+        // The café is on the museum's south wing. Carry its name on
+        // the cantilever, clear of the door and all the glass fins.
+        if (e.az > 485) {
+          const [x, y, z] = K.P(e, e.L * .5 - 2, Y(5.77), out + .012);
+          B.signBands.push({ tenant: 'UMMA Cafe', x, y, z, nx: e.nx, nz: e.nz, height: .75, width: 6, light: true });
+        }
         for (let y = 6.5; y < FH - 0.5; y += 1.5) K.face(e, 2, e.L - 6, Y(y), Y(y + 0.04), out + 0.01, MA_JOINT);
         for (let u = 2 + 3; u < e.L - 6; u += 3) K.face(e, u, u + 0.04, Y(5.0), Y(FH - 0.2), out + 0.01, MA_JOINT);
         K.face(e, 4, e.L - 8, Y(8.6), Y(11.0), out + 0.02, GLASS, B.glass);
@@ -624,6 +635,9 @@ function hatcher(B, T) {
   }
   box(c, 30.7, 15.4, 15.64, 0.5, 1.32, LIME_DARK);
   box(c, 30.4, 15.64, 17.17, -0.1, 1.04, stone);
+  // Put the inscription on the stone frieze facing the Diag.
+  const [x, y, z] = K.P(e, c, Y(16.16), 1.04);
+  B.signBands.push({ tenant: 'Hatcher Graduate Library', x, y, z, nx: e.nx, nz: e.nz, height: .96, width: 21, light: true });
   box(c, 30.98, 16.7, 16.96, 0.6, 1.45, LIME);
   box(c, 30.55, 17.12, 17.4, -0.1, 1.22, LIME_DARK);
   const out = [{ s: front, maxY: Y(17.4) }];
@@ -1101,6 +1115,10 @@ function ktTools(B, T) {
       T.ebox(e, a + 0.4, b, y + 3.1, y + 3.25, 0, 0.12, wood);
       for (let u = a + 1.2; u < b - 0.3; u += 0.8) face(e, u - 0.03, u + 0.03, y + 3.25, y + 3.75, 0.05, wood);
       T.ebox(e, a, b, y + 3.75, y + 4.35, 0, 0.16, wood);
+      // The type sits on the wood above the transom lights, even
+      // where the sidewalk climbs along the level shopfront.
+      const [x, yy, z] = P(e, (a + b) / 2, y + 4.05, .16);
+      B.signBands.push({ x, y: yy, z, nx: e.nx, nz: e.nz, width: bw - .7, height: .51 });
       T.ebox(e, a - 0.05, b + 0.05, y + 4.35, y + 4.5, 0, 0.3, wood);
     }
   };
@@ -1144,6 +1162,14 @@ function kerrytown(B, T) {
       if (e.L < 2.6) continue;
       // the shopfronts, then each floor's windows
       if (street && e.L > 5.5 && free(e.L / 2)) shopfront(e, 0.6, e.L - 0.6, Y(lift + 0.15), Math.round(e.ax));
+      if (!street && !back) {
+        // Across the masonry between the arched heads and the next
+        // storey's stone sills on Kingsley and Fourth.
+        const bottom = floors[0][1] + lift + .6, top = floors[1][0] - .16;
+        const [x, y, z] = K.P(e, e.L / 2, Y((bottom + top) / 2), .012);
+        if (top - bottom > .24) B.signBands.push({ x, y, z, nx: e.nx, nz: e.nz,
+          width: e.L - .6, height: Math.min(.54, top - bottom), light: brick === KT_BRICK.corner, continuous: true });
+      }
       const pitch = back ? 4.2 : 2.9;
       const n = Math.max(1, Math.floor((e.L - 1.2) / pitch)), off = (e.L - n * pitch) / 2 + pitch / 2;
       for (let f = 0; f < floors.length; f++) {
@@ -1540,6 +1566,56 @@ function districtLibrary(B, T) {
 // cream concrete base with its lobby glass and the deep cantilevered canopy over the entrance on William)
 const TP_GLASS = [0.3, 0.55, 0.58];
 const TP_MULL = [0.6, 0.64, 0.64];
+// Continue the tower glazing through the lobby. Fit a whole number
+// of panes between the piers, with the same seams in the reflected
+// street, the lit rooms and the metalwork in front of the glass.
+function plazaLobby(B, T, e, Y) {
+  const inset = 1.5, length = e.L - 2 * inset, n = Math.round(length / 1.5);
+  const along = Math.sign(Math.abs(e.tx) > Math.abs(e.tz) ? e.tx : e.tz);
+  const u = k => inset + k * length / n;
+  const P = (k, y) => [e.ax + e.tx * u(k) + e.nx * .055, y, e.az + e.tz * u(k) + e.nz * .055];
+  const bottom = Y(.3), top = Y(3.8), frame = [.14, .16, .16];
+  const glass = B.plaza;
+  B.quad(glass, P(0, bottom), P(n, bottom), P(n, top), P(0, top), [.21, .35, .38]);
+  for (const [k, y] of [[0, -1], [n, -1], [n, 0], [0, -1], [n, 0], [0, 0]])
+    glass.windows.push(k * 1.5 * along, y * 3.05);
+
+  const bar = (a, b, lo, hi, d = .118, color = frame) => T.ebox(e, a, b, lo, hi, .04, d, color);
+  for (let k = 0; k <= n; k++) bar(u(k) - .042, u(k) + .042, bottom, top);
+  bar(u(0), u(n), top - .074, top + .024, .145);
+  bar(u(0), u(n), bottom - .07, bottom + .125, .155, SLATE);
+  // The east shop and the William St entrance under the long canopy.
+  // Fit the threshold to the sidewalk at each door on this sloping lot.
+  const shop = e.nx > .96;
+  if (!shop && e.nz < .96) return;
+  const k = Math.round(n * (shop ? .36 : .5)), mid = u(k);
+  const [x, , z] = P(k, 0), sill = groundHeight(x, z) + LIFT.slab;
+  const head = Math.min(top - .23, sill + 2.31);
+  if (head - sill < 1.98) return;
+  bar(u(0), u(n), head, head + .088);
+  bar(mid - 1.1, mid + 1.1, sill - .025, sill + .043, .18, TP_MULL);
+  bar(mid - 1.06, mid + 1.06, sill + .045, sill + .27, .135, BRONZE);
+  for (const side of [-1, 1]) {
+    const jamb = mid + 1.06 * side;
+    bar(jamb - .05, jamb + .05, sill, head, .14);
+    const pull = mid + .145 * side;
+    for (const y of [.82, 1.37])
+      T.ebox(e, pull - .024, pull + .024, sill + y - .021, sill + y + .021, .054, .198, BRONZE);
+    T.ebox(e, pull - .018, pull + .018, sill + .74, sill + 1.45, .18, .216, [.78, .63, .36]);
+  }
+  if (shop) {
+    // The projecting lip carries two warm downlights over the threshold.
+    bar(mid - 2.22, mid + 2.22, head + .09, head + .19, .88);
+    bar(mid - 2.23, mid + 2.23, head + .15, head + .185, .89, BRONZE);
+    for (const side of [-1, 1]) {
+      const c = mid + side * .77;
+      T.ebox(e, c - .1, c + .1, head + .081, head + .093, .49, .65, [1, .82, .57], B.lit);
+    }
+    B.signBands.push({ tenant: 'Jasmine', x: e.ax + e.tx * mid, z: e.az + e.tz * mid,
+      y: Y(4.19), nx: e.nx, nz: e.nz, width: 4.16, height: .62, light: true });
+  }
+}
+
 function towerPlaza(B, T) {
   const s = surveyAt(496, 182);
   if (!s) return null;
@@ -1561,8 +1637,7 @@ function towerPlaza(B, T) {
   for (let y = 5 + 3.05; y < h - 1.5; y += 3.05) T.band(r, Y(y - 0.06), Y(y + 0.06), TP_MULL, 0.04);
   for (const e of edgesOf(r)) {
     for (let u = 0.75; u < e.L - 0.3; u += 1.5) T.ebox(e, u - 0.04, u + 0.04, Y(5), Y(h - 1.2), 0, 0.08, TP_MULL);
-    // the lobby's glass behind the base's columns
-    if (e.L > 8) T.ebox(e, 1.5, e.L - 1.5, Y(0.3), Y(3.8), 0.02, 0.06, GLASS, B.glass);
+    if (e.L > 8) plazaLobby(B, T, e, Y);
   }
   T.band(r, Y(4.6), Y(5.1), CONCRETE, 0.4);
   T.walls(r, Y(h - 1.2), Y(h), CONCRETE);
@@ -1624,6 +1699,11 @@ function gandyDancer(B, T) {
         T.ebox(e, u, Math.min(e.L - 0.1, u + w), Y(y), Y(y + h), 0, 0.04 + hash() * 0.05, FIELDSTONE[Math.floor(hash() * 5)]);
       }
     }
+    // A narrow strip of fieldstone above the arches, below the
+    // sandstone belt. The rock faces project by up to 9 cm.
+    if (e.L > 3) B.signBands.push({ nx: e.nx, nz: e.nz,
+      x: e.ax + e.tx * e.L / 2 + e.nx * .09, z: e.az + e.tz * e.L / 2 + e.nz * .09,
+      y: Y(5), width: e.L - .6, height: .49, continuous: true });
     // tall round-arched windows and doors in red sandstone, a sandstone band at their sills and springing
     for (let u = 2; u < e.L - 1.6; u += 3.4) {
       T.earch(e, u, Y(0.9), Y(4.7), 2.2, 0.06, SANDSTONE, B.stone);
@@ -2174,6 +2254,8 @@ function nickelsArcade(B, T) {
     for (let t = -hw + 0.5; t < hw - 0.2; t += 0.5) fe(0.04, 0.1, H(3.55), H(4.5), vm + t - 0.02, vm + t + 0.02, NA_WOOD);
     fe(0, 0.2, H(4.5), H(4.7), v0, v1, NA_TERRA_DARK);
     fe(0, 0.12, H(4.9), H(5.6), vm - hw + 0.3, vm + hw - 0.3, NA_TERRA_DARK);
+    const [x, z] = P(L + .12, vm);
+    B.signBands.push({ x, y: H(5.25), z, nx: F.tx, nz: F.tz, width: 2 * hw - .8, height: .59, light: true });
     for (const [y0, y1] of [[6.0, 8.3], [8.9, 10.0]]) {
       fe(-0.2, -0.18, H(y0), H(y1), vm - hw + 0.25, vm + hw - 0.25, NA_OFFICE, B.aoGlass);
       for (const t of [-hw + 0.25, -hw / 3, hw / 3, hw - 0.25]) fe(-0.2, 0.02, H(y0), H(y1), vm + t - 0.18, vm + t + 0.18, NA_TERRA);
@@ -2204,6 +2286,8 @@ function nickelsArcade(B, T) {
     fw(0, 0.14, gs - 0.3, gs + 0.5, v0, v1, NA_TERRA_DARK);
     fw(0.03, 0.05, gs + 0.5, H(3.3), v0, v1, NA_SHOP, B.glass);
     fw(0, 0.12, H(3.3), H(3.5), v0 - sg * 0.1, v1 + sg * 0.1, NA_TERRA);
+    const [x, z] = P(-.02, vm);
+    B.signBands.push({ x, y: H(4.14), z, nx: -F.tx, nz: -F.tz, width: 2 * hw - .24, height: .63, light: true });
     for (const [y0, y1] of [[5.0, 7.3], [8.1, 10.0]]) {
       for (const o of [-0.5, 0.5]) {
         const c = vm + o * hw, a = c - 0.75, b = c + 0.75;
@@ -4273,10 +4357,11 @@ function buildWalkIns(group, specs = []) {
   return { update, top, roomAt, keepIndoors, shelters, entrances, count: shops.length };
 }
 
-function buildMoreLandmarks(group, colliders, seats = [], walkIns = []) {
+function buildMoreLandmarks(group, colliders, seats = [], walkIns = [], signBands = []) {
   const B = shopBuilder(), T = tools(B), built = [];
   B.seats = seats;
   B.walkIns = walkIns;
+  B.signBands = signBands;
   B.knocks = [];
   B.pave = [];
   for (const [name, make] of MODELS) {

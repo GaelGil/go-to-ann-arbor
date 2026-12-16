@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { buildPosts } from './sports-posts.js';
 import { log } from '../lamp-game.js';
 import { setOnTerrain, drawOver } from './terrain.js';
 import { LIFT } from './ground-lifts.js';
@@ -24,25 +24,6 @@ const FIELDS = [
   // Pioneer's running track, beside Hollway Field to its west (OSM 512165619): a track with grass inside, no field
   { name: 'Pioneer track', at: [-428, 2205.5], axis: [4, 117], trackOnly: true, track: { off: [0, 0], straight: 48.5, inner: 30.7, lanes: 6 } }
 ];
-
-const flat = (g) => { g.deleteAttribute('uv'); return g.index ? g.toNonIndexed() : g; };
-
-// a gooseneck goalpost facing +z (the field): the post behind the end line, the neck forward over it, the crossbar
-// across at 10 ft and the uprights up 10 ft more
-function goalpostGeometry() {
-  const R = 0.085, bar = 3.05, half = 7.11 / 2, up = 3.05 + 6.1;
-  const neck = 1.6;
-  return mergeGeometries([
-    new THREE.CylinderGeometry(R * 1.3, R * 1.4, bar - 0.7, 12).translate(0, (bar - 0.7) / 2, -neck),
-    // the neck, slanting up and forward from the post's top to the crossbar's middle
-    new THREE.CylinderGeometry(R, R * 1.2, Math.hypot(neck, 0.7), 10).rotateX(Math.atan2(neck, 0.7)).translate(0, bar - 0.35, -neck / 2),
-    new THREE.CylinderGeometry(R, R, half * 2, 12).rotateZ(Math.PI / 2).translate(0, bar, 0),
-    new THREE.CylinderGeometry(R * 0.75, R * 0.75, up - bar, 10).translate(-half, (bar + up) / 2, 0),
-    new THREE.CylinderGeometry(R * 0.75, R * 0.75, up - bar, 10).translate(half, (bar + up) / 2, 0),
-    // the padding round the foot of the post
-    new THREE.CylinderGeometry(0.3, 0.3, 1.8, 14).translate(0, 0.9, -neck)
-  ].map(flat));
-}
 
 function createFootballFields(group) {
   group.name = 'FootballFields';
@@ -131,8 +112,8 @@ function createFootballFields(group) {
     for (const s of [-1, 1]) line(s * 47 * YD, -0.5, s * 47 * YD, 0.5, yl, 0.1);
     // the goalposts on the end lines, facing in
     for (const s of [-1, 1]) {
-      const [px, pz] = W(s * HL, 0);
-      posts.push([px, pz, Math.atan2(-s * fx, -s * fz)]);
+      const [x, z] = W(s * (HL + 1.6), 0);
+      posts.push({ x, z, yaw: Math.atan2(-s * fx, -s * fz), lift: Y });
     }
   }
 
@@ -148,19 +129,10 @@ function createFootballFields(group) {
   ground.receiveShadow = true;
   group.add(ground);
 
-  const yellow = new THREE.MeshStandardNodeMaterial({ color: 0xf2cf1d, roughness: 0.45, metalness: 0.2 });
-  const m = new THREE.InstancedMesh(goalpostGeometry(), yellow, posts.length);
-  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1), up = new THREE.Vector3(0, 1, 0);
-  posts.forEach(([x, z, yaw], k) => { q.setFromAxisAngle(up, yaw); m.setMatrixAt(k, m4.compose(v.set(x, Y, z), q, one)); });
-  m.castShadow = true; m.receiveShadow = true;
-  m.userData.cullDistance = 500;
-  m.instanceMatrix.needsUpdate = true;
-  m.computeBoundingSphere();
-  group.add(m);
-
+  const obstacles = buildPosts(group, 'school', posts);
   const lifted = setOnTerrain(group);
   log(`[football] ${FIELDS.filter((F) => !F.trackOnly).length} high school fields, ${posts.length} goalposts, ${pos.length / 9} ground triangles`);
-  return Promise.resolve(lifted).then(() => ({ count: FIELDS.length }));
+  return Promise.resolve(lifted).then(() => ({ count: FIELDS.length, obstacles }));
 }
 
 function buildFootballFields(group) {

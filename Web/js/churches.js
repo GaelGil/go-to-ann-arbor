@@ -5,6 +5,7 @@ import { polygonContains } from './building-collision.js';
 import { cityUniforms } from './tsl-materials.js';
 import { XBOX, TOUCH_DEVICE, TIER } from './device-tier.js';
 import { splitByCell } from './merge-static.js';
+import { namedFront } from './shop-types.js';
 
 // Ann Arbor's churches: the survey's buildings on the city's religious parcels, drawn as churches rather than as
 // windowed blocks. Each is built of one of three materials, picked per building: brick, stone (ashlar) or white
@@ -120,7 +121,7 @@ export function churchLayout(ch) {
   return { rect, hl, hw, roofH, eave, ridge, tw, towerEnd, towerU, hasTower, towerTop, spireH, material, top, postwar };
 }
 
-export function buildChurches(items) {
+export function buildChurches(items, signBands = []) {
   const lean = XBOX || TOUCH_DEVICE || TIER.shadows === false;
   const ARC = lean ? 2 : 4;
   const stone = { pos: [], col: [], pat: [] }, glass = { pos: [], col: [] };
@@ -317,6 +318,12 @@ export function buildChurches(items) {
         if (len < 0.05) continue;
         const tx = dx / len, tz = dz / len, nx = -tz * out, nz = tx * out;
         const F = frameOf(p.x, p.z, tx, tz, nx, nz);
+        // Names of cafés here fit the solid masonry under the sill.
+        const x = (p.x + q.x) / 2, z = (p.z + q.z) / 2;
+        if (len > 3 && namedFront(x, z, nx, nz, len / 2)) {
+          signBands.push({ x, z, nx, nz, width: len - 1, continuous: true, y: sill - .53,
+            height: .46, light: material !== 'brick' && !postwar });
+        }
         const along = Math.abs(tx * ax + tz * az);
         const gableEnd = rect && along < 0.5;
         // a gable end's wall rises to the ridge in the middle

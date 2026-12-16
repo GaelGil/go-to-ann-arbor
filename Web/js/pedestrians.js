@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { fitStep, soleLift } from './step-contact.js';
 import {
   Fn,
   If,
@@ -11,11 +12,13 @@ import {
   attribute,
   instanceIndex,
   attributeArray,
+  cameraPosition,
   dFdx,
   dFdy,
   time,
   normalLocal,
   varying,
+  uniform,
   vertexStage,
   cross,
   normalize,
@@ -32,6 +35,7 @@ import {
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 import { portrait, sculptHead } from './portrait.js';
+import { drivingHand } from './driving-hands.js';
 import { bumpNormal } from './surface-tile.js';
 import { hairSurface, jacket, sleeve, trousers, collar, bag, shoe } from './wardrobe.js';
 import { addCollar, addStraps, addFingers, grasp, jacketFold, trouserFold, sleeveFold } from './tailoring.js';
@@ -619,15 +623,16 @@ const _geometryCache = new Map();
  * pose), skin (two bones & the weight of the second, part id), extra (girth direction, u along the loft) and the
  * femaleDelta & hairDelta morph targets.
  */
-function buildPersonGeometry(detail = 1) {
-  if (_geometryCache.has(detail)) return _geometryCache.get(detail);
+function buildPersonGeometry(detail = 1, driving = false) {
+  const key = driving ? 'driver' : detail;
+  if (_geometryCache.has(key)) return _geometryCache.get(key);
   const hi = detail > 0;
   const close = detail === 1;
   const keep = (row, flagIndex) => close || row[flagIndex] === 1;
   const B = new BodyBuilder();
   const nTorso = close ? 24 : hi ? 12 : 8;
   const nLeg = close ? 12 : hi ? 8 : 6;
-  const nArm = close ? 12 : hi ? 8 : 6;
+  const nArm = driving ? 22 : close ? 12 : hi ? 8 : 6;
   const nHand = close ? 8 : 4;
   const nHead = close ? 40 : hi ? 20 : 8;
   const nShoe = close ? 12 : 6;
@@ -679,7 +684,9 @@ function buildPersonGeometry(detail = 1) {
     shF.x *= side;
     const at = (sh, d, ox, oz) => sh.clone().addScaledVector(dir, d).add(new THREE.Vector3(side * ox, 0, oz));
     const sleeve = [];
-    for (const r of ARM) {
+    const cut = driving ? [...ARM.slice(0, -1), [.548, .036, .033, 0, 0],
+      [.553, .034, .031, 0, 0], [.555, .031, .028, 0, 0], [.551, .026, .024, 0, 0]] : ARM;
+    for (const r of cut) {
       if (!keep(r, 5)) continue;
       const [d, rx, rz, ox, oz] = r;
       const c = at(shM, d, ox, oz);
@@ -693,6 +700,10 @@ function buildPersonGeometry(detail = 1) {
     }
     B.loft(sleeve, PART.ARM, { capStart: true, capEnd: true });
 
+    if (driving) {
+      B.geometries.push(drivingHand(side, LIMB.grip[k], PART.HAND));
+      return;
+    }
     const hand = [];
     const twist = -side * HAND_TWIST;
     for (const r of HAND) {
@@ -810,7 +821,7 @@ function buildPersonGeometry(detail = 1) {
   });
 
   const geo = B.build();
-  _geometryCache.set(detail, geo);
+  _geometryCache.set(key, geo);
   return geo;
 }
 
@@ -848,13 +859,16 @@ const qrot = (q, v) => v.add(cross(q.xyz, cross(q.xyz, v).add(v.mul(q.w))).mul(2
  * the near LOD (`detail = 1`) adds fine procedural facial/jacket/shoe detail per body part in the fragment stage,
  * while the far LOD (`detail = 0`) shades its part colours directly in the vertex stage.
  */
-function createPersonMaterial(pose, detail = 1) {
+function createPersonMaterial(pose, detail = 1, driver = uniform(new THREE.Vector4(0, 0, 0, -1))) {
   const mat = new THREE.MeshStandardNodeMaterial({ metalness: 0 });
   const base = int(instanceIndex).mul(STRIDE);
   const info = pose.element(base.add(STRIDE - 1)); // seed, female (+ style flags: STYLE), girth, hair
   // Lamp: female is the 1s bit of info.y, wearing maize or Michigan blue the 2s, dressed casually (no tailored jacket
   // whatever the hash says) the 4s; pedestrian-system.js sets the flags by where and when each one's out
   const femaleOf = fract(info.y.mul(0.5)).mul(2.0);
+  // Only the driver's hands have a grip as their primary bone. Store
+  // their skin shading in the unused body-shape channel.
+  const fitted = detail === 1 ? step(BONE.GRIP_L - .5, attribute('skin', 'vec4').x) : float(0);
 
   mat.positionNode = Fn(() => {
     const skin = attribute('skin', 'vec4');
@@ -867,7 +881,7 @@ function createPersonMaterial(pose, detail = 1) {
     const variant = attribute('hairDelta', 'vec3');
     const p = attribute('position', 'vec3')
       .add(vec3(extra.x, 0.0, extra.y).mul(info.z.sub(1.0).mul(hair.add(grip).oneMinus())))
-      .add(attribute('femaleDelta', 'vec3').mul(femaleOf))
+      .add(attribute('femaleDelta', 'vec3').mul(femaleOf).mul(fitted.oneMinus()))
       .add(variant.mul(detail ? mix(headShape, hood, isCollar).mul(grip.oneMinus()) : hairAmount))
       .toVar();
     const noPack = isPack.mul(hasPack.oneMinus());
@@ -887,11 +901,24 @@ function createPersonMaterial(pose, detail = 1) {
     const qb = pose.element(ib);
     const tb = pose.element(ib.add(1));
     // The second transform of a hand is enabled only while grasping a bar.
-    const w = skin.z.mul(grip.mul(step(.001, tb.w).oneMinus()).oneMinus());
+    const weight = skin.z.mul(grip.mul(step(.001, tb.w).oneMinus()).oneMinus());
+    const w = detail === 1 ? mix(weight, driver.w.mul(step(BONE.GRIP_R - .5, skin.x)), fitted) : weight;
     const other = detail === 1 ? mix(n, extra, grip) : n;
     const shape = detail === 1 ? mix(p, variant, grip) : p;
     normalLocal.assign(normalize(mix(qrot(qa, n), qrot(qb, other), w)));
-    return mix(qrot(qa, p).mul(ta.w).add(ta.xyz), qrot(qb, shape).mul(tb.w).add(tb.xyz), w);
+    const world = mix(qrot(qa, p).mul(ta.w).add(ta.xyz), qrot(qb, shape).mul(tb.w).add(tb.xyz), w);
+    if (detail !== 1) return world;
+    // Looking down through one's own collar exposed the inside of
+    // the jacket. Hide the torso and head only for that eye, leaving
+    // the limbs intact and a full driver for shadows and other players.
+    const inside = step(0, driver.w).mul(step(length(cameraPosition.sub(driver.xyz)), .32));
+    const limb = isLeg.add(isShoe).add(isArm).add(isHand);
+    // Tuck the sleeve caps behind the lens. The first four rings
+    // are bound to the chest so this stays fixed as the driver looks
+    // around. Leave the elbow, forearm and grip in their real pose.
+    const shoulder = isArm.mul(smoothstep(1.37, 1.45, posAttr.y)).mul(inside);
+    const tucked = world.add(qrot(qa, vec3(0, -.104, -.218)).mul(shoulder));
+    return mix(tucked, driver.xyz, inside.mul(limb.oneMinus()));
   })();
 
   const skinAttr = attribute('skin', 'vec4');
@@ -996,7 +1023,7 @@ function createPersonMaterial(pose, detail = 1) {
     vertexStage(
       vec4(
         mix(mix(mix(mix(mix(coatCol, legsCol, isLeg), upperCol, isShoe), skinCol, max(isHand, isHead)), hairCol, isHairPart), packCol, isPack),
-        mix(mix(tailored, sneaker, isShoe), bald, max(isHead, isHairPart))
+        mix(mix(mix(tailored, sneaker, isShoe), bald, max(isHead, isHairPart)), fitted, isHand)
       )
     ),
     'vPersonPartA'
@@ -1014,7 +1041,8 @@ function createPersonMaterial(pose, detail = 1) {
   const style = mix(mix(legsCol, skinCol, step(1.18, posAttr.y)), features, isHead);
   const accent = mix(style, vec3(lane(31), lane(47), info.w), hairId);
   const held = step(.001, pose.element(base.add(int(skinAttr.y).mul(2)).add(1)).w);
-  const across = mix(accent, attribute('hairDelta', 'vec3').mul(held), isHand);
+  const handDetail = mix(attribute('hairDelta', 'vec3').mul(held), attribute('femaleDelta', 'vec3'), fitted);
+  const across = mix(accent, handDetail, isHand);
   const vPartC = varying(vertexStage(vec4(across, partId)), 'vPersonPartC');
   const vCut = varying(vertexStage(vec4(hood, quilt, maizeBlue, hasPack)), 'vPersonCut');
   const sleeveAxis = abs(posAttr.x).sub(.185).sub(float(1.43).sub(posAttr.y).mul(.14));
@@ -1022,7 +1050,7 @@ function createPersonMaterial(pose, detail = 1) {
   const strandCoords = vec3(extraAttr.x, extraAttr.z, posAttr.y);
   const bind = mix(mix(posAttr, armCoords, isArm), strandCoords, hairId);
   const shell = isArm.add(isPart(PART.BODY)).add(isCollar);
-  const finish = roughnessVal.sub(shell.mul(quilt).mul(.145));
+  const finish = roughnessVal.sub(shell.mul(quilt).mul(.145)).sub(fitted.mul(handDetail.z).mul(.29));
   const vLocal = varying(vertexStage(vec4(bind, finish)), 'vPersonLocal');
 
   const fabric = Fn(() => {
@@ -1058,7 +1086,12 @@ function createPersonMaterial(pose, detail = 1) {
         const nail = smoothstep(1.09, .75, oval).mul(smoothstep(-.034, -.04, g.z));
         const joint = smoothstep(.018, .002, g.y.sub(.035).abs()).mul(smoothstep(-.012, -.026, g.z));
         const tint = hand.mul(joint.mul(vec3(.043, -.14, -.117)).add(1));
-        outCol.assign(mix(tint, colA.mul(vec3(1.18, 1.22, 1.22)).add(vec3(.076, .028, .025)), nail.mul(.78)));
+        const plate = colA.mul(vec3(1.14, 1.23, 1.24)).add(vec3(.074, .033, .026));
+        const regular = mix(tint, plate, nail.mul(.78));
+        const warm = colA.mul(g.y.mul(vec3(.033, -.17, -.14)).add(1)).mul(.93);
+        const cuticle = g.z.mul(g.z.oneMinus()).mul(.73);
+        const fittedSkin = mix(warm, plate, smoothstep(.35, .96, g.z)).mul(g.x).mul(cuticle.oneMinus());
+        outCol.assign(mix(regular, fittedSkin, param0));
       })
       .ElseIf(abs(pId.sub(PART.COLLAR)).lessThan(.5), () => {
         outCol.assign(collar(q, colA, colB, param0, vCut, dx, dy, px, height));
@@ -1099,19 +1132,31 @@ class PersonCrowd {
       // texture fetched by texel; without that the buffer is bound as a plain vertex attribute and every
       // `pose.element(i)` ignores its index, so each vertex skins from whatever vec4 shares its vertex number.
       const pose = attributeArray(maxCount * STRIDE, 'vec4').setPBO(true).toReadOnly();
-      const mesh = new THREE.Mesh(buildPersonGeometry(detail), createPersonMaterial(pose, detail));
+      // Head position and right hand opening. Negative w outside a car.
+      const driver = uniform(new THREE.Vector4(0, 0, 0, -1));
+      const mesh = new THREE.Mesh(buildPersonGeometry(detail), createPersonMaterial(pose, detail, driver));
       mesh.name = detail === 1 ? 'PeopleNear' : detail ? 'PeopleMiddle' : 'PeopleFar';
       mesh.count = 1; // one (degenerate) person until warm-up finishes, so the pipelines compile up front
       mesh.frustumCulled = false;
       mesh.castShadow = Boolean(castShadow && detail > 0);
       mesh.receiveShadow = true;
       mesh.matrixAutoUpdate = false;
-      return { pose, mesh, count: 0, max: maxCount, hasZero: true };
+      return { pose, mesh, driver, count: 0, max: maxCount, hasZero: true };
     });
     this.meshes = this.lods.map((l) => l.mesh);
   }
 
-  begin() {
+  begin(driver = null) {
+    // Only the player's one-person mesh switches. Keep crowds, walking
+    // and handlebars on their ordinary relaxed/grasping geometry.
+    if (driver || this.driving) {
+      const l = this.lods[0];
+      if (this.driving !== !!driver) {
+        this.driving = !!driver;
+        l.mesh.geometry = buildPersonGeometry(1, this.driving);
+      }
+      l.driver.value.w = driver ? driver.open : -1;
+    }
     for (const l of this.lods) l.count = 0;
   }
 
@@ -1119,6 +1164,10 @@ class PersonCrowd {
     const l = this.lods.length === 1 || distance <= Math.min(11, this.farDistance) ? this.lods[0]
       : distance <= this.farDistance ? this.lods[1] : this.lods[2];
     if (l.count >= l.max) return;
+    if (this.driving) {
+      const h = rig.headPosition, view = l.driver.value;
+      view.set(h.x, h.y, h.z, view.w);
+    }
     l.pose.value.array.set(rig.pose, l.count * STRIDE * 4);
     l.count++;
   }
@@ -1445,7 +1494,7 @@ class PersonRig {
     this.pelvisYaw = this.pelvisRoll = this.spreadF = this.thighSplit = this.arm = this.headTurn = this.bank = this.lean = 0;
     this.pelvisTilt = 0.025;
     this.diving = false;
-    this.phase = 0;
+    this.phase = this.stepLength = 0;
     for (const foot of this.feet) {
       this.restPoint(foot, x, z, yaw, _v);
       foot.px = _v.x;
@@ -1794,6 +1843,8 @@ class PersonRig {
       }
     }
 
+    if (this.stepLength && speed > .2) f = Math.max(f, Math.min(1.9, speed / (2 * this.stepLength)));
+
     // Advance the cycle: feet lift off when their phase passes the duty factor, land when it wraps
     const prev = this.phase;
     this.phase = (this.phase + f * dt) % 1;
@@ -1994,6 +2045,7 @@ class PersonRig {
     }
     foot.ty = ground(owner, foot.tx, foot.tz);
     foot.tyaw = yawPred + foot.side * GAIT.toeOut;
+    if (this.soleFloor) fitStep(foot, s, this.soleFloor, owner?.stairAt);
 
     const stepScale = smooth(0.15, 1.35, this.speed);
     const fStrike = GAIT.heelStrike * g * (1 - run * (0.52 + 0.36 * sprint));
@@ -2035,7 +2087,10 @@ class PersonRig {
     const stepLen = Math.hypot(drx, drz);
     const liveRun = smooth(1.8, 3.2, this.speed) * run;
     const runClear = lerp(0.18, 0.28, sprint) * (1 - 0.45 * this.back) * s;
-    const stepChange = Math.max(0, foot.ty - foot.lground) * 1.15 + Math.max(0, foot.lground - foot.ty) * 0.25;
+    const rise = foot.ty - foot.lground;
+    const stepChange = this.soleFloor
+      ? Math.min(.19 * s, Math.max(0, rise) * .75 + Math.max(0, -rise) * .25)
+      : Math.max(0, rise) * 1.15 + Math.max(0, -rise) * .25;
     const walkClear = (0.022 + 0.036 * Math.min(1, stepLen / (0.8 * s))) * s;
     const walkBump = 0.72 * Math.sin(Math.PI * Math.pow(w, 0.72)) + 0.28 * Math.sin(Math.PI * w);
     const runBump = Math.sin(Math.PI * Math.pow(w, 0.68)) * (1 - 0.22 * w2);
@@ -2558,11 +2613,10 @@ class PersonRig {
       // a foot set down on (or swung up over) something far higher than the hips, as when wading out of the river onto
       // a bank or bulkhead a metre up, is held at a high step under them until the body has climbed up after it,
       // rather than folding the leg up past the face
-      const ankleCap = _hip.y - ANKLE_REACH_UP * s * (1 - run); // (a sprinter's heel folds up behind to the hips)
-      const ankle = this.solveLeg(i, _hip, _target.set(foot.ax, Math.min(foot.ay, ankleCap), foot.az), footYaw);
-      const sign = i === 0 ? 1 : -1;
-      kneeSplit += sign * ((_knee.x - this.x) * sinY + (_knee.z - this.z) * cosY);
-      ankleSplit += sign * ((ankle.x - this.x) * sinY + (ankle.z - this.z) * cosY);
+      // Allow the bent knee on the higher stair to come closer to
+      // the hip while the other leg reaches for the next tread.
+      const ankleCap = _hip.y - (this.stepLength ? .13 : ANKLE_REACH_UP) * s * (1 - run); // (a sprinter's heel folds up behind to the hips)
+      let ankle = this.solveLeg(i, _hip, _target.set(foot.ax, Math.min(foot.ay, ankleCap), foot.az), footYaw);
       let pitch = foot.pitch;
       const toe = foot.toe;
       if (foot.swing || (this.wasAirborne && airB > 0.05)) {
@@ -2580,6 +2634,17 @@ class PersonRig {
           pitch = lerp(pitch, airNatural, airB * airClear);
         }
       }
+      if (this.soleFloor && airB < .05) {
+        const lift = soleLift(ankle, footYaw, pitch, toe, s, this.soleFloor);
+        if (lift > .006 && lift < .48) {
+          _target.copy(ankle);
+          _target.y = Math.min(ankleCap, ankle.y + lift);
+          ankle = this.solveLeg(i, _hip, _target, footYaw);
+        }
+      }
+      const sign = i === 0 ? 1 : -1;
+      kneeSplit += sign * ((_knee.x - this.x) * sinY + (_knee.z - this.z) * cosY);
+      ankleSplit += sign * ((ankle.x - this.x) * sinY + (ankle.z - this.z) * cosY);
       this.writeFoot(i, ankle, qY(_qa, footYaw).multiply(qX(_q, pitch)), toe);
     }
     this.thighSplit = clampAbs(0.62 * (kneeSplit / (THIGH * s)) + 0.38 * (ankleSplit / (0.62 * s)), 1.35);
@@ -2700,7 +2765,7 @@ class PersonRig {
    * Riding a bicycle: `root` (Object3D) is the bike frame (pose in its parent's space, e.g. the scene), `crank` the
    * pedal crank angle. Seat, bars and bottom bracket in the frame's space (metres, +Z forward).
    */
-  ride(root, crank, { seat, bars, gripHalf = .22, sweep = 0, bracket, crankLength = .17 }) {
+  ride(root, crank, { seat, bars, gripHalf = .22, sweep = 0, bracket, crankLength = .17 }, mount = null) {
     const s = this.s;
     this.gait = 0;
     this.run = 0;
@@ -2712,28 +2777,40 @@ class PersonRig {
 
     // Pelvis on the saddle, leaning forward; chest further forward, head up looking ahead
     const reach = this.reachBars(.42, .2, gripHalf, bars.y - seat.y - .055 * s, bars.z - seat.z - .03);
-    qX(_qPelvis, .42 + reach).premultiply(_qRoot);
-    toWorld(_pelvis.set(0, seat.y + 0.055 * s, seat.z + 0.03));
+    const body = mount?.body || _qRoot;
+    const pitch = mount ? lerp(mount.pitch, .42 + reach, mount.seated) : .42 + reach;
+    qX(_qPelvis, pitch).premultiply(body);
+    if (mount) _pelvis.copy(mount.hip);
+    else toWorld(_pelvis.set(0, seat.y + 0.055 * s, seat.z + 0.03));
     this.writeBone(BONE.PELVIS, _qPelvis, _pelvis);
     _qChest.copy(_qPelvis).multiply(qX(_q, 0.2));
     this.writeBone(BONE.CHEST, _qChest, this.jointFrom(BONE.PELVIS, BONE.CHEST, _qPelvis, _pelvis, _chest));
-    _qa.copy(_qRoot).multiply(qX(_q, -0.12));
+    _qa.copy(body).multiply(qX(_q, mount ? lerp(.13, -.12, mount.seated) : -.12));
     this.jointFrom(BONE.CHEST, BONE.HEAD, _qChest, _chest, _v);
     this.writeBone(BONE.HEAD, _qa, _v);
     this.headPosition = (this.headPosition || new THREE.Vector3()).copy(_v);
     this.headQuaternion = (this.headQuaternion || new THREE.Quaternion()).copy(_qa);
 
+    if (mount) mount.fitHelmet(this);
     // Hands on the grips (elbows out & down, the arms' front kept towards the bike's front), feet on the pedals
     // (knees over the feet)
-    _fwd.set(0, 0, 1).applyQuaternion(_qRoot);
+    _fwd.set(0, 0, 1).applyQuaternion(body);
     this.yaw = Math.atan2(_fwd.x, _fwd.z);
     for (let i = 0; i < 2; i++) {
       const side = SIDES[i];
       this.jointFrom(BONE.CHEST, LIMB.upperArm[i], _qChest, _chest, _shoulder);
       toWorld(_target.set(side * gripHalf, bars.y, bars.z));
-      _pole.set(side * 0.6, -1, -0.4).applyQuaternion(_qRoot);
+      if (mount) {
+        _target.lerp(mount.hands[i], 1 - mount.hold[i]);
+        _target.sub(_shoulder).clampLength(0, (UPPER_ARM + FOREARM + .055) * s).add(_shoulder);
+      }
+      _pole.set(side * 0.6, -1, -0.4).applyQuaternion(body);
       this.limb(LIMB.upperArm[i], LIMB.forearm[i], _shoulder, _target, UPPER_ARM * s, (FOREARM + 0.07) * s, _pole, _fwd, side * ARM_BIND_ABDUCTION);
-      this.grip(i, _target, _across.set(1, 0, side * sweep).applyQuaternion(_qRoot));
+      _across.set(1, 0, side * sweep).applyQuaternion(_qRoot);
+      if (mount && mount.hold[i] < 1) {
+        _across.lerp(_v.set(1, 0, 0).applyQuaternion(mount.body), 1 - mount.hold[i]);
+      }
+      this.grip(i, _target, _across);
 
       // pedals go round bottom, back, top, front as `crank` grows (pedalling forwards)
       const a = crank + (i === 0 ? 0 : Math.PI);
@@ -2744,8 +2821,11 @@ class PersonRig {
       _target.set(side * 0.1, bracket.y - Math.cos(a) * crankLength, bracket.z - Math.sin(a) * crankLength).sub(_v2);
       toWorld(_target);
       this.jointFrom(BONE.PELVIS, LIMB.thigh[i], _qPelvis, _pelvis, _hip);
-      const ankle = this.solveLeg(i, _hip, _target, this.yaw);
-      this.writeFoot(i, ankle, _qa.copy(_qRoot).multiply(qX(_q, footPitch)), 0);
+      if (mount) _target.lerp(mount.ankles[i], 1 - mount.on[i]);
+      const ankle = this.solveLeg(i, _hip, _target, this.yaw, mount?.knees[i]);
+      _qa.copy(_qRoot).multiply(qX(_q, footPitch));
+      if (mount) _qa.slerp(mount.feet[i], 1 - mount.on[i]);
+      this.writeFoot(i, ankle, _qa, 0);
     }
   }
 
@@ -2848,29 +2928,42 @@ class PersonRig {
       // (each hand where `hands` puts it when it's given: both on a golf club's grip, golf-play.js)
       const hd = p.hands?.[i];
       toWorld(hd ? _target.set(hd[0], hd[1], hd[2]) : _target.set(side * p.hand[0], p.hand[1], p.hand[2] - (p.grip ? 0 : .05)));
+      // The wheel and door pull may be out of reach while standing
+      // up. Keep the wrist attached as the hand lets go.
+      if (p.ankles && p.grip) {
+        _target.sub(_shoulder).clampLength(0, (UPPER_ARM + FOREARM + .045) * s).add(_shoulder);
+      }
       _pole.set(side * 0.6, -1, -0.4).applyQuaternion(_qRoot);
       this.limb(LIMB.upperArm[i], LIMB.forearm[i], _shoulder, _target, UPPER_ARM * s, (FOREARM + 0.07) * s, _pole, _fwd, side * ARM_BIND_ABDUCTION);
       if (p.grip) {
         // A turning steering wheel presents a different tangent to each palm.
         if (p.handAxes) _across.fromArray(p.handAxes[i]);
         else _across.set(p.grip[0], side * p.grip[1], side * p.grip[2]);
-        this.grip(i, _target, _across.applyQuaternion(_qRoot), p.handRoll);
+        const roll = i === 1 && p.reach ? p.handRoll - p.reach * .8 : p.handRoll;
+        this.grip(i, _target, _across.applyQuaternion(_qRoot), roll);
       }
 
-      // feet on the pegs or the deck, flat, the knees ahead of them
-      toWorld(_target.set(side * p.foot[0], ankleY + (p.footOffsets?.[i] ?? 0), p.foot[2] - 0.03));
+      // Over a door sill each foot has its own target. Riders keep a
+      // symmetric stance on the pegs or deck.
+      if (p.ankles) toWorld(_target.fromArray(p.ankles[i]));
+      else toWorld(_target.set(side * p.foot[0], ankleY + (p.footOffsets?.[i] ?? 0), p.foot[2] - 0.03));
       this.jointFrom(BONE.PELVIS, LIMB.thigh[i], _qPelvis, _pelvis, _hip);
       // (Lamp: the knees ahead and up of the seat as the seat itself is turned, not level ahead in the world: tipped
       // far back on a swing, a level pole bent them backwards)
-      const ankle = this.solveLeg(i, _hip, _target, this.yaw, p.seatKnees ? _seatKnee.set(0, 0.6, 1).applyQuaternion(_qRoot) : null);
-      this.writeFoot(i, ankle, _qa.copy(_qRoot), 0);
+      const knee = p.knees ? _seatKnee.fromArray(p.knees[i]) : p.seatKnees ? _seatKnee.set(0, .6, 1) : null;
+      const ankle = this.solveLeg(i, _hip, _target, this.yaw, knee?.applyQuaternion(_qRoot));
+      _qa.copy(_qRoot);
+      if (p.footTurns) _qa.multiply(qY(_q, p.footTurns[i]));
+      this.writeFoot(i, ankle, _qa, 0);
       // Save the solved soles for the nearby contact pass. A person
       // sitting at a fixed bench has no walking-foot trajectory.
       if (p.footOffsets) {
         const feet = this.seatedFeet ??= [{}, {}];
         const foot = feet[i];
         foot.px = ankle.x; foot.py = ankle.y - .08 * s; foot.pz = ankle.z;
-        foot.pitch = 0; foot.yaw = this.yaw; foot.contact = 1;
+        foot.pitch = 0;
+        foot.yaw = this.yaw + (p.footTurns?.[i] || 0);
+        foot.contact = p.contacts?.[i] ?? 1;
       }
     }
   }

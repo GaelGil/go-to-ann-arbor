@@ -4669,20 +4669,16 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       held.splice(i, 1);
     }
   }
-  function takeCar(x, z, reach, wears = null) {
-    let best = null, bestD = reach;
-    for (const v of cars) {
-      if (!v.edge) continue;
-      const d = Math.hypot(v.x - x, v.z - z);
-      if (d < bestD) { bestD = d; best = v; }
-    }
-    if (!best) return null;
-    const v = best;
+  function takeCar(x, z, reach, wears = null, selected = null) {
+    const v = selected || nearestCar(x, z, reach);
+    if (!v?.edge) return null;
+    const distance = Math.hypot(v.x - x, v.z - z);
+    if (distance >= reach) return null;
     v.ride = null;
     const taken = {
       kind: v.bodyType, hex: takeColor.setRGB(v.paint[0], v.paint[1], v.paint[2]).getHex(), style: v.style, deco: v.deco || 0,
       ...(v.rack ? { rack: v.rack, bikeHex: v.bikeHex, bike: v.bike } : {}),
-      x: v.x, z: v.z, yaw: v.yaw + (v.yawOffset || 0), speed: v.speed, distance: bestD
+      x: v.x, y: v.ay ?? rideHeight(v), z: v.z, yaw: v.yaw + (v.yawOffset || 0), speed: v.speed, distance
     };
     // Lamp: and the trailer it tows, as it's swung now
     if (v.trailer) Object.assign(taken, { trailer: v.trailer, thex: takeColor.setRGB(...v.trailerPaint).getHex(), tyaw: v.tr.yaw });
@@ -4787,11 +4783,18 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     return v;
   }
 
-  // The nearest traffic car's distance, to choose between it and what else is near
-  function nearestCar(x, z, reach) {
-    let bestD = Infinity;
-    for (const v of cars) if (v.edge) bestD = Math.min(bestD, Math.hypot(v.x - x, v.z - z));
-    return bestD <= reach ? bestD : null;
+  // Keep the actual choice. A second search by distance alone could
+  // take the car behind the player or the one under the bridge.
+  function nearestCar(x, z, reach, weigh = null) {
+    let best = null, score = Infinity;
+    for (const v of cars) {
+      if (!v.edge) continue;
+      const d2 = (v.x - x) ** 2 + (v.z - z) ** 2;
+      if (d2 >= reach * reach) continue;
+      const s = weigh ? d2 * weigh(v, v.ay ?? rideHeight(v)) ** 2 : d2;
+      if (s < score) { score = s; best = v; }
+    }
+    return best;
   }
 
   return {

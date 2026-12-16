@@ -96,7 +96,7 @@ export function metalwork() {
     g.computeVertexNormals();
     return g;
   }
-  return { face, triangle, box, skin, cap, rod, geometry };
+  return { face, triangle, box, skin, cap, rod, geometry, get count() { return pos.length / 3; } };
 }
 
 // A few square centimetres to a metre of printed detail. One atlas

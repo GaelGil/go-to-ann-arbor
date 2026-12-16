@@ -100,7 +100,9 @@ function createGroundShade(group, { colliders, peds, near = null }) {
         let rad = SIZE[k.kind];
         if (k.kind === 'tree') rad = Math.min(3.4, Math.max(1.2, (k.height || 8) * 0.24));
         if (rad == null) rad = Math.min(0.9, Math.max(0.3, k.r || 0.4));
-        if (n < MAX_ROUND) blob(round, n++, k.x, lift(k.x, k.z), k.z, rad * 2, (k.kind === 'bench' ? rad * 1.1 : rad * 2), k.yaw || 0);
+        const footprint = k.loose && col.obb;
+        if (n < MAX_ROUND) blob(round, n++, k.x, lift(k.x, k.z), k.z,
+          footprint ? footprint.hx * 2 : rad * 2, footprint ? footprint.hz * 2 : rad * (k.kind === 'bench' ? 1.1 : 2), k.yaw || 0);
       } else if (col.polygon?.outer && col.maxX - col.minX < 300 && col.maxZ - col.minZ < 300 && quads < MAX_BAND_QUADS) {
         // along the foot of the walls, outward
         const made = bandOf(col);
@@ -160,7 +162,7 @@ function createGroundShade(group, { colliders, peds, near = null }) {
     laid = false;
   }
 
-  return { group, update, dispose() { plane.dispose(); bandGeo.dispose(); round.material.dispose(); band.material.dispose(); } };
+  return { group, update, invalidate() { cx = Infinity; }, dispose() { plane.dispose(); bandGeo.dispose(); round.material.dispose(); band.material.dispose(); } };
 }
 
 export { createGroundShade };

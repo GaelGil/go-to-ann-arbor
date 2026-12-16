@@ -2,9 +2,10 @@ import * as THREE from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { asset, log, random } from '../lamp-game.js';
 import { groundHeight } from './terrain.js';
-import { blockAt } from './city-config.js';
-import { LIFT } from './ground-lifts.js';
-import { fitRacks, STAND_GAP } from './rack-layout.js';
+import { blockLift } from './wheel-support.js';
+import { loosePose, launch, tumble } from './bike-motion.js';
+import { fitRacks, apart, STAND_GAP } from './rack-layout.js';
+import { cycleStations, fixture, standGeometry } from './cycle-station.js';
 import { MOTO_SPECS, buildMotoGeometry, distantRackBike, createMotoMaterial } from './motorcycles.js';
 
 // Lamp: Ann Arbor's bike racks where OpenStreetMap has them (data/bike-racks.json, Assets/Tools/build-bike-racks.py),
@@ -24,41 +25,13 @@ const BIKE_PAINTS = MOTO_SPECS.bicycle.paints;
 
 const hash = (a, b) => { const v = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453; return v - Math.floor(v); };
 
-// Parked wheels sit on the actual slab, a hand's width above the asphalt.
-function bikeFloor(x, z) {
-  const b = blockAt(x, z);
-  return groundHeight(x, z) + (b ? b.lawn ? LIFT.lawn : LIFT.slab : 0);
-}
-
-function restBike(slot) {
+// Parked wheels sit on the actual slab. Match the grade at both tyres.
+function restBike(slot, floor) {
   const axle = MOTO_SPECS[slot.kind].axle;
   const dx = Math.sin(slot.yaw) * axle, dz = Math.cos(slot.yaw) * axle;
-  const front = bikeFloor(slot.x + dx, slot.z + dz), rear = bikeFloor(slot.x - dx, slot.z - dz);
+  const front = floor(slot.x + dx, slot.z + dz), rear = floor(slot.x - dx, slot.z - dz);
   slot.y = (front + rear) / 2 + 0.002;
   slot.pitch = Math.atan2(rear - front, 2 * axle);
-}
-
-// one stand: a bent tube, an inverted U across local x, on the ground at the origin
-function standGeometry() {
-  const parts = [], r = 0.025, w = 0.34, h = 0.84;
-  for (const x of [-w, w]) parts.push(new THREE.CylinderGeometry(0.078, 0.085, 0.04, 8).translate(x, 0.022, 0));
-  const tube = (x0, y0, x1, y1) => {
-    const len = Math.hypot(x1 - x0, y1 - y0);
-    const g = new THREE.CylinderGeometry(r, r, len, 6, 1, true);
-    g.rotateZ(-Math.atan2(x1 - x0, y1 - y0));
-    g.translate((x0 + x1) / 2, (y0 + y1) / 2, 0);
-    parts.push(g);
-  };
-  tube(-w, 0, -w, h - 0.12);
-  tube(w, 0, w, h - 0.12);
-  // the bend over the top, in four pieces
-  let px = -w, py = h - 0.12;
-  for (let k = 1; k <= 4; k++) {
-    const a = Math.PI - (k / 4) * Math.PI, x = Math.cos(a) * w, y = h - 0.12 + Math.sin(a) * 0.12;
-    tube(px, py, x, y);
-    px = x; py = y;
-  }
-  return mergeGeometries(parts.map((g) => g.toNonIndexed()));
 }
 
 // The shackle wraps around the frame's top tube and the stand. Each
@@ -73,53 +46,47 @@ function lockGeometry() {
   return mergeGeometries([shackle, body]);
 }
 
-// one dock post: a dark pillar with a lit band near its top, its face toward local +x where the bike's wheel goes in
-function dockGeometry() {
-  const post = new THREE.BoxGeometry(0.22, 0.95, 0.3).translate(0, 0.475, 0);
-  const cap = new THREE.BoxGeometry(0.26, 0.06, 0.34).translate(0, 0.98, 0);
-  const lock = new THREE.BoxGeometry(0.16, 0.14, 0.16).translate(0.17, 0.46, 0);
-  return mergeGeometries([post, cap, lock].map((g) => g.toNonIndexed()));
-}
-
-function createBikeRacks(group, data, colliders, trees) {
+function createBikeRacks(group, data, colliders, trees, paved) {
+  const bikeFloor = (x, z) => groundHeight(x, z) + blockLift(x, z, paved);
+  const dockFloor = (x, z) => bikeFloor(x, z) + .024;
+  const obstacles = [];
   group.name = 'BikeRacks';
   const list = data?.racks || [];
   const racks = [];
-  let standCount = 0, dockCount = 0;
+  let standCount = 0;
   for (let i = 0; i + 4 < list.length; i += 5) {
     const [x, z, yaw, n, kind] = list.slice(i, i + 5);
     const dock = kind === 1;
     racks.push({ x, z, yaw, n, dock, g: bikeFloor(x, z) });
-    if (dock) dockCount += n; else standCount += n;
+    if (!dock) standCount += n;
   }
 
   fitRacks(racks, colliders, trees);
   // the stands and dock posts, every one in town (one draw each)
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(0, 0, 0, 'YXZ');
   const pos = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1);
-  const steel = new THREE.MeshStandardNodeMaterial({ color: 0x9ea4a9, metalness: 0.7, roughness: 0.38 });
+  const steel = new THREE.MeshStandardNodeMaterial({ vertexColors: true, metalness: 0.54, roughness: 0.38 });
   const stands = new THREE.InstancedMesh(standGeometry(), steel, Math.max(1, standCount));
-  const docks = new THREE.InstancedMesh(dockGeometry(), new THREE.MeshStandardNodeMaterial({ color: 0x2c3238, metalness: 0.3, roughness: 0.55 }), Math.max(1, dockCount));
-  stands.castShadow = docks.castShadow = true;
-  stands.receiveShadow = docks.receiveShadow = true;
-  let si = 0, di = 0;
+  stands.castShadow = stands.receiveShadow = true;
+  stands.userData.keepArrays = true; // both feet of a tipping rack
+  let si = 0;
   // each rack's slots: where a bike would stand, its heading, and whether one's there
   for (const [r, rack] of racks.entries()) {
-    rack.g = bikeFloor(rack.x, rack.z);
+    const floor = rack.dock ? dockFloor : bikeFloor;
+    rack.g = floor(rack.x, rack.z);
     const gap = rack.dock ? DOCK_GAP : STAND_GAP;
     const sx = Math.sin(rack.yaw), sz = Math.cos(rack.yaw);
     rack.slots = [];
     for (let k = 0; k < rack.n; k++) {
-      const u = (k - (rack.n - 1) / 2) * gap, x = rack.x + sx * u, z = rack.z + sz * u, g = bikeFloor(x, z);
-      const rise = bikeFloor(x + sz * 0.34, z - sx * 0.34) - bikeFloor(x - sz * 0.34, z + sx * 0.34);
-      q.setFromEuler(e.set(0, rack.yaw, Math.atan2(rise, 0.68)));
-      m4.compose(pos.set(x, g - 0.02, z), q, one);
+      const u = (k - (rack.n - 1) / 2) * gap, x = rack.x + sx * u, z = rack.z + sz * u;
       if (rack.dock) {
-        docks.setMatrixAt(di++, m4);
         // the e-bike in front of its post, its front wheel in the lock; most docks are full
-        if (hash(r * 7.1 + k, 3.3) < 0.8) rack.slots.push({ x: x + sz * 0.95, z: z - sx * 0.95, yaw: rack.yaw - Math.PI / 2, kind: 'ebike', hex: FLEET, lean: 0 });
+        if (hash(r * 7.1 + k, 3.3) < 0.8) rack.slots.push({ x: x + sz * 0.95, z: z - sx * 0.95, yaw: rack.yaw - Math.PI / 2, kind: 'ebike', hex: FLEET, lean: 0, dock: k });
       } else {
-        stands.setMatrixAt(si++, m4);
+        const left = floor(x - sz * .34, z + sx * .34), right = floor(x + sz * .34, z - sx * .34);
+        q.setFromEuler(e.set(0, rack.yaw, Math.atan2(right - left, .68)));
+        m4.compose(pos.set(x, (left + right) * .5, z), q, one);
+        const first = rack.slots.length;
         // a bicycle locked to either side of the stand, now and then
         for (const side of [-1, 1]) {
           if (hash(r * 3.7 + k * 1.3, side) > 0.32) continue;
@@ -128,38 +95,20 @@ function createBikeRacks(group, data, colliders, trees) {
           rack.slots.push({ x: x + sx * side * 0.24, z: z + sz * side * 0.24, yaw: head, kind: 'bicycle',
             hex: BIKE_PAINTS[Math.floor(hash(r * 1.9 + k, side * 5.3) * BIKE_PAINTS.length)], lean: (reverse ? side : -side) * 0.06, side });
         }
+        const end = rack.slots.length;
+        obstacles.push(fixture(stands, si++, m4, rack.yaw, 'rack', .37, .044, .87, first < end ?
+          (dx, dz, v) => {
+            for (let j = first; j < end; j++) dislodge(rack.slots[j], dx, dz, v);
+          } : null));
       }
     }
-    for (const slot of rack.slots) restBike(slot);
+    for (const slot of rack.slots) restBike(slot, floor);
   }
   stands.count = si;
-  docks.count = di;
-  stands.userData.fixedCount = docks.userData.fixedCount = true; // (set once: still culled square by square)
+  stands.userData.fixedCount = true;
   stands.computeBoundingSphere();
-  docks.computeBoundingSphere();
-  group.add(stands, docks);
-
-  // the docks' kiosks: a pillar with its screen and a solar panel on a mast, at the row's north or west end
-  const kiosks = [];
-  for (const rack of racks) {
-    if (!rack.dock) continue;
-    const sx = Math.sin(rack.yaw), sz = Math.cos(rack.yaw), u = -((rack.n - 1) / 2) * DOCK_GAP - 1.2;
-    const x = rack.x + sx * u, z = rack.z + sz * u, g = bikeFloor(x, z);
-    const parts = [
-      new THREE.BoxGeometry(0.55, 1.6, 0.4).translate(0, 0.8, 0),
-      new THREE.BoxGeometry(0.06, 1.2, 0.06).translate(0, 2.2, 0),
-      new THREE.BoxGeometry(1.1, 0.04, 0.7).rotateX(-0.35).translate(0, 2.82, 0)
-    ].map((p) => p.rotateY(rack.yaw + Math.PI / 2).translate(x, g, z).toNonIndexed());
-    kiosks.push(...parts);
-    const screen = new THREE.BoxGeometry(0.4, 0.45, 0.02).translate(0, 1.2, 0.21).rotateY(rack.yaw + Math.PI / 2).translate(x, g, z);
-    const lit = new THREE.Mesh(screen, new THREE.MeshStandardNodeMaterial({ color: 0x0d1a24, emissive: 0x2a6f8f, emissiveIntensity: 0.6, roughness: 0.2 }));
-    group.add(lit);
-  }
-  if (kiosks.length) {
-    const kiosk = new THREE.Mesh(mergeGeometries(kiosks), new THREE.MeshStandardNodeMaterial({ color: 0x3d5a80, metalness: 0.3, roughness: 0.5 }));
-    kiosk.castShadow = true;
-    group.add(kiosk);
-  }
+  group.add(stands);
+  cycleStations(group, racks, dockFloor, obstacles, dislodge);
 
   // the bikes near the camera, bicycles and e-bikes, each its own paint: in full detail and casting shadows within
   // NEAR, plainer and shadowless beyond (a few hundred full bikes by the Diag were millions of triangles a pass)
@@ -172,6 +121,7 @@ function createBikeRacks(group, data, colliders, trees) {
     m.visible = false;
     m.frustumCulled = false;
     m.castShadow = detail;
+    if (detail) m.userData.keepArrays = true; // tyre and grip support during a fall
     group.add(m);
     return m;
   };
@@ -190,25 +140,25 @@ function createBikeRacks(group, data, colliders, trees) {
   const near = []; // racks within reach
   const shownSlots = [];
 
-  const fq = new THREE.Quaternion(), fq2 = new THREE.Quaternion(), fax = new THREE.Vector3();
   function draw() {
     const n = { bicycle: [0, 0], ebike: [0, 0] };
     shownSlots.length = 0;
     locks.count = 0;
     for (const rack of near) {
       for (const s of rack.slots) {
-        if (taken.has(s)) continue;
+        if (taken.has(s) || (s.loose && !rack.loose)) continue;
+        if (s.loose && (Math.abs(s.x - camAt.x) > REACH || Math.abs(s.z - camAt.z) > REACH)) continue;
         const far = (s.x - camAt.x) ** 2 + (s.z - camAt.z) ** 2 > NEAR * NEAR ? 1 : 0;
         const m = meshes[s.kind][far], i = n[s.kind][far];
         if (i >= SHOWN) continue;
-        if (s.fly) m4.compose(pos.set(s.x, s.fly.y, s.z), s.fly.q, one);
+        if (s.fly || s.rest) loosePose(m4, s);
         else {
-          e.set(s.down ? 0 : s.pitch, s.yaw, s.lean);
+          e.set(s.pitch, s.yaw, s.lean);
           q.setFromEuler(e);
-          m4.compose(pos.set(s.x, s.down ? bikeFloor(s.x, s.z) + 0.26 : s.y, s.z), q, one);
+          m4.compose(pos.set(s.x, s.y, s.z), q, one);
         }
         m.setMatrixAt(i, m4);
-        if (!far && s.side && !s.fly && !s.down) {
+        if (!far && s.side && !s.loose) {
           lockMatrix.makeRotationY(s.lean > 0 ? Math.PI : 0);
           lockMatrix.setPosition(0, 0.84, -Math.sign(s.lean) * 0.057);
           locks.setMatrixAt(locks.count++, m4.multiply(lockMatrix));
@@ -231,78 +181,82 @@ function createBikeRacks(group, data, colliders, trees) {
     }
   }
 
-  // the player's car or bike running into parked bikes: each one it meets goes flying ahead of it, tumbling
+  // Dislodged bikes live in the world, independent of the original
+  // rack's visibility, even if they skidded into a different block.
+  const loose = { slots: [], loose: true };
   const flying = new Set();
-  // where the player took a bike from its rack: the bikes locked beside it aren't struck until they've ridden clear
   let tookAt = null;
-  const bodyOf = (ent, mode) => mode === 'car' ? (ent.bike ? [0.45, 1.15] : [1.0, 2.35]) : mode === 'cyclist' ? [0.35, 0.9] : null;
+  function dislodge(s, dx, dz, speed) {
+    if (taken.has(s) || s.fly || s.rest) return;
+    const side = s.side || (random() > .5 ? 1 : -1);
+    fling(s, dx, dz, Math.max(2, speed * .69), side);
+  }
+
+  function fling(s, dx, dz, speed, side) {
+    const wasDown = !!s.rest;
+    if (!wasDown) {
+      s.release?.();
+      s.loose = true;
+      loose.slots.push(s);
+    }
+    const along = Math.min(26, speed * (.76 + random() * .31));
+    const across = side * along * (.17 + random() * .39);
+    const up = Math.min(6, (wasDown ? .48 : .88) + speed * .25);
+    launch(s, dx * along + dz * across, up, dz * along - dx * across);
+    flying.add(s);
+    cue?.('crash', { x: s.x, y: s.y, z: s.z }, Math.min(.68, .15 + speed * .022));
+  }
+
+  // Compare both oriented bodies, including the two wheels extending
+  // in front of and behind the frame. A broadside slide can hit too.
   function strike(ent, mode) {
-    const body = ent && bodyOf(ent, mode), sp = ent?.speed || 0;
-    if (!body || Math.abs(sp) < 2.2) return;
-    const px = ent.position.x, pz = ent.position.z, sn = Math.sin(ent.heading), cs = Math.cos(ent.heading);
-    if (tookAt && Math.hypot(px - tookAt.x, pz - tookAt.z) > 4) tookAt = null;
+    if (!ent || (mode !== 'car' && mode !== 'cyclist')) return;
+    const sn = Math.sin(ent.heading), cs = Math.cos(ent.heading);
+    const vx = sn * ent.speed + (ent.vx || 0), vz = cs * ent.speed + (ent.vz || 0);
+    const speed = Math.hypot(vx, vz);
+    const { x, y, z } = ent.position;
+    if (tookAt && (Math.hypot(x - tookAt.x, z - tookAt.z) > 4 || !ent.bike)) tookAt = null;
+    if (speed < 2.2) return;
+    const rider = mode === 'cyclist' || ent.bike;
+    const body = { x, z, cs, sn, hx: ent.boxW ?? (rider ? .32 : .86), hz: ent.boxL ?? (rider ? .84 : 2.18) };
     let hits = 0;
     for (const rack of near) {
-      if (Math.abs(rack.x - px) > 30 || Math.abs(rack.z - pz) > 30) continue;
+      if (!rack.loose && (Math.abs(rack.x - x) > 30 || Math.abs(rack.z - z) > 30)) continue;
       for (const s of rack.slots) {
-        if (taken.has(s) || s.fly) continue;
-        if (tookAt && Math.hypot(s.x - tookAt.x, s.z - tookAt.z) < 2.5) continue;
-        const g = s.down ? bikeFloor(s.x, s.z) + 0.26 : s.y;
-        if (Math.abs(ent.position.y - g) > 2) continue;
-        const dx = s.x - px, dz = s.z - pz, lx = dx * cs - dz * sn, lz = dx * sn + dz * cs;
-        if (Math.abs(lx) > body[0] + 0.3 || Math.abs(lz) > body[1] + 0.45) continue;
-        const a = Math.abs(sp), side = Math.sign(lx) || 1, across = (0.3 + random() * 0.5) * a * side;
-        const fling = 0.85 + random() * 0.3;
-        e.set(s.down ? 0 : s.pitch, s.yaw, s.lean);
-        const start = new THREE.Quaternion().setFromEuler(e);
-        s.fly = {
-          y: g, vx: sn * sp * fling + cs * across, vz: cs * sp * fling - sn * across, vy: Math.min(8, 1.5 + a * 0.35),
-          q: start, ax: cs * (0.5 + random()), ay: (random() - 0.5) * 1.5, az: -sn * (0.5 + random()), w: Math.min(16, 4 + a * 0.6),
-          bounces: 0, settle: 0, side: random() < 0.5 ? -1 : 1
-        };
-        s.down = false;
-        flying.add(s);
+        if (s.fly || taken.has(s) || (s.loose && !rack.loose)) continue;
+        if (Math.abs(s.x - x) > body.hz + 2 || Math.abs(s.z - z) > body.hz + 2) continue;
+        if (tookAt && Math.hypot(s.x - tookAt.x, s.z - tookAt.z) < 2.6) continue;
+        if (y > s.y + (s.rest ? .12 : .98) || y + 1.29 < s.y) continue;
+        const bike = { cs: Math.cos(s.yaw), sn: Math.sin(s.yaw), hx: s.rest ? .49 : .108, hz: MOTO_SPECS[s.kind].zFront };
+        if (apart(body, s.x, s.z, bike)) continue;
+        const side = Math.sign((s.x - x) * vz - (s.z - z) * vx) || 1;
+        fling(s, vx / speed, vz / speed, speed, side);
         hits++;
-        cue?.('crash', { x: s.x, y: g + 0.5, z: s.z }, Math.min(0.7, 0.2 + a * 0.02));
       }
     }
-    // a bike or two barely slows a car; a bicycle runs into them harder
-    if (hits) ent.speed *= Math.pow(mode === 'cyclist' ? 0.6 : 0.97, hits);
+    if (!hits) return;
+    const keep = Math.pow(rider ? .63 : .976, hits);
+    ent.speed *= keep;
+    if (ent.vx) ent.vx *= keep;
+    if (ent.vz) ent.vz *= keep;
   }
+
+  const stations = racks.filter(r => r.dock);
+  function dockLift(x, z) {
+    for (const r of stations) {
+      if (Math.abs(x - r.x) > 8 || Math.abs(z - r.z) > 8) continue;
+      const sn = Math.sin(r.yaw), cs = Math.cos(r.yaw);
+      const u = (x - r.x) * sn + (z - r.z) * cs, d = (x - r.x) * cs - (z - r.z) * sn;
+      if (d >= -.355 && d <= 2.285 && u >= -r.n / 2 - 1.18 && u <= r.n / 2) return .024;
+    }
+    return 0;
+  }
+  const landingFloor = (x, z) => bikeFloor(x, z) + dockLift(x, z);
   function fly(dt) {
     for (const s of flying) {
-      const f = s.fly;
-      if (f.settle > 0) {
-        // lying down on its side where it came to rest
-        f.settle += dt * 3;
-        e.set(0, s.yaw, f.side * 1.38);
-        fq2.setFromEuler(e);
-        f.q.slerp(fq2, Math.min(1, f.settle * 0.5));
-        f.y += (bikeFloor(s.x, s.z) + 0.26 - f.y) * Math.min(1, dt * 8);
-        if (f.settle >= 2) { s.fly = null; s.down = true; s.lean = f.side * 1.38; flying.delete(s); }
-        continue;
-      }
-      f.vy -= 9.8 * dt;
-      s.x += f.vx * dt; s.z += f.vz * dt; f.y += f.vy * dt;
-      f.q.premultiply(fq.setFromAxisAngle(fax.set(f.ax, f.ay, f.az).normalize(), f.w * dt));
-      const floor = bikeFloor(s.x, s.z) + 0.3;
-      if (f.y < floor) {
-        f.y = floor;
-        if (f.vy < -1.5) {
-          if (++f.bounces === 1) cue?.('thud', { x: s.x, y: f.y, z: s.z }, Math.min(0.6, 0.15 - f.vy * 0.05));
-          f.vy = -f.vy * 0.3; f.vx *= 0.55; f.vz *= 0.55; f.w *= 0.5;
-        } else {
-          f.vy = 0;
-          const k = Math.exp(-dt * 5);
-          f.vx *= k; f.vz *= k; f.w *= Math.exp(-dt * 6);
-          if (Math.hypot(f.vx, f.vz) < 0.25) {
-            // its heading as it lands is the way it now lies
-            fax.set(0, 0, 1).applyQuaternion(f.q);
-            if (Math.hypot(fax.x, fax.z) > 0.2) s.yaw = Math.atan2(fax.x, fax.z);
-            f.settle = 1e-3;
-          }
-        }
-      }
+      const p = meshes[s.kind][0].geometry.attributes.position.array;
+      tumble(s, dt, p, landingFloor, api.confine, cue);
+      if (!s.fly) flying.delete(s);
     }
     draw();
   }
@@ -313,7 +267,7 @@ function createBikeRacks(group, data, colliders, trees) {
     strike(ent, mode);
     if (flying.size) fly(dt);
     regather -= dt;
-    if (regather > 0 || !cam) return;
+    if (!cam || (regather > 0 && Math.abs(camAt.x - cam.x) < 22 && Math.abs(camAt.z - cam.z) < 22)) return;
     regather = 0.5;
     camAt.x = cam.x; camAt.z = cam.z;
     near.length = 0;
@@ -323,46 +277,103 @@ function createBikeRacks(group, data, colliders, trees) {
     draw();
   }
 
-  // A bike thrown off a car's rack (car-bikes.js), at (x, y, z) heading `yaw`, going (vx, vy, vz): it flies and lands
-  // as one struck off a stand does, then lies there to be picked up (the oldest few let go)
-  const loose = { slots: [], loose: true };
+  // A bike thrown off a car (car-bikes.js). Bound the number of
+  // these extra bikes without losing any of the mapped bicycles.
+  const cargo = [];
   function toss(x, y, z, yaw, hex, vx, vy, vz) {
-    const s = { x, z, yaw, lean: 0, kind: 'bicycle', hex, down: false };
-    const a = Math.hypot(vx, vz);
-    s.fly = {
-      y, vx, vz, vy, q: new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw, 0)),
-      ax: random() - 0.5, ay: (random() - 0.5) * 1.5, az: random() - 0.5, w: Math.min(12, 3 + a * 0.5),
-      bounces: 0, settle: 0, side: random() < 0.5 ? -1 : 1
-    };
+    const s = { x, y, z, yaw, pitch: 0, lean: 0, kind: 'bicycle', hex, loose: true };
+    launch(s, vx, vy, vz);
     loose.slots.push(s);
+    cargo.push(s);
     flying.add(s);
-    if (loose.slots.length > 16) { const old = loose.slots.shift(); flying.delete(old); taken.delete(old); }
+    if (cargo.length > 16) {
+      const old = cargo.shift();
+      loose.slots.splice(loose.slots.indexOf(old), 1);
+      flying.delete(old);
+      taken.delete(old);
+    }
     if (!near.includes(loose)) near.push(loose);
     return s;
   }
 
-  // the bike nearest (x, z) within reach, scored by `facing` as the player's other choices are
-  function nearest(x, z, reach, facing = () => 1) {
+  // Pull the front wheel free and turn out of a dock. A bike locked
+  // beside a U sits too close to it to pedal, so centre it in the gap.
+  function mount(s, clear) {
+    let { x, z, yaw } = s;
+    if (!s.rest && s.dock != null) {
+      yaw += Math.PI;
+      x += .27 * Math.sin(yaw); z += .27 * Math.cos(yaw);
+    } else if (!s.rest && s.side) {
+      const step = (STAND_GAP / 2 - .24) * Math.sign(s.lean);
+      x += step * Math.cos(yaw); z -= step * Math.sin(yaw);
+    }
+    if (!clear) return { x, z, yaw };
+    const free = (x, z, reach = 0) => clear(x, z, yaw, s.kind, reach);
+    if (free(x, z)) {
+      // Face away from a wall if the frame fits but there's no
+      // room to roll forward. Test the swept path, not just its end.
+      for (const d of [2, 1.5, .8]) {
+        if (free(x, z, d)) break;
+        if (free(x, z, -d)) { yaw += Math.PI; break; }
+      }
+      return { x, z, yaw };
+    }
+    // A bicycle may have come to rest against a post or a vehicle.
+    for (const d of [.4, -.4, .76, -.76]) {
+      const u = x + Math.cos(yaw) * d, v = z - Math.sin(yaw) * d;
+      if (free(u, v)) return { x: u, z: v, yaw };
+    }
+    return null;
+  }
+
+  function nearest(x, z, reach, facing = () => 1, clear) {
     let best = null, score = Infinity;
     for (const s of shownSlots) {
+      if (s.fly || taken.has(s)) continue;
       const d = Math.hypot(s.x - x, s.z - z);
       if (d >= reach) continue;
       const sc = (d / reach) * facing(s.x, s.z);
-      if (sc < score) { score = sc; best = s; }
+      if (!(sc < score)) continue;
+      const at = mount(s, clear);
+      if (!at) continue;
+      score = sc;
+      best = { slot: s, ...at, d };
     }
-    return best ? { slot: best, x: best.x, z: best.z, yaw: best.yaw, d: Math.hypot(best.x - x, best.z - z) } : null;
+    return best;
   }
 
   // borrow it: gone from its stand, and its look for the player's ride
   function take(slot) {
+    slot.release?.();
     taken.add(slot);
     tookAt = { x: slot.x, z: slot.z };
     draw();
     return { kind: slot.kind, hex: slot.hex, style: 0 };
   }
 
-  log(`[bike racks] ${racks.length - kiosks.length / 3} racks of ${si} stands, ${kiosks.length / 3} e-bike docks by the Diag`);
-  return { update, nearest, take, toss, count: racks.length, spots: racks };
+  // A parked swap or the player's own saved bike can still be
+  // standing in the bay next time. Keep its lock empty on load.
+  function reserve(kind, x, z, active = false) {
+    if (kind !== 'bicycle' && kind !== 'ebike') return;
+    let closest = null, best = .46;
+    for (const r of racks) {
+      if (Math.abs(x - r.x) > 8 || Math.abs(z - r.z) > 8) continue;
+      for (const s of r.slots) {
+        if (s.kind !== kind || s.loose) continue;
+        const d = Math.hypot(x - s.x, z - s.z);
+        if (d < best) { best = d; closest = s; }
+      }
+    }
+    if (!closest) return;
+    closest.release?.();
+    taken.add(closest);
+    if (active) tookAt = { x, z };
+    regather = 0;
+  }
+
+  log(`[bike racks] ${racks.length - stations.length} racks of ${si} stands, ${stations.length} e-bike stations by the Diag`);
+  const api = { update, nearest, take, toss, reserve, dockLift, obstacles, count: racks.length, spots: racks };
+  return api;
 }
 
 async function loadBikeRacks() {
@@ -372,8 +383,8 @@ async function loadBikeRacks() {
   return null;
 }
 
-function buildBikeRacks(group, { data, colliders = [], trees } = {}) {
-  return createBikeRacks(group, data, colliders, trees);
+function buildBikeRacks(group, { data, colliders = [], trees, paved } = {}) {
+  return createBikeRacks(group, data, colliders, trees, paved);
 }
 
 export { buildBikeRacks, loadBikeRacks };

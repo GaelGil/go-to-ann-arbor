@@ -1,7 +1,8 @@
 // A vehicle meets the bole at bumper height, above the flared roots.
 // Keep the planted position and trunk size shared with the tree model.
 export const trunkRadius = tree => tree.kind === 'utility' ? tree.trunk : Math.max(.045, tree.trunk * 1.06);
-export const isTimber = item => item?.kind === 'tree' || item?.kind === 'utility';
+export const hasShaft = item => item?.kind === 'tree' || item?.kind === 'utility' ||
+  item?.kind === 'goalpost' || item?.kind === 'hoop' || item?.kind === 'cycleKiosk';
 
 // Speed in m/s for a 1500 kg car. Keep saplings breakable. Once the
 // trunk is a handspan in radius, a much harder impact is needed.
@@ -49,6 +50,7 @@ export function trunkContact(tree, x, z, body, contact) {
 // terrain along the direction of fall, including the tree's own
 // lean. A steep bank or ledge can leave it propped too high to cross.
 export function fallingLog(tree, floor) {
+  if (tree.fall) return tree.fall();
   if (tree.trunk > .17) return null;
   const stem = tree.stem?.();
   if (!stem?.length) return null;

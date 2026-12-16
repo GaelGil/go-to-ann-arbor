@@ -66,7 +66,7 @@ function createSecondPlayer({ scene, colliders, share, beside, map = null, kept 
     // out of a car on the move or the helicopter in the air: on foot as the get-out button does it (thrown out, or a
     // jump); into something else, what was left goes on without them rather than stopping dead
     const jump = was !== 'person' ? cm.exitJump() : null;
-    if (jump && next === 'person') { getInOrOut(); return; }
+    if ((jump || was === 'car') && next === 'person') { getInOrOut(); return; }
     const { x, y, z } = here.position, heading = here.heading;
     const far = Math.hypot(there.position.x - x, there.position.z - z) > 40;
     cm.setMode(next);
@@ -89,7 +89,7 @@ function createSecondPlayer({ scene, colliders, share, beside, map = null, kept 
     const choice = cm.enterOrExit();
     if (choice?.swing) { cm.boardSwing(choice.swing); return; }
     if (!choice || choice.sit) return;
-    cm.setMode(choice.mode);
+    cm.setMode(choice.mode, choice.exit);
     if (choice.jump) cm.bailOut(choice.jump);
     pad.reset();
   }

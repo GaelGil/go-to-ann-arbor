@@ -102,6 +102,7 @@ function createParkingStructures(group, data) {
   group.name = 'ParkingStructures';
   const S = data?.structures || [];
   const colliders = [], footprints = [], stalls = [], built = [], launches = [];
+  const signBands = [];
   const stripes = [], stops = [], fixtures = [], heads = [], ribSets = [];
   const bucket = new Map(), CELL = 64;
   let floors = 0;
@@ -235,6 +236,10 @@ function createParkingStructures(group, data) {
       // inward: the outline's winding decides which side is in
       const dx = (b.x - a.x) / L, dz = (b.z - a.z) / L, mx = (a.x + b.x) / 2, mz = (a.z + b.z) / 2;
       const inSide = polygonContains(poly, mx - dz * 0.6, mz + dx * 0.6) ? 1 : -1;
+      // The first unbroken panel above the open vehicle entrances.
+      const nx = dz * inSide, nz = -dx * inSide;
+      if (L > 3) signBands.push({ x: mx + nx * (.11 - INSET), z: mz + nz * (.11 - INSET),
+        nx, nz, y: deckY(1) - .045, width: L - .6, height: .54, continuous: true, light: true, tolerance: 1.25 });
       for (let k = 1; k <= topK; k++) {
         const y = deckY(k);
         parts.push(painted(edgeBox(a.x, a.z, b.x, b.z, y - SLAB - 0.1, y + PARAPET, 0.22, INSET * inSide), PAINT.spandrel));
@@ -537,7 +542,7 @@ function createParkingStructures(group, data) {
     return !!list && list.some((r) => x >= r.minX && x <= r.maxX && z >= r.minZ && z <= r.maxZ && polygonContains(r.poly, x, z));
   };
   log(`[parking structures] ${built.length} structures, ${floors} floors, ${stalls.length} cars parked in them`);
-  return { count: built.length, colliders, footprints, stalls, launches, top, ceiling, inside };
+  return { count: built.length, colliders, footprints, stalls, launches, top, ceiling, inside, signBands };
 }
 
 async function buildParkingStructures(group) {

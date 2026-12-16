@@ -20,9 +20,9 @@ KX = math.pi / 180 * A / math.sqrt(1 - E2 * math.sin(phi) ** 2) * math.cos(phi)
 KY = math.pi / 180 * A * (1 - E2) / (1 - E2 * math.sin(phi) ** 2) ** 1.5
 xz = lambda lon, lat: ((lon - LON0) * KX, -(lat - LAT0) * KY)
 
-# the e-bike docks by the Diag: [x, z, yaw, docks]; on the walks by the Diag's south-east corner (East University),
-# its west end on State St, and the north side by the Graduate Library and North University
-DOCKS = [[872, 226, 0, 10], [766, 247, math.pi / 2, 8], [840, 402, 0, 8]]
+# The Diag's east and west walks and the plaza by Hatcher Library.
+# Keep rollout clear of the two large trunks and the library walls.
+DOCKS = [[870.4, 226, 0, 10], [767.8, 252.4, math.pi / 2, 8], [855.9, 324.7, .64, 8]]
 
 geom = {}
 gpath = os.path.join(REF, 'osm-racks-geom.json')
@@ -67,6 +67,14 @@ for e in json.load(open(os.path.join(REF, 'osm-racks.json')))['elements']:
             L = math.hypot(bx - ax, bz - az)
             if L > best:
                 best, yaw = L, math.atan2(bx - ax, bz - az)
+    # The covered row by Simpson Dr is inside a solid hospital wing
+    # in the city model. Use the street end of that wing.
+    if e['type'] == 'node' and e['id'] == 12160502427:
+        x, z, yaw = 1464, -355, math.pi / 2
+    # Long covered rack inside the north-campus wing. Use the
+    # courtyard between the paths, parallel to the adjacent row.
+    if e['type'] == 'node' and e['id'] == 6797081647:
+        x, z, yaw = 2637, -1086, 0
     racks += [round(x, 1), round(z, 1), round(yaw, 2), stands, 0]
 
 out = os.path.join(ROOT, 'Web/data/bike-racks.json')

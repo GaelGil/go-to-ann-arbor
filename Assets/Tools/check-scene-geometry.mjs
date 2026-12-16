@@ -15,7 +15,7 @@ import { Y, back, edge, ends, entrance, platformTop, stationPlan, west, east } f
 import { anchorFrame, seatContacts } from '../../Web/js/park-ground.js';
 import { PAD_LIFT, parkPavilions, pavilionIndex, pavilionRoofs } from '../../Web/js/pavilion-sites.js';
 import { BUS_DOORS, DRIVER, RIDER, WHEEL, busDriver, coachView, fleetNumber } from '../../Web/js/bus-layout.js';
-import { drivingPosition, seatedDriver, driverView } from '../../Web/js/cockpit-layout.js';
+import { brakeMotion, drivingPosition, leverAngle, seatedDriver, driverView } from '../../Web/js/cockpit-layout.js';
 import { laneField, SIZE as LANE_PIXELS, TILE, WIDTH } from '../../Web/js/lane-field.js';
 import { stepSuspension, treeStrike } from '../../Web/js/car-suspension.js';
 import { treeGive, trunkContact, trunkRadius, fallingLog, followTrunk, poseLog, rideLogs } from '../../Web/js/tree-contact.js';
@@ -37,6 +37,7 @@ const { eaveModel, gutterRun, installGutters, selectGutters } = await import('..
 const { postbox } = await import('../../Web/js/postbox.js');
 const { carFittings, electricBody } = await import('../../Web/js/coachwork.js');
 const { cockpitModel } = await import('../../Web/js/cockpit-model.js');
+const { PersonCrowd } = await import('../../Web/js/pedestrians.js');
 const { multiRange } = await import('../../Web/js/multi-range.js');
 const { canopy, shopAwning } = await import('../../Web/js/shop-awning.js');
 const { corniceGeometry, facadeTrim } = await import('../../Web/js/facade-trim.js');
@@ -935,9 +936,50 @@ function reflectedLanes() {
   assert.ok(pixel(90, 1.5, 2) > 54);
 }
 
+function driverHands() {
+  const driver = new PersonCrowd(1, { farDistance: Infinity });
+  const mesh = driver.meshes[0], walk = mesh.geometry;
+  driver.begin({ open: 1 });
+  const g = mesh.geometry, n = g.attributes.position.count;
+  assert.notEqual(g, walk);
+  assert.equal(driver.lods[0].driver.value.w, 1);
+  // In each pose each hand should be one closed surface. Count the
+  // two windings of every edge, including the thumb and finger webs.
+  const v = new THREE.Vector3();
+  for (const bone of [15, 16]) {
+    const edges = new Set(), index = g.index.array;
+    let vertices = 0, faces = 0;
+    for (let i = 0; i < n; i++) {
+      if (g.attributes.skin.getX(i) !== bone) continue;
+      vertices++;
+      assert.equal(g.attributes.skin.getY(i), bone);
+      for (const name of ['normal', 'extra']) close(v.fromBufferAttribute(g.attributes[name], i).length(), 1);
+      for (const name of ['position', 'hairDelta']) assert.ok(v.fromBufferAttribute(g.attributes[name], i).length() < .13);
+    }
+    for (let i = 0; i < index.length; i += 3) {
+      if (g.attributes.skin.getX(index[i]) !== bone) continue;
+      faces++;
+      for (let j = 0; j < 3; j++) {
+        const a = index[i + j], b = index[i + (j + 1) % 3];
+        assert.equal(g.attributes.skin.getX(b), bone);
+        edges.add(a * n + b);
+      }
+    }
+    assert.equal(edges.size, faces * 3);
+    for (const id of edges) assert.ok(edges.has((id % n) * n + Math.floor(id / n)));
+    assert.equal(vertices - edges.size / 2 + faces, 2);
+  }
+  driver.begin();
+  assert.equal(mesh.geometry, walk);
+  assert.equal(driver.lods[0].driver.value.w, -1);
+  driver.begin({ open: .4 });
+  assert.equal(mesh.geometry, g);
+}
+
 function cockpits() {
+  driverHands();
   const q = new THREE.Object3D(), eye = new THREE.Vector3(), at = eye.clone(), v = eye.clone();
-  const art = { keys: [], rev: [0, 0, .3, .3], speed: [.32, 0, .3, .3] };
+  const art = { keys: [], rev: [0, 0, .3, .3], speed: [.32, 0, .3, .3], power: [.65, 0, .21, .21] };
   for (const [name, beltY, top] of [['sports', .827, 1.21], ['van', 1.205, 2.02], ['evpickup', 1.17, 1.83]]) {
     const spec = { name, zRear: -2, cargo: name === 'van',
       cabin: { cowl: 1, deck: -1.21, roofFront: .1, roofRear: -.89, pillars: [-.39] } };
@@ -946,14 +988,45 @@ function cockpits() {
     const l = drivingPosition(spec, shape), driver = seatedDriver(l);
     assert.ok(l.eye.x > 0 && l.eye.y > beltY && top - l.eye.y >= .164);
     for (const fine of [false, true]) {
-      const { fittings, rim } = cockpitModel(spec, shape, l, art, fine);
+      const { fittings, rim, lever } = cockpitModel(spec, shape, l, art, fine);
       assert.ok(fittings.index.count + rim.index.count < 33000);
-      for (const g of [fittings, rim]) {
+      assert.ok(lever.index.count < 1500);
+      for (const g of [fittings, rim, lever]) {
         for (const a of Object.values(g.attributes)) assert.ok(a.array.every(Number.isFinite));
         g.dispose();
       }
     }
     const centre = new THREE.Vector3().copy(l.wheel).sub(l.seat);
+    for (const fps of [24, 60, 120]) {
+      const motion = brakeMotion();
+      const prev = v.clone().fromArray(driver(0).hands[1]);
+      let pulled = false;
+      for (let i = 0; i < 2 * fps; i++) {
+        // A tap, reapplication during return, a hold and a full release
+        // while steering changes direction. Only the right hand lets go.
+        const now = i / fps;
+        const t = motion(true, i === 0 || (now > .59 && now < 1.3), 1 / fps);
+        const pose = driver(.65 * Math.sin(now * 4), t);
+        close(v.fromArray(pose.hands[0]).distanceTo(centre), l.wheel.r);
+        close(at.fromArray(pose.handAxes[1]).length(), 1);
+        assert.ok(v.fromArray(pose.hands[1]).distanceTo(prev) < 4.5 / fps);
+        prev.copy(v);
+        if (t === 1 && now < .59) pulled = true;
+        if (t === 0) close(v.distanceTo(centre), l.wheel.r);
+        if (t >= .68) {
+          const b = l.brake;
+          close(v.add(l.seat).sub(b).addScaledVector(at, -b.grip).length(), 0);
+          close(at.y, Math.sin(leverAngle(t)));
+          close(pose.open, 0);
+        }
+        if (now > 1.05 && now < 1.3) close(t, 1);
+        if (now > 1.75) close(t, 0);
+      }
+      assert.ok(pulled);
+      motion(true, true, .12);
+      close(motion(false, true, .01), 0);
+      close(motion(true, false, .01), 0);
+    }
     for (let i = -20; i <= 20; i++) {
       const pose = driver(i * .12);
       // The fingers meet the rim. The knuckle axis lies along its

@@ -45,9 +45,10 @@ import { REAL_BUILDINGS } from './building-geodata.js';
 // only where its photo says: one at random put a blue glass front on a block service building on Hill St)
 const collegiateCore = (x, z) => Math.hypot(x - 848, z - 317) < 600;
 import { createBuildingFootprints } from './building-footprints.js';
-import { beginShopBays, shopBayStats, shopCrest, setShopOutlines, setShopAwnings, stripFronts, shopCanopies } from './shop-types.js';
+import { beginShopBays, shopBayStats, shopCrest, setShopOutlines, setShopAwnings, stripFronts, shopCanopies, hasShopRow } from './shop-types.js';
 import { buildShopCanopies } from './shop-canopies.js';
 import { buildHouses, streamHouses, shopLook } from './houses.js';
+import { registerHouseSigns } from './house-signs.js';
 import { TIER } from './device-tier.js';
 import { groundStreamCenter } from './terrain.js';
 import { buildChurches, churchPlan, churchLayout } from './churches.js';
@@ -497,7 +498,12 @@ function buildCityBlocks(scene, landmarkColliders = [], addresses = null, gasSta
     // turned to business, a dentist's or an insurance office: drawn as one, not as a little downtown block)
     const convertedHouse = ![1, 5].includes(b.kind || 1) && polyArea >= 60 && polyArea < 250 && b.height < 10
       && !inCore(b.cx, b.cz) && [LAND_USE.SINGLE_FAMILY, LAND_USE.TWO_FAMILY, LAND_USE.APARTMENTS].includes(landUseAt(b.cx, b.cz));
-    if (((b.kind || 1) === 1 && b.height < 14 && polyArea < 900) || gardenApts || smallShed || convertedHouse) {
+    // A named sandwich shop or ice cream stand can be smaller than
+    // a two-car garage. Keep its shop windows and its public door.
+    const kiosk = b.kind === 2 && (smallShed || convertedHouse) && hasShopRow(b, 1);
+    const mixed = gardenApts && polyArea > 300 && hasShopRow(b, 2);
+    const house = (b.kind || 1) === 1 && b.height < 14 && polyArea < 900;
+    if (!kiosk && !mixed && (house || gardenApts || smallShed || convertedHouse)) {
       const ground = maxGround + LAWN_Y;
       b.ground = ground;
       b.minGround = minGround;
@@ -546,6 +552,7 @@ function buildCityBlocks(scene, landmarkColliders = [], addresses = null, gasSta
     // Lamp: a big low shop building out past downtown and the campus is a shopping centre's or a big box's, not a
     // downtown block: one tall storey of pale block with its glass at the shopfronts (15)
     if ((kind === 2 || use === LAND_USE.SHOPS) && polyArea > 1500 && b.height < 17 && !inCore(b.cx, b.cz)) mat = 15;
+    if (mixed) mat = 10;
     // Lamp: the building's first-floor doors and windows sit above the uphill grade (`maxGround`), while its foundation
     // base extends below `minGround` so hillside walls never sink doors underground or float in mid-air
     // Lamp: storefronts (tsl-materials.js) where the survey or the city says shops: a shop building, or a shop or
@@ -614,14 +621,16 @@ function buildCityBlocks(scene, landmarkColliders = [], addresses = null, gasSta
   // (the house-colored blocks left here, materials 5..7, are the big low apartment buildings over 900 m²: houses.js
   // draws every smaller one with its pitched roof, so these keep flat roofs at the survey's height)
   // Lamp: on a phone, or a Mac without much memory (device-tier.js), only the houses near the player are built
+  const signBands = [];
   if (houseRecords.length) {
+    registerHouseSigns(houseRecords, GEO.signs, signBands);
     group.add(TIER.stream
       ? streamHouses(houseRecords, addresses, { radius: TIER.stream * (TIER.farCut < 1 ? 0.8 : 1), ...groundStreamCenter(), farCut: TIER.farCut })
       : buildHouses(houseRecords, addresses));
   }
-  if (churches.length) { group.add(buildChurches(churches)); log(`[churches] ${churches.length}`); }
+  if (churches.length) { group.add(buildChurches(churches, signBands)); log(`[churches] ${churches.length}`); }
   if (canopies.length || (gasStations && gasStations.canopies)) {
-    const gas = buildGasStations(gasStations);
+    const gas = buildGasStations(gasStations, signBands);
     group.add(gas.group);
     colliders.push(...gas.colliders);
   }
@@ -633,9 +642,9 @@ function buildCityBlocks(scene, landmarkColliders = [], addresses = null, gasSta
   setShopAwnings(allBlocks.flatMap((d) => d.awnings.filter((a) => a.canopy)));
   surveyedBuckets.forEach((items, i) => {
     if (!items.length) return;
-    for (const r of items) r.signFronts = !r.storefronts && r.kind !== 5 && r.kind !== 6 && (i < 5 || i > 7) && r.height >= 3.1;
+    for (const r of items) r.signFronts = !r.storefronts && r.kind !== 5 && r.kind !== 6 && (i < 5 || i > 7) && r.height >= 3;
     for (const r of items) r.facade = i; // (its look, for the far city's block: far-city.js)
-    group.add(createBuildingFootprints(materials[i], items, b => nearbyReserves(b, 2), groundHeight));
+    group.add(createBuildingFootprints(materials[i], items, b => nearbyReserves(b, 2), groundHeight, signBands));
   });
   {
     const s = shopBayStats();
@@ -1069,6 +1078,7 @@ function buildCityBlocks(scene, landmarkColliders = [], addresses = null, gasSta
     group,
     colliders,
     allBlocks,
+    signBands,
     update,
     shopStep: updateTrim?.stepTop,
     // Lamp: what the far city (far-city.js) draws as plain blocks beyond the detailed buildings' reach

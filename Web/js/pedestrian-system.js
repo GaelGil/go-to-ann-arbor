@@ -2,7 +2,7 @@ import * as THREE from 'three/webgpu';
 import { TIER, XBOX } from './device-tier.js';
 import { blockAt, districtAt, LANDMARKS } from './city-config.js';
 import { blockLift } from './wheel-support.js';
-import { seatFooting } from './seats.js';
+import { seatFooting, seatInPlace } from './seats.js';
 import { LIFT } from './ground-lifts.js';
 import { paved } from './houses.js';
 import { GEO } from './city-geodata.js';
@@ -334,7 +334,7 @@ function createPedestrianSystem(network, { player, player2 = null, nearEdges, ne
   // its own line along it and how far off it the seat is) is found once: the sitter is placed on it as one stepped
   // aside (dodge), so getting up (standUp, or a knock) is the same step back to their line as after a fall
   const seatScratch2 = [];
-  const seatFree = (s) => !s.taken && !s.box?.knock?.down;
+  const seatFree = (s) => !s.taken && seatInPlace(s);
   function homeFor(seat) {
     if (seat.home !== undefined) return seat.home;
     let best = null, bestD = 12;
@@ -1641,7 +1641,7 @@ function createPedestrianSystem(network, { player, player2 = null, nearEdges, ne
         let patio = 0, bench = 0;
         benchTop = 0;
         for (const st of SIT_SPOTS.within(focusX, focusZ, PLACE_MAX, seatScratch)) {
-          if (st.kind === 'bleacher' || st.box?.knock?.down) continue;
+          if (st.kind === 'bleacher' || !seatInPlace(st)) continue;
           const isPatio = st.y != null && !st.covered;
           if (st.covered) {
             // The people waiting for a bus keep their seat through a shower.
@@ -1719,7 +1719,7 @@ function createPedestrianSystem(network, { player, player2 = null, nearEdges, ne
       if (p.ragdoll) { renderRagdoll(p, dt); continue; }
       if (p.seat) {
         // up again when they've sat long enough, or when the chair's knocked over or put away
-        const kept = !p.seat.box?.knock?.down;
+        const kept = seatInPlace(p.seat);
         if (kept && clock < p.sitUntil) { renderSitter(p); continue; }
         if (p.homeless && kept) {
           // (no walk to step back to: they sit on while they're seen, and are gone when they aren't)

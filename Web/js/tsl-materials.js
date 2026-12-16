@@ -2149,6 +2149,19 @@ const treeWind = hot(import.meta).keep('treeWind', () => ({ dir: uniform(new THR
 cityWide(treeWind.dir); cityWide(treeWind.strength);
 const TREE_WIND = treeWind.dir;
 
+// Direction and length to this view's subject. Secondary cameras
+// (in particular mirrors and the sun) have no subject of their own.
+const clearRay = new THREE.Vector4(0, 0, 0, -1);
+const sight = new THREE.Vector4();
+const followRay = uniform(new THREE.Vector4()).setGroup(renderGroup).onRenderUpdate(({ camera }) => {
+  const at = camera.userData.sightLine;
+  if (!at?.isVector3) return clearRay;
+  const dx = at.x - camera.position.x, dy = at.y - camera.position.y, dz = at.z - camera.position.z;
+  const d = Math.hypot(dx, dy, dz);
+  if (d < 1.25 || d > 18) return clearRay;
+  return sight.set(dx / d, dy / d, dz / d, d);
+});
+
 /**
  * Instanced street & park tree material (js/trees.js): bark tubes and alpha-tested leaf cards in ONE draw per mesh.
  * Geometry attributes:
@@ -2240,8 +2253,15 @@ function createTreeMaterial(leafAtlas, { merged = false } = {}) {
     const inside = step(0.0, dot(normalViewGeometry, positionView));
     treeFade = smoothstep(1.4, 3.2, dist).mul(float(1.0).sub(shell.mul(inside).mul(smoothstep(9.0, 6.0, dist))));
   }
-  // A hedge alongside the pavement is still in full leaf at arm's length.
-  const nearFade = mix(treeFade, smoothstep(0.08, 0.46, dist), shrub);
+  // Keep nearby hedges intact off to the side. Thin individual leaf
+  // sprays between lens and rider, staggered by their stable seed.
+  // The shadow mask below still uses the full, seasonal canopy.
+  const along = dot(positionWorld.sub(cameraPosition), followRay.xyz);
+  const lateral2 = dist.mul(dist).sub(along.mul(along));
+  const outside = smoothstep(.13, 1.94, lateral2.add(aTree.w.mul(.74)));
+  const past = smoothstep(followRay.w.sub(.52), followRay.w, dist);
+  const lineFade = max(outside, past);
+  const nearFade = mix(treeFade, smoothstep(0.08, 0.46, dist), shrub).mul(lineFade);
   // Lamp: the season's leaves (above): the leaves still on and the twigs; and off where the atlas's mips have blurred
   // the twigs away, a thinner gray haze of what a leafless crown's twig mass looks like from afar, not a hole
   const wood = detailed ? leaf.b.mul(smoothstep(.03, .17, leavesOn).mul(.22).add(.78)) : leaf.b;
@@ -2249,7 +2269,8 @@ function createTreeMaterial(leafAtlas, { merged = false } = {}) {
   const kept = step(leaf.g, leavesOn).mul(step(0.001, leavesOn));
   const shown = detailed ? max(twig, leaf.a.mul(kept)) : leaf.a.mul(max(twig, kept));
   const haze = smoothstep(200.0, 600.0, dist).mul(0.6);
-  const coverage = mix(float(frontFacing), max(shown, leaf.a.mul(haze)).mul(nearFade), isLeaf);
+  const branch = float(frontFacing).mul(mix(1, lineFade, shrub));
+  const coverage = mix(branch, max(shown, leaf.a.mul(haze)).mul(nearFade), isLeaf);
   const edge = smoothEdges ? clamp(coverage.sub(0.5).div(max(fwidth(coverage), 1e-4)).add(0.5), 0.0, 1.0) : coverage;
   // A thin twig often covers less than half a pixel on both sides of
   // its centreline. Keep fractional samples so it stays connected.

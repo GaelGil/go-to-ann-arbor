@@ -5,6 +5,13 @@
 // the collider it belongs to, whose `knock.down` (knockdowns.js) says it's been knocked over and can't be sat on.
 const CELL = 8;
 
+// The seating index holds the original positions. A loose bench can
+// regain its collision box at a new location without regaining these seats.
+export function seatInPlace(seat) {
+  const fixture = seat.box?.knock;
+  return !fixture?.down && !fixture?.loose;
+}
+
 export function createSeats({ benches = [], seats = [], bleachers = [], boxOf = () => null }) {
   const list = [];
   for (const b of benches) {
@@ -35,7 +42,7 @@ export function createSeats({ benches = [], seats = [], bleachers = [], boxOf = 
       const c = cells.get(key(cx, cz));
       if (!c) continue;
       for (const s of c) {
-        if (s.box?.knock?.down || s.taken || s.busy?.()) continue;
+        if (!seatInPlace(s) || s.taken || s.busy?.()) continue;
         if (y != null && s.y != null && Math.abs(s.y - 0.47 - y) > 1.1) continue;
         const d = Math.hypot(s.x - x, s.z - z);
         if (d >= reach || (s.approach && !s.approach(x, z))) continue;

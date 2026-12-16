@@ -382,6 +382,18 @@ function door(ctx) {
   }, 0.6);
 }
 
+// A small spring catch and the shackle knocking against the frame.
+function bikeLock(ctx) {
+  const random = randomSource(119);
+  return makeBuffer(ctx, .205, (t) => {
+    const hit = t - .061, noise = random() * 2 - 1;
+    const click = (noise * .62 + .38 * Math.sin(TAU * 3200 * t)) * Math.exp(-t * 312);
+    if (hit < 0) return click;
+    return click + (noise * .73 + .5 * Math.sin(TAU * 587 * hit)) * Math.exp(-hit * 142)
+      + (.24 * Math.sin(TAU * 1582 * hit) + .14 * Math.sin(TAU * 2528 * hit)) * Math.exp(-hit * 49);
+  });
+}
+
 // A bus's stop chime (main.js, as the ridden bus pulls in at a stop): two soft sine tones, high then lower, each with
 // a quiet octave over it, dying away like a struck bar
 function busChime(ctx) {
@@ -853,6 +865,7 @@ export function createEventResources(ctx, resources) {
   lazy(out, 'splashes', () => Array.from({ length: 4 }, (_, i) => splash(ctx, i + 701)));
   lazy(out, 'paddles', () => Array.from({ length: 5 }, (_, i) => paddleStroke(ctx, i + 751)));
   lazy(out, 'door', () => door(ctx));
+  lazy(out, 'bikeLock', () => bikeLock(ctx));
   lazy(out, 'busChime', () => busChime(ctx));
   lazy(out, 'clang', () => [clang(ctx, 1701), clang(ctx, 1702)]);
   lazy(out, 'backup', () => backupBeep(ctx));
@@ -894,7 +907,7 @@ export function playEvent(ctx, resources, kind, output, options = {}) {
   const intensity = clamp(finite(options.intensity, 1));
   const levels = { pop: 0.5, footstep: 0.22, talk: 0.065, shout: 0.2, horn: 0.23, trainhorn: 0.5, signal: 0.13, crash: 0.35, splash: 0.5, paddle: 0.42, plunge: 0.9, door: 0.45, buschime: 0.22, thud: 0.5,
     chatter: 0.22, quack: 0.3, honk: 0.4, hiss: 0.22, wingbeat: 0.3, hawk: 0.32, clang: 0.55, creak: 0.3, whup: 0.6, flick: 0.42, backup: 0.5, snort: 0.4,
-    coo: 0.22, caw: 0.36, chirp: 0.16, scrape: 0.42, arc: 0.6, vent: 0.38, fence: 0.5, meter: 0.5 };
+    coo: 0.22, caw: 0.36, chirp: 0.16, scrape: 0.42, arc: 0.6, vent: 0.38, fence: 0.5, meter: 0.5, bikeLock: .41 };
   if (!Object.hasOwn(levels, kind) || intensity === 0) return { endTime: start, dispose() {} };
   const gain = ctx.createGain();
   gain.gain.value = intensity * levels[kind];
@@ -1004,6 +1017,8 @@ export function playEvent(ctx, resources, kind, output, options = {}) {
     play(resources.crashes.body[variant], start, 0.62 + random() * 0.1, 1);
   } else if (kind === 'door') {
     play(resources.door, start, 0.95 + random() * 0.1);
+  } else if (kind === 'bikeLock') {
+    play(resources.bikeLock, start, .96 + random() * .08);
   } else if (kind === 'buschime') {
     play(resources.busChime, start, 1);
   } else if (kind === 'chatter' || kind === 'quack' || kind === 'honk') {

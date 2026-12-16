@@ -7,7 +7,12 @@ import { hot } from '../lamp-game.js';
 
 // Signs the survey put on the wrong wall of their building, moved to the side the door is on: [name, x, z, degrees]
 // (Blank Slate Creamery is 300 W Liberty: its door and windows face Liberty, where its porch is, not S First St)
-const MOVED = [['Blank Slate Creamery', -244.6, -2.1, 0]];
+const MOVED = [
+  ['Blank Slate Creamery', -244.6, -2.1, 0],
+  // 1107 S University faces the street beside the Wax Loft. The
+  // mapped point at the tower behind this row buried it inside M-36.
+  ["Joe's Pizza", 1066.75, 507.2, 1]
+];
 if (GEO.signs?.list) {
   const { names, list } = GEO.signs;
   for (const [name, x, z, deg] of MOVED) {
@@ -149,7 +154,7 @@ export function setShopTypes(data) {
 
 // is a named business's sign on the front through (x, z) with the outward normal (nx, nz), within `half` metres along
 // it? (building-details.js: no scaffold shed goes up over a named shopfront)
-export function namedFront(x, z, nx, nz, half) {
+export function namedFront(x, z, nx, nz, half, need = 1) {
   if (!state.grid || !state.types) return false;
   const list = GEO.signs.list;
   for (let cx = Math.floor((x - half - 2) / CELL); cx <= Math.floor((x + half + 2) / CELL); cx++) {
@@ -157,11 +162,23 @@ export function namedFront(x, z, nx, nz, half) {
       for (const i of state.grid.get(cx + ',' + cz) || []) {
         if (!state.types[i]) continue;
         const rx = list[i * 7] - x, rz = list[i * 7 + 1] - z, deg = (list[i * 7 + 2] * Math.PI) / 180;
-        if (Math.abs(rx * -nz + rz * nx) < half && Math.abs(rx * nx + rz * nz - 0.18) < 1.2 && Math.sin(deg) * nx + Math.cos(deg) * nz > 0.8) return true;
+        if (Math.abs(rx * -nz + rz * nx) < half && Math.abs(rx * nx + rz * nz - 0.18) < 1.2
+          && Math.sin(deg) * nx + Math.cos(deg) * nz > 0.8 && --need === 0) return true;
       }
     }
   }
   return false;
+}
+// Check both windings of an unprocessed survey outline. A converted
+// house can have a tenant, a row of tenants needs real display bays.
+export function hasShopRow(building, need) {
+  return building.polygons.some(({ outer }) => outer.some((a, i) => {
+    const c = outer[(i + 1) % outer.length];
+    const dx = c.x - a.x, dz = c.z - a.z, w = Math.hypot(dx, dz);
+    const x = (a.x + c.x) / 2, z = (a.z + c.z) / 2;
+    return w >= 2.4 * need && (namedFront(x, z, -dz / w, dx / w, w / 2, need)
+      || namedFront(x, z, dz / w, -dx / w, w / 2, need));
+  }));
 }
 // the canvas awnings as they were hung (building-details.js, lifted onto their ground by buildings.js): a business
 // under one has its name on the awning's valance, not on a board behind it (shop-signs.js)

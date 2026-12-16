@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { buildPosts } from './sports-posts.js';
 import { stadiumGround, groundHeight } from './terrain.js';
 import { GEO } from './city-geodata.js';
 import { buildCampusLandmarks, builder, landmarkGlass } from './campus-landmarks.js';
@@ -212,16 +213,13 @@ function buildBigHouse(group, colliders) {
     mMesh.rotation.y = -Math.PI / 2; // reads from the press box on the west side
     field.add(mMesh);
   }
-  // goalposts: maize uprights on a single post behind each end line
-  const postMat = new THREE.MeshStandardNodeMaterial({ color: 0xffcb05, roughness: 0.5 });
-  for (const s of [-1, 1]) {
-    const z = s * (L / 2 + EZ + 0.6);
-    const add = (geo, x, y, zz) => { const m = new THREE.Mesh(geo, postMat); m.position.set(x, y, zz); m.castShadow = true; field.add(m); };
-    add(new THREE.CylinderGeometry(0.12, 0.12, 3.05, 8), 0, 1.52, z + s * 1.5);
-    add(new THREE.BoxGeometry(0.15, 0.15, 1.6), 0, 3.05, z + s * 0.75);
-    add(new THREE.BoxGeometry(5.64, 0.12, 0.12), 0, 3.05, z);
-    for (const x of [-2.82, 2.82]) add(new THREE.CylinderGeometry(0.06, 0.06, 6.1, 6), x, 3.05 + 3.05, z);
-  }
+  // Collision belongs to the foot behind the end line, not the
+  // crossbar over it. Keep the uprights out of the static pitch batch.
+  const obstacles = buildPosts(group, 'stadium', [-1, 1].map(s => {
+    const d = s * (L / 2 + EZ + 2.1);
+    const x = P.cx + d * Math.sin(field.rotation.y), z = P.cz + d * Math.cos(field.rotation.y);
+    return { x, z, yaw: field.rotation.y + (s > 0 ? Math.PI : 0) };
+  }), (x, z) => G + Math.max(FIELD_Y + .04, bowlSurface(x, z) ?? FIELD_Y));
   group.add(field);
 
   // The press box and suites (2010) along the west side, the suites along the east, over the top rows. Toward the
@@ -440,21 +438,23 @@ function buildBigHouse(group, colliders) {
   }
   // stood on the ground it was measured from: setOnTerrain leaves it be
   group.userData.terrain = 'set';
+  return obstacles;
 }
 
 function buildLandmarks(scene) {
   const group = new THREE.Group();
   group.name = 'AnnArborLandmarks';
   const colliders = [];
-  buildBigHouse(group, colliders);
+  const obstacles = buildBigHouse(group, colliders);
   // Burton Tower, Hill Auditorium and the Union, modelled by hand in place of the survey's blocks
-  const campus = buildCampusLandmarks(group, colliders, GEO.landmarks || {});
+  const signBands = [];
+  const campus = buildCampusLandmarks(group, colliders, GEO.landmarks || {}, signBands);
   // (the Michigan Theater's own model is left out at the person's wish: the survey's building stands there)
   // the rest, on the survey's own outlines
   // (and where their tables and benches can be sat at: seats.js, from main.js)
   // (and the shops walked into: their rooms, doors and furniture made near the player, main.js buildWalkIns)
   const seats = [], walkIns = [];
-  campus.push(...buildMoreLandmarks(group, colliders, seats, walkIns));
+  campus.push(...buildMoreLandmarks(group, colliders, seats, walkIns, signBands));
   // the bronze block M where the Diag's walks meet
   if (buildDiagM(group)) campus.push('the Diag M');
   // Graffiti Alley beside the theater, painted over every surface
@@ -475,7 +475,7 @@ function buildLandmarks(scene) {
   if (reach) group.traverse((o) => { if (o.isMesh && !o.userData.cullDistance) o.userData.cullDistance = reach / TIER.farCut; });
   console.info(`[landmarks] the Big House, ${campus.join(', ')}; ${before} pieces drawn as ${after}`);
   scene.add(group);
-  return { group, colliders, seats, walkIns };
+  return { group, colliders, seats, walkIns, signBands, obstacles };
 }
 
 export { buildLandmarks, bryantParkLawn };

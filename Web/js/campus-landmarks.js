@@ -556,6 +556,11 @@ function michiganUnion(B, site) {
     band(-2, 1.25, 0.12, LIMESTONE_DARK);
     { const [u0, u1] = ext(0.12); K.wedge(E, u0, u1, Y(1.25), Y(1.5), 0, 0.12, LIMESTONE_DARK); }
     band(5.2, 5.7, 0.16);
+    if (E.L > 4) {
+      const [x, , z] = K.at(E, E.L / 2, .16);
+      B.signBands.push({ x, y: Y(5.45), z, nx: E.nx, nz: E.nz,
+        width: E.L - 1, continuous: true, light: true, height: .45, tolerance: 2.2 });
+    }
     band(18.2, 18.45, 0.1);
     band(18.45, 18.9, 0.22);
     // the parapet, its coping, and battlements along it
@@ -854,8 +859,9 @@ function burtonHands() {
   return hands;
 }
 
-function buildCampusLandmarks(group, colliders, sites) {
+function buildCampusLandmarks(group, colliders, sites, signBands = []) {
   const B = builder();
+  B.signBands = signBands;
   const built = [];
   DIALS.length = 0;
   for (const [name, make] of MODELS) {
