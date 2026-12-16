@@ -1,6 +1,9 @@
 import * as THREE from 'three/webgpu';
 import {
   Fn,
+  If,
+  Loop,
+  texture3D,
   float,
   vec2,
   vec3,
@@ -42,10 +45,10 @@ class CitySunNode extends SunLightNode {
   }
 }
 
-function cloudTransmission(field, cover, density) {
+export function cloudTransmission(field, cover, density, xz = positionWorld.xz) {
   const sun = cityUniforms.uSkySunDir;
   const projected = sun.xz.mul(CLOUD_SCALE).div(sun.y.max(0.08));
-  const height = texture(field, cloudUV(positionWorld.xz, projected)).level(1.75).r;
+  const height = texture(field, cloudUV(xz, projected)).level(1.75).r;
   const thickness = height.sub(0.99).add(cover.mul(0.94));
   // Thick overcast already dims the sunlight in the weather preset.
   const shadow = smoothstep(-0.08, 0.17, thickness).mul(density).mul(smoothstep(0.57, 0.89, cover).oneMinus());
@@ -63,50 +66,68 @@ function sunLobe(ray) {
 }
 
 function cloudLight(field, ray, sun, cover, density, sky, bright) {
-  const haze = smoothstep(0.02, 0.31, ray.y);
-  // Fade into the distance before the projection reaches its clamp. Holding
-  // the texture coordinates still above the horizon left vertical streaks.
-  const plane = ray.xz.mul(CLOUD_SCALE).div(ray.y.max(0.022));
-  const u = cloudUV(cameraPosition.xz, plane);
-  const fine = texture(field, u.mul(3.6).sub(cloudDrift.mul(0.9))).g.sub(0.5);
+  const steps = TIER.name === 'full' ? 14 : 8;
+  // Slight curvature compresses the most distant sliver of the deck.
+  // Keep the sun's exact projection in sync with cloudTransmission.
+  const towards = max(ray.dot(sun), 0).toVar();
+  const bend = smoothstep(0.06, 0.59, ray.y).oneMinus().mul(0.058).mul(towards.pow(5).oneMinus());
+  const plane = ray.xz.mul(CLOUD_SCALE).div(ray.y.max(0.022).add(bend)).toVar();
+  const u = cloudUV(cameraPosition.xz, plane.mul(cameraPosition.y.clamp(-100, 700).mul(-0.001).add(1))).toVar();
+  const haze = smoothstep(0.02, 0.32, ray.y);
+  const aerial = haze.mul(0.66).add(0.34).mul(smoothstep(0.026, 0.125, ray.y)).mul(smoothstep(0, 0.1, cover));
   const storm = smoothstep(0.58, 0.96, cover);
-  const threshold = float(0.99).sub(cover.mul(0.94)).sub(fine.mul(0.18)).sub(storm.mul(0.09));
+  const threshold = float(0.99).sub(cover.mul(0.94)).sub(storm.mul(0.09)).toVar();
   const noon = smoothstep(0.08, 0.77, sun.y);
-  const sunlit = mix(vec3(2.8, 1.09, 0.54), vec3(1.86, 1.78, 1.63), noon)
-    .mul(smoothstep(-0.07, 0.18, sun.y)).mul(storm.mul(-0.82).add(1));
-  // (the skylight under them fades as the sun goes down: undimmed, clouds glowed white against a blue-hour or
-  // midnight sky)
-  const fill = mix(vec3(0.31, 0.27, 0.36), vec3(0.32, 0.47, 0.67), noon).mul(smoothstep(-0.18, 0.2, sun.y).mul(0.97).add(0.03));
-  const towards = max(ray.dot(sun), 0);
-  const lightStep = sun.xz.mul(0.031);
-  // March from the base to the tops. We see sunlit sides in the gaps and
-  // cool undersides overhead. Thin edges scatter more light toward the sun.
-  let through = float(1), scatter = vec3(0);
-  for (let i = 0; i < 6; i++) {
-    const h = i / 5;
-    const pos = u.add(plane.mul((h - 0.5) * 0.18));
-    const shape = texture(field, pos);
-    const depth = shape.r.sub(threshold).sub((h - 0.38) ** 2 * 0.46);
-    const optical = smoothstep(-0.045, 0.135, depth).mul(density).mul(1.32).min(0.98);
-    const litSide = shape.ba.sub(0.5).dot(sun.xz).mul(1.6).add(h * 0.81 + 0.2).clamp();
-    const ahead = texture(field, pos.add(lightStep)).r.sub(threshold);
-    const shadow = smoothstep(0.02 + h * 0.15, 0.28 + h * 0.15, ahead);
-    const beam = litSide.mul(shadow.mul(-0.85).add(1)).add(towards.pow(10).mul(depth.mul(-4).add(1).max(0)).mul(0.73));
-    const light = fill.mul(depth.mul(-1.48).add(1).max(0.42)).add(sunlit.mul(beam));
-    scatter = scatter.add(light.mul(through.mul(optical)));
-    through = through.mul(optical.oneMinus());
-  }
-  const alpha = through.oneMinus();
-  const aerial = haze.mul(0.64).add(0.36).mul(smoothstep(0.026, 0.125, ray.y)).mul(smoothstep(0, 0.1, cover));
-  // A thin upper layer of wind-sheared ice catches light above the billows.
-  const high = plane.mul(vec2(0.72, 2.6)).add(cloudDrift.mul(0.48)).add(cameraPosition.xz.mul(0.000012));
-  const veil = texture(field, high);
-  const ice = smoothstep(0.5, 0.89, veil.r.add(veil.g.sub(0.5).mul(0.26)))
-    .mul(aerial).mul(storm.oneMinus()).mul(0.21);
-  const upper = mix(sky, fill.add(sunlit.mul(0.54)).mul(bright), ice);
-  // (scaled with the sky's exposure: at night the sky's sun stands where the moon is, high up, and clouds lit by it
-  // as by day glowed white against the dark)
-  return upper.mul(alpha.mul(aerial).oneMinus()).add(scatter.mul(aerial).mul(bright));
+  const sunlight = mix(vec3(2.83, 1.17, 0.46), vec3(1.95, 1.86, 1.76), noon)
+    .mul(smoothstep(-0.07, 0.18, sun.y)).mul(storm.mul(-0.94).add(1)).toVar();
+  const fill = mix(vec3(0.31, 0.25, 0.36), vec3(0.29, 0.42, 0.61), noon)
+    .mul(smoothstep(-0.18, 0.2, sun.y).mul(0.97).add(0.03)).toVar();
+  const silver = towards.pow(9).mul(0.62).add(towards.pow(95).mul(2.25)).toVar();
+  const lightStep = sun.xz.mul(0.022).div(sun.y.max(0.26)).toVar();
+  // The silhouette follows the field projected onto the city. Sample a
+  // shallower, coarser slab at grazing angles to avoid separated slices
+  // near the horizon. All texture LODs inside the march are explicit.
+  const sweep = plane.mul(ray.y.mul(0.49).clamp(0.045, 0.26)).toVar();
+  const roll = texture(field, u.mul(3.9).sub(cloudDrift.mul(0.62))).toVar();
+  const grain = roll.g.sub(0.5).toVar();
+  const lod = ray.y.max(0.04).log2().negate().sub(2.3).max(0).toVar();
+  const attenuation = density.mul(-8.2 / steps).mul(ray.y.mul(-0.75).add(1.75)).toVar();
+  const through = float(1).toVar(), scatter = vec3(0).toVar();
+  If(aerial.greaterThan(0), () => {
+    Loop(steps, ({ i }) => {
+      const h = float(i).add(0.5).div(steps).toVar();
+      const pos = u.add(sweep.mul(h.sub(0.5))).toVar();
+      const shape = texture(field, pos).level(lod).toVar();
+      const detail = pos.mul(5.7).add(vec2(grain.mul(0.071), roll.r.mul(0.075)));
+      const puff = texture3D(cloudLayer.volume,
+        vec3(detail.x, h.mul(0.242).add(cloudDrift.x.mul(0.92)), detail.y)).level(0).toVar();
+      // A low condensation level, a rounded top, and smaller lobes
+      // breaking through the surface of the main body.
+      const depth = shape.r.sub(threshold).add(puff.r.sub(0.48).mul(0.31)).add(grain.mul(0.118))
+        .sub(h.sub(0.42).pow2().mul(0.83)).toVar();
+      const amount = smoothstep(-0.075, 0.13, depth).mul(smoothstep(0, 0.18, h)).mul(smoothstep(0.82, 1, h).oneMinus());
+      const optical = exp(amount.mul(attenuation)).oneMinus().toVar();
+      const litSide = puff.gba.sub(0.5).dot(sun).mul(0.85).add(shape.ba.sub(0.5).dot(sun.xz).mul(1.25))
+        .add(h.mul(1.13)).sub(0.07).clamp();
+      const ahead = texture(field, pos.add(lightStep.mul(h.oneMinus()))).level(lod.add(0.9)).r.sub(threshold);
+      const shadow = smoothstep(-0.05, 0.18, ahead.mul(0.74).add(depth.mul(0.55)).sub(h.mul(0.16)));
+      const edge = exp(depth.max(0).mul(-6.8));
+      const beam = litSide.mul(shadow.mul(-0.91).add(1)).add(silver.mul(edge));
+      const light = fill.mul(depth.mul(-2.25).add(1).max(0.36)).add(sunlight.mul(beam));
+      scatter.addAssign(light.mul(through.mul(optical)));
+      through.mulAssign(optical.oneMinus());
+    });
+  });
+  // Cirrus forms long, bent wisps in the high-altitude wind.
+  const high = plane.mul(1.3).add(cloudDrift.mul(0.48)).add(cameraPosition.xz.mul(0.000012));
+  const warp = texture(field, high.mul(0.8));
+  const strand = vec2(high.x.add(high.y.mul(0.47)), high.y.sub(high.x.mul(0.47))).mul(vec2(0.69, 3.6))
+    .add(warp.rg.sub(0.5).mul(vec2(0.012, 0.048)));
+  const veil = texture(field, strand);
+  const ice = smoothstep(0.43, 0.91, veil.r.add(veil.g.sub(0.5).mul(0.32)))
+    .mul(warp.r).mul(aerial).mul(storm.oneMinus()).mul(0.22);
+  const upper = mix(mix(sky, fill.mul(bright), storm.mul(0.81)), fill.add(sunlight.mul(0.54)).mul(bright), ice);
+  return upper.mul(through.oneMinus().mul(aerial).oneMinus()).add(scatter.mul(aerial).mul(bright));
 }
 
 // Lamp: the lighting systems made, kept through a change of this file (lamp-game.js, "Changes while it's played"), so

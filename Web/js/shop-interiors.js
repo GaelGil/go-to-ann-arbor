@@ -5,9 +5,11 @@ import { log } from '../lamp-game.js';
 import { TIER } from './device-tier.js';
 import { cityUniforms } from './tsl-materials.js';
 import { shopLighting } from './shop-light.js';
+import { reflectedTraffic } from './reflected-traffic.js';
 import { localReflections, shopGlass } from './street-reflections.js';
 import { polygonContains, polygonBoxOverlaps } from './building-collision.js';
 import { SHOP_TYPES, SHOP_CUISINES, SHOP, shopBays, shopOutlines, shopHour, shopOpenShares, bayDoorLeft, markBayRoom, shopLookOf } from './shop-types.js';
+import { SHOP_FLOOR } from './entry-grade.js';
 import { shopKit, kitVariants, STYLES, FLOORS, WALLS, H0, D0, HT } from './shop-kits.js';
 import { festive, menorahNight } from './holidays.js';
 import { holidayKit, treeSpot } from './shop-holiday.js';
@@ -28,7 +30,6 @@ import { LIFE } from './street-life.js';
 
 const REACH = 64; // rooms are drawn within this of the camera
 const GLASS = 46; // the glass is left out within this (it comes back in a dither over the 10 m before it)
-const FLOOR_Y = 0.23; // the floor above the ground the building stands on (the sidewalk's height at the door)
 const MIN_DEPTH = 4, MAX_DEPTH = 8, MIN_HALF = 2.4;
 const MIN_SHORT = 3.5; // shortest room with an aisle for people
 const DISPLAY_DEPTH = 2.65; // a shallow window display in the remaining space
@@ -96,7 +97,7 @@ function prepare() {
     const height = Math.min(HT, rec.height - 0.45);
     if (height < 2.5) { skipped.low++; continue; }
     const r = { bay, type: bay.type, name, kit, x: bay.x, z: bay.z, ux: bay.ux, uz: bay.uz, nx: bay.uz, nz: -bay.ux, halfW, height,
-      y: (rec.ground ?? 0) - (bay.drop ?? 0) + FLOOR_Y, wallRow: bay.row, col: bay.col };
+      y: (rec.ground ?? 0) - (bay.drop ?? 0) + SHOP_FLOOR, wallRow: bay.row, col: bay.col };
     // as deep as the building is behind it, across the whole bay
     let depth = 0;
     const inside = (a, d) => polygonContains(bay.polygon, r.x + r.ux * a + r.nx * d, r.z + r.uz * a + r.nz * d);
@@ -375,7 +376,7 @@ function createRoomMaterial(field) {
 }
 
 // The panes: one quad a bay, a little behind the wall's face, clear but for the sky in it
-function createPaneMaterial() {
+function createPaneMaterial(rows) {
   const mat = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide });
   const P = attribute('paneA', 'vec4'), Q = attribute('paneB', 'vec4');
   const p = positionGeometry;
@@ -388,7 +389,7 @@ function createPaneMaterial() {
   const result = Fn(() => {
     const view = normalize(cameraPosition.sub(vWorld));
     const n = normalize(vOut);
-    if (localReflections) return shopGlass(cityUniforms, vWorld, n, view, vUV.x.div(1.82), vUV.y.add(0.18));
+    if (localReflections) return shopGlass(cityUniforms, vWorld, n, view, vUV.x.div(1.82), vUV.y.add(0.18), rows);
     const fres = pow(float(1).sub(abs(dot(view, n))).clamp(0, 1), 2.2);
     const r = reflect(view.negate(), n);
     const sky = mix(cityUniforms.uSkyHorizonColor, cityUniforms.uSkyTopColor, clamp(r.y.mul(1.6), 0, 1));
@@ -576,7 +577,8 @@ export function createShopInteriors(group) {
   paneGeo.setAttribute('paneB', new THREE.InterleavedBufferAttribute(paneBuffer, 4, 4));
   paneGeo.instanceCount = 1;
   paneGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), Infinity);
-  const panes = new THREE.Mesh(paneGeo, createPaneMaterial());
+  const glassTraffic = localReflections && TIER.name === 'full' ? reflectedTraffic() : null;
+  const panes = new THREE.Mesh(paneGeo, createPaneMaterial(glassTraffic?.rows));
   panes.name = 'ShopGlass';
   panes.frustumCulled = false;
   panes.matrixAutoUpdate = false;
@@ -717,7 +719,7 @@ export function createShopInteriors(group) {
     shownCount = nPanes;
   }
 
-  function update(dt, cam, cam2 = null) {
+  function update(dt, cam, cam2 = null, cm, traffic) {
     if (!on) return;
     clock += dt;
     frame++;
@@ -729,6 +731,12 @@ export function createShopInteriors(group) {
     if (moved > 2.5 || hour !== lastHour || clock - lastAt > 2) {
       lastX = cam.x; lastZ = cam.z; lastHour = hour; lastAt = clock;
       refresh(cam.x, cam.z, cam2 ? cam2.x : null, cam2 ? cam2.z : null);
+    }
+    // A single shared world-space list covers all the displayed bays.
+    // Two distant cameras cannot share that short list.
+    if (glassTraffic) {
+      glassTraffic.rows.count.value = shownCount && !cam2 && cm && traffic
+        ? glassTraffic.gather(cm, traffic, null, cam) : 0;
     }
     crowd.begin();
     for (let i = 0; i < active.length; i++) {

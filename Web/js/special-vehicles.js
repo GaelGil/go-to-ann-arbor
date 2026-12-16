@@ -647,9 +647,9 @@ function poseLifted(c, t, cm, dt) {
   const ys = Math.sin(t.tr.yaw), yc = Math.cos(t.tr.yaw), back = t.overhang;
   const mx = hx - ys * back, mz = hz - yc * back;
   const ground = (x, z) => cm.getGroundHeight(x, z, 'car', c.position.y + 1.5);
-  const g = ground(t.tr.ax, t.tr.az), gl = ground(hx, hz), up = c.position.y + LIFT.pivotY + c.liftUp * LIFT.liftY + 0.1;
+  const g = ground(t.tr.ax, t.tr.az), gl = ground(hx, hz), lu = c.liftUp ?? 0, up = c.position.y + LIFT.pivotY + lu * LIFT.liftY + 0.1;
   // (the cradled end's tyres' feet: on the ground under the lift until it's up, then as high as the cradle)
-  const foot = gl + Math.max(0, up - t.wheelR - gl) * c.liftUp;
+  const foot = gl + Math.max(0, up - t.wheelR - gl) * lu;
   const pitch = Math.atan2(foot - g, t.L);
   const was = t.mesh.position, px = was.x, pz = was.z;
   t.mesh.position.set(mx, foot + (g - foot) * back / t.L, mz);
@@ -1012,7 +1012,9 @@ async function buildSpecialVehicles(group, nearTrack = null, solids = [], avoid 
 // The tow truck's G: what it would do now (main.js detachBoat, the hints): lift the car backed up to its lift, set down
 // the one it has; null with nothing to do
 function liftAction(c, cm) {
-  if (c.lifted) return Math.abs(c.speed) <= 4 ? { does: 'lower' } : null;
+  // (not in the moment after it's lifted: a second G in that moment, a key's repeat or one press sent twice, set it
+  // straight back down, and it seemed never to have been lifted at all)
+  if (c.lifted) return Math.abs(c.speed) <= 4 && performance.now() - c.lifted.at > 600 ? { does: 'lower' } : null;
   if (Math.abs(c.speed) > 4 || !cm.parkedCars) return null;
   const sn = Math.sin(c.heading), cs = Math.cos(c.heading), reach = LIFT.pivotZ - LIFT.reach - 0.3;
   const hx = c.position.x + sn * reach, hz = c.position.z + cs * reach;
@@ -1047,7 +1049,7 @@ function liftCar(c, cm, act) {
   cm.parkedCars.take(p, null);
   // (its box to traffic, which stops short of it: main.js stillBodies)
   const body = { position: root.position, heading: yaw, boxW: p.halfW ?? 0.95, boxL: half };
-  c.lifted = { look, mesh: root, entity, tr, L, overhang: half * 0.82, wheelR: 0.33, hx, hz, end: act.end, yaw, body, px: tr.ax, pz: tr.az, lastYaw: tr.yaw };
+  c.lifted = { look, mesh: root, entity, tr, L, overhang: half * 0.82, wheelR: 0.33, hx, hz, end: act.end, yaw, body, px: tr.ax, pz: tr.az, lastYaw: tr.yaw, at: performance.now() };
   // (drawn where it stands from the first frame, not where it was made)
   root.position.set(hx - Math.sin(tr.yaw) * half * 0.82, p.g + (p.y || 0), hz - Math.cos(tr.yaw) * half * 0.82);
   poseLifted(c, c.lifted, cm, 0);
@@ -1060,7 +1062,13 @@ function lowerCar(c, cm, sling = false) {
   c.lifted = null;
   dropLifted(t);
   const ys = Math.sin(t.tr.yaw), yc = Math.cos(t.tr.yaw);
-  const mx = t.hx - ys * t.overhang, mz = t.hz - yc * t.overhang;
+  let mx = t.hx - ys * t.overhang, mz = t.hz - yc * t.overhang;
+  // clear of the truck's own box behind it, which the cradle reaches into: set down in it, the car was shoved out from
+  // under the truck at once, fast enough to be gone up the street
+  const sn = Math.sin(c.heading), cs = Math.cos(c.heading), half = t.body.boxL;
+  const endX = mx + ys * half, endZ = mz + yc * half;
+  const past = (endX - c.position.x) * sn + (endZ - c.position.z) * cs - ((c.axles?.centerZ || 0) - (c.boxL ?? 0) - 0.3);
+  if (past > 0) { mx -= sn * past; mz -= cs * past; }
   // (lifted by its front, the car faces the truck; by its back, away from it)
   const yaw = t.end > 0 ? t.tr.yaw : t.tr.yaw + Math.PI;
   // (on a bridge's deck or a parking structure's, there: its height over the ground under it)

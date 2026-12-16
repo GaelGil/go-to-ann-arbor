@@ -17,14 +17,19 @@ import { PAD_LIFT, parkPavilions, pavilionIndex, pavilionRoofs } from '../../Web
 import { BUS_DOORS, DRIVER, RIDER, WHEEL, busDriver, coachView, fleetNumber } from '../../Web/js/bus-layout.js';
 import { drivingPosition, seatedDriver, driverView } from '../../Web/js/cockpit-layout.js';
 import { laneField, SIZE as LANE_PIXELS, TILE, WIDTH } from '../../Web/js/lane-field.js';
+import { stepSuspension, treeStrike } from '../../Web/js/car-suspension.js';
+import { treeGive, trunkContact, trunkRadius, fallingLog, followTrunk, poseLog, rideLogs } from '../../Web/js/tree-contact.js';
 import { reflectedPaint, SIDE, SPAN } from '../../Web/js/reflected-paint.js';
 import { instrumentCluster } from '../../Web/js/gearbox.js';
 import { CURB_DEPTH, drivewayCuts, flareWidth, rollOnApron } from '../../Web/js/driveway-cuts.js';
 import { fitDraft, draftEntries } from '../../Web/js/drafted-steps.js';
-import { entryGrade, lowerFloors } from '../../Web/js/entry-grade.js';
+import { bedPlan, gardenSite, habit, withinYard } from '../../Web/js/garden-plan.js';
+import { bracket } from '../../Web/js/shop-blades.js';
+import { entryGrade, lowerFloors, upperStorey } from '../../Web/js/entry-grade.js';
 import { soleField, STRIDE_MAP } from '../../Web/js/sole-field.js';
 register(new URL('./kit-hooks.mjs', import.meta.url));
 const THREE = await import('three/webgpu');
+const { fallenTree, foldBranches } = await import('../../Web/js/fallen-tree.js');
 const { MIRROR_LIMIT, mirrorTraffic } = await import('../../Web/js/mirror-traffic.js');
 const { carCasters, SHADE_REACH, shadeCapacity } = await import('../../Web/js/car-shade.js');
 const { axleContact, fitAxles, settleWheels, footprint, instancedFootprints, parkedFootprint } = await import('../../Web/js/axle-contact.js');
@@ -33,6 +38,13 @@ const { postbox } = await import('../../Web/js/postbox.js');
 const { carFittings, electricBody } = await import('../../Web/js/coachwork.js');
 const { cockpitModel } = await import('../../Web/js/cockpit-model.js');
 const { multiRange } = await import('../../Web/js/multi-range.js');
+const { canopy, shopAwning } = await import('../../Web/js/shop-awning.js');
+const { corniceGeometry, facadeTrim } = await import('../../Web/js/facade-trim.js');
+const { treePits, pitTile } = await import('../../Web/js/tree-pits.js');
+const { perennial, veins } = await import('../../Web/js/perennials.js');
+const { cartGeometry, bagGeometry } = await import('../../Web/js/cart-model.js');
+const { cartRest } = await import('../../Web/js/cart-rest.js');
+const { singlePost, twinLamp } = await import('../../Web/js/globe-lamps.js');
 const { asphaltTile } = await import('../../Web/js/road-finish.js');
 
 const { pavilionModel } = await import('../../Web/js/park-pavilions.js');
@@ -607,11 +619,119 @@ function tyreShadows() {
   parked.geometry.dispose();
 }
 
+function trunkImpacts() {
+  const oak = { x: 0, z: 0, trunk: .303 }, radius = trunkRadius(oak);
+  assert.ok(treeGive(oak.trunk) > 21 * Math.sqrt(2));
+  assert.ok(treeGive(.148) < 13);
+  for (const yaw of [0, .73, 2.8, -1.2]) {
+    const sin = Math.sin(yaw), cos = Math.cos(yaw);
+    const body = { hx: .94, hz: 2.29, centerZ: .08, sin, cos };
+    const at = (a, b, out) => trunkContact(oak, a * cos + b * sin, b * cos - a * sin, body, out);
+    for (const end of [-1, 1]) {
+      const b = end * (body.hz + radius) - body.centerZ, hit = {};
+      assert.ok(!at(.42, b + end * .008));
+      assert.ok(at(.42, b - end * .008, hit));
+      close(hit.depth, .008);
+      close(hit.nx, sin * end);
+      close(hit.nz, cos * end);
+      assert.ok(!at(body.hx + radius - .03, b - end * .03)); // past a rounded corner
+      assert.ok(at(body.hx + radius - .03, 0, hit));
+      close(hit.depth, .03);
+      close(hit.nx, cos);
+      close(hit.nz, -sin);
+    }
+  }
+  function hit(speed, x = 0, nz = -1, keep = 0, dt = 1 / 120) {
+    const car = { chassisPivot: { rotation: { x: 0, z: 0 } }, position: { x: 0, z: 0 },
+      speed, vx: 0, vz: 0, pitchVel: 0, rollVel: 0, heaveVel: 0, heaveY: 0 };
+    const shake = treeStrike(car, { x, z: -2 * nz }, 0, 1, 0, nz, speed, keep);
+    let pitch = 0, roll = 0, high = 0, low = 0, rebound = 0;
+    for (let t = 0; t < 1.2; t += dt) {
+      stepSuspension(car, 0, 0, false, dt);
+      const { x, z } = car.chassisPivot.rotation;
+      if (Math.abs(x) > Math.abs(pitch)) pitch = x;
+      rebound = Math.max(rebound, x * nz);
+      if (Math.abs(z) > Math.abs(roll)) roll = z;
+      high = Math.max(high, car.heaveY);
+      low = Math.min(low, car.heaveY);
+    }
+    assert.deepEqual([car.speed, car.vx, car.vz, car.position.x, car.position.z], [speed, 0, 0, 0, 0]);
+    const r = car.chassisPivot.rotation;
+    assert.ok(Math.abs(r.x) + Math.abs(r.z) + Math.abs(car.heaveY) < .003);
+    return { shake, pitch, roll, high, low, rebound };
+  }
+  const direct = hit(10), brush = hit(1), tree = hit(14, .56, -1, .62);
+  assert.equal(direct.roll, 0);
+  // A visible second movement without stretching the rear axle away from the body.
+  assert.ok(direct.pitch > .065 && direct.pitch < .105 && direct.rebound > .035);
+  assert.ok(direct.high > .025 && direct.high < .06 && direct.low < -.01);
+  assert.equal(hit(10, 0, 1).pitch, -direct.pitch);
+  assert.ok(brush.high < .01 && brush.shake < 1.2);
+  assert.ok(tree.shake > brush.shake && tree.roll < -.03);
+  assert.equal(tree.roll, -hit(14, -.56, -1, .62).roll);
+  assert.ok(hit(14, .56, -1, .98).high < tree.high);
+  assert.ok(Math.abs(hit(10, 0, -1, 0, 1 / 180).pitch - direct.pitch) < .006);
+}
+
+function fallenTimber() {
+  const wood = (x, y, z, r) => Object.assign(new THREE.Vector3(x, y, z), { r });
+  const pin = { x: 0, z: 0, g: 0, dx: 0, dz: 1, trunk: .14, spin: 4,
+    stem: () => [wood(0, 0, 0, .14), wood(0, 1.5, 0, .13), wood(0, 5, 0, .09)] };
+  assert.equal(fallingLog({ ...pin, trunk: .27 }, () => 0), null);
+  assert.equal(fallingLog(pin, (x, z) => .6 * z), null);
+  pin.log = fallingLog(pin, () => 0);
+  pin.rest = pin.log.rest;
+  const body = { sin: 0, cos: 1, hx: .92, hz: 2.2 };
+  const car = { position: { x: 0, z: -2.17 }, speed: 14, vx: 1, vz: 0 };
+  const contact = {};
+  assert.ok(trunkContact(pin, car.position.x, car.position.z, body, contact));
+  followTrunk(car, body, pin, contact);
+  close(car.position.z, -2.2 - trunkRadius(pin));
+  close(car.speed, .36 * pin.spin);
+  close(car.vx, 1);
+  for (const t of [.2, .7, 1]) {
+    pin.angle = t * pin.rest;
+    const m = new THREE.Matrix4().makeRotationX(pin.angle).setPosition(0, pin.log.rise * Math.sin(pin.angle) ** 2, 0);
+    poseLog(pin, m);
+    assert.equal(pin.log.clear, t === 1);
+    pin.stem().forEach((v, i) => close(v.applyMatrix4(m).distanceTo(pin.log.points[i]), 0));
+    const brush = foldBranches(m.clone(), pin);
+    if (t === 1) assert.ok(Math.abs(new THREE.Vector3(0, 2, -2).applyMatrix4(brush).y) < .25);
+  }
+  const source = new THREE.BoxGeometry(), group = new THREE.Group(), material = new THREE.MeshBasicMaterial();
+  const parts = fallenTree(group, source, material, 12, true);
+  parts.show(true, [1, 1, 1, 0], 0);
+  parts.pose(new THREE.Matrix4(), new THREE.Matrix4());
+  assert.deepEqual(group.children.map(m => m.geometry.drawRange), [{ start: 0, count: 12 }, { start: 12, count: 24 }]);
+  parts.dispose();
+  assert.ok(!group.children.length && source.index.count === 36 && source.attributes.position.count > 0);
+  const set = { x: .8, z: 1.4, centerZ: .05, radius: .325, ground: new Float64Array(4) };
+  const test = (x, z, heading, expected) => {
+    const c = { position: { x, z }, heading, boxL: 2.2, boxW: .92 };
+    set.ground.fill(0);
+    assert.equal(rideLogs(c, set, [pin.log]), expected);
+    for (let i = 0; i < 4; i++) assert.equal(set.ground[i] > .02, !!(expected & (1 << i)));
+    set.ground.fill(0);
+    assert.equal(rideLogs(c, set, [pin.log]), 0); // no second thump at rest
+    return c;
+  };
+  test(0, 1.5, 0, 0); // straddled
+  test(.8, -1, 0, 1);
+  test(-.8, -1, 0, 2);
+  test(.8, 2, 0, 5);
+  test(.8, 5, 0, 4);
+  test(-1.4, 2.5, Math.PI / 2, 3);
+  test(1.4, 2.5, Math.PI / 2, 12);
+  test(1.4, 2.5, -Math.PI / 2, 3);
+  test(.8, -2.1, 0, 0); // before the leading edge
+}
+
 function suspension() {
   for (const r of [.3, .452]) {
     const wheels = Array.from({ length: 4 }, () => ({ steerPivot: new THREE.Group() }));
     const set = axleContact({ wheelX: .91, wheelZ: 1.47, wheelRadius: r, archGap: .032,
       zRear: -2.18, zFront: 2.38 });
+    close(set.centerZ, .1);
     const { position, uv } = set.geometry.attributes;
     assert.ok(set.geometry.userData.keepArrays);
     assert.equal(set.geometry.index.count, 54);
@@ -876,6 +996,21 @@ function cockpits() {
   assert.equal(gather(cm, vehicles), 2);
   close(pos[0].z, -4);
   assert.equal(paint[0].w, 0);
+
+  // Shop glass uses world coordinates on either side of a viewer.
+  // Include the car we drive and distinguish the unlit parked vehicle.
+  const shop = mirrorTraffic(pos, axes, paint);
+  cm.activeMode = 'car';
+  cm.carLook = { hex: 0xff0000 };
+  Object.assign(car, { boxW: .84, boxL: 2, cockpit: { layout: { top: 1.44 } } });
+  assert.equal(shop(cm, vehicles, null, q.position), 4);
+  assert.deepEqual(pos.slice(0, 4).map(v => v.x), [5, 18, -1, 9]);
+  assert.deepEqual(paint.slice(0, 4).map(v => v.w), [-1, 1, 1, 1]);
+  assert.deepEqual(paint[3].toArray(), [1, 0, 0, 1]);
+  close(axes[3].x, 0);
+  close(axes[3].y, 1);
+  cm.activeMode = 'person';
+  assert.equal(shop(cm, vehicles, null, q.position), 3);
   cm.nearColliders = () => [];
   cm.parkedRevision++;
   vehicles.cars = Array.from({ length: 32 }, (_, i) => make(36 - i));
@@ -1000,7 +1135,288 @@ function aggregate() {
   }
 }
 
-for (const test of [ranges, reflections, rail, depot, furniture, shelters, walkers, buses, riverViews, timetable, boarding, busShelters, cockpits, laneTiles, reflectedLanes, coachwork, mailboxes, drainage, suspension, carShadows, tyreShadows, gradedPorches, aprons, aggregate, entrances, hillside]) {
+// Window geometry uses the same local coordinates and door mask as facadeCell.
+function frontages() {
+  const crown = corniceGeometry();
+  crown.computeBoundingBox();
+  const dimensions = crown.boundingBox.getSize(new THREE.Vector3());
+  for (const extent of dimensions.toArray()) close(extent, 1);
+  assert.ok(crown.attributes.color.count === crown.attributes.normal.count);
+  crown.dispose();
+  close(upperStorey(6, 4), 4);
+  const pitch = upperStorey(10.6, 4);
+  close(pitch, 3.24);
+  for (let h = 6.9; h <= 90; h += .05) {
+    const v = upperStorey(h, 4);
+    assert.ok(v >= 2.72 && v <= 4.35);
+    assert.ok(4 + v <= h - .12 + 1e-6);
+  }
+  const f = { x: 4, z: 8, nx: 1, nz: 0, ground: 30, height: 10.6,
+    width: 11, pitch, shop: true, foyer: null };
+  const mat = { facadeFloorHeight: 4, facadeWindowWidth: 2, facadePier: .5, facadeInset: { x: .25, y: .2 } };
+  const blocks = [{ facade: 0, frontages: [f] }];
+  for (const light of [true, false]) {
+    const group = new THREE.Group();
+    const stream = facadeTrim(group, [mat], (a, n) => assert.ok(n <= a.count), light);
+    stream(blocks, 10, 4);
+    const windows = group.getObjectByName('StoneLintels');
+    assert.equal(windows.castShadow, !light);
+    const plane = windows.geometry.attributes.wallPlane;
+    assert.ok(plane.isInstancedBufferAttribute);
+    assert.deepEqual([plane.getX(0), plane.getY(0), plane.getZ(0)], [1, 0, 4]);
+    assert.equal(windows.count, 10);
+    const out = new THREE.Matrix4();
+    for (let i = 0; i < windows.count; i++) {
+      windows.getMatrixAt(i, out);
+      const el = out.elements;
+      close(el[2], -1);
+      close(el[5], .6 * pitch);
+      close(el[8], 1);
+      close(el[12], 4);
+      close(el[13], 34 + (.2 + Math.floor(i / 5)) * pitch);
+      close(el[14], 6.5 - (i % 5) * 2);
+    }
+    stream(blocks, -20, 0);
+    assert.ok(group.children.every(m => !m.visible && m.count === 0));
+    stream(blocks, -20, 0, 10, 4);
+    assert.equal(windows.count, 10);
+    f.shop = false;
+    f.foyer = { u: 5.5, level: .1 };
+    stream(blocks, 10, 4);
+    assert.equal(windows.count, 14);
+    windows.getMatrixAt(2, out);
+    close(out.elements[14], .5); // skipped the centre door
+    f.shop = true;
+    f.foyer = null;
+    const panels = group.getObjectByName('ShopFriezes');
+    assert.equal(panels.count, 0);
+    f.height = 6;
+    f.pitch = upperStorey(6, 4);
+    stream(blocks, 10, 4);
+    assert.equal(windows.count, 0);
+    assert.ok(panels.count > 1);
+    for (let i = 0; i < panels.count; i++) {
+      panels.getMatrixAt(i, out);
+      const el = out.elements;
+      assert.ok(el[13] > f.ground + 4 && el[13] + el[5] < f.ground + 6);
+      assert.ok(el[14] - Math.abs(el[2]) / 2 > -3 && el[14] + Math.abs(el[2]) / 2 < 8);
+    }
+    f.shop = false;
+    stream(blocks, 10, 4);
+    assert.equal(panels.count, 0);
+    f.shop = true;
+    f.doors = [{ u: 3, level: .2, steps: 3, rise: .16, base: -.4 }];
+    stream(blocks, 10, 4);
+    const steps = group.getObjectByName('ShopSteps');
+    assert.equal(steps.count, 3);
+    const rails = group.getObjectByName('ShopHandrails');
+    assert.equal(rails.count, 12);
+    for (let i = 0; i < rails.count; i++) {
+      rails.getMatrixAt(i, out);
+      assert.ok(out.determinant() > 0);
+    }
+    for (let i = 0; i < 3; i++) {
+      steps.getMatrixAt(i, out);
+      const h = stream.stepTop(4.18 + i * .275, 5);
+      close(h, 30.2 - i * .16);
+      close(h, out.elements[13] + out.elements[5]);
+    }
+    assert.equal(stream.stepTop(4.2, 6.2), -Infinity);
+    assert.equal(stream.stepTop(4.2, 5, 26), -Infinity);
+    stream(blocks, 500, 500);
+    assert.equal(stream.stepTop(4.2, 5), -Infinity);
+    delete f.doors;
+    Object.assign(f, { shop: true, height: 10.6, pitch });
+    for (const mesh of group.children) {
+      const { normal, position } = mesh.geometry.attributes;
+      for (let i = 0; i < normal.count; i++) {
+        close(new THREE.Vector3().fromBufferAttribute(normal, i).length(), 1);
+        if (normal.getZ(i) > .99) assert.ok(position.getZ(i) > 0);
+      }
+      mesh.geometry.dispose();
+      mesh.dispose();
+    }
+    windows.material.dispose();
+  }
+}
+
+function shopHardware() {
+  for (const light of [false, true]) {
+    const g = shopAwning(light);
+    g.computeBoundingBox();
+    const { min, max } = g.boundingBox;
+    close(min.z, -.5);
+    close(max.z, .5);
+    assert.ok(min.x + .75 < 0 && min.y + 3.05 > 2.34);
+    assert.ok(max.x + .75 < canopy.out + .022); // behind the name
+    const n = g.attributes.normal;
+    for (let i = 0; i < n.count; i++) close(new THREE.Vector3().fromBufferAttribute(n, i).length(), 1);
+    g.dispose();
+  }
+  for (const round of [false, true]) {
+    const check = (points, normal) => {
+      const [a, b, c] = points.map(p => new THREE.Vector3(...p));
+      close(b.sub(a).cross(c.sub(a)).normalize().dot(new THREE.Vector3(...normal)), 1);
+    };
+    let count = 0;
+    const face = (points, normal, uv) => {
+      check(points, normal);
+      for (const [x, y, z] of points) {
+        assert.ok(y >= 2.61 && y <= 3.62);
+        assert.ok(-.8 * x + .6 * z > .3 && -.8 * x + .6 * z < 1.4);
+      }
+      const side = .6 * normal[0] + .8 * normal[2];
+      // Texture reads left to right from both approaches.
+      for (let i = 0; i < 3; i++) {
+        const [x, , z] = points[i];
+        close(uv[i][0], side * (.84 + .8 * x - .6 * z) / .5);
+      }
+      count++;
+    };
+    bracket({ face, quad: check }, { x: 0, z: 0, ux: .6, uz: .8, y: 3.11, radius: .5, round }, (s, t) => [s, t]);
+    assert.equal(count, round ? 40 : 16);
+  }
+}
+
+function lampPosts() {
+  for (const quality of ['near', 'far', 'mobile']) {
+    const post = singlePost(quality), { pole, glass } = twinLamp(quality);
+    for (const g of [post, pole]) {
+      const { color, normal, position } = g.attributes;
+      assert.equal(color.count, position.count);
+      assert.ok(position.array.every(Number.isFinite) && normal.array.every(Number.isFinite));
+      g.computeBoundingBox();
+      assert.ok(g.boundingBox.min.y <= -.09);
+      if (quality !== 'near') assert.ok(g.index.count <= 130 * 3);
+    }
+    glass.computeBoundingBox();
+    close(glass.boundingBox.getCenter(new THREE.Vector3()).y, 4.68);
+    // Both shapes still meet the glass after the distance swap.
+    assert.ok(post.boundingBox.max.y > 3.84 - .23 && post.boundingBox.max.y < 3.84);
+    assert.ok(pole.boundingBox.max.y >= 4.3);
+    const p = pole.attributes.position;
+    assert.ok(Array.from({ length: p.count }, (_, i) => Math.hypot(p.getX(i) - .48, p.getY(i) - 4.68, p.getZ(i)))
+      .some(r => r <= .21));
+  }
+}
+
+function treeWells() {
+  const group = new THREE.Group(), mat = new THREE.MeshBasicMaterial();
+  const grade = (x, z) => x * .045 - z * .075;
+  const a = { x: 15, z: 41, grate: false, pitRot: 1.17, pitS: .7 };
+  treePits(group, [a, { ...a, noPit: true }, { ...a, grate: true, pitS: 1 }], mat, grade);
+  assert.equal(group.children.length, 2);
+  for (const mesh of group.children) {
+    assert.equal(mesh.count, 1);
+    const { position, normal, casting } = mesh.geometry.attributes;
+    const frame = new THREE.Matrix4();
+    mesh.getMatrixAt(0, frame);
+    const point = new THREE.Vector3();
+    let top = 0, soil = -Infinity, iron = Infinity;
+    for (let i = 0; i < position.count; i++) {
+      point.fromBufferAttribute(position, i).applyMatrix4(frame);
+      const y = point.y - grade(point.x - a.x, point.z - a.z);
+      close(y, position.getY(i));
+      if (normal.getY(i) < .99) continue;
+      top = Math.max(top, y);
+      if (casting.getX(i) === 1) soil = Math.max(soil, y);
+      if (casting.getX(i) === 2) {
+        iron = Math.min(iron, y);
+        assert.ok(Math.hypot(position.getX(i), position.getZ(i)) > .31);
+      }
+    }
+    assert.ok(soil > .2 && soil < top);
+    if (mesh.name === 'TreeGratings') assert.ok(iron > soil && iron < top);
+    else assert.equal(iron, Infinity);
+  }
+  const simple = new THREE.Group();
+  treePits(simple, [a, { ...a, grate: true }], mat, grade, false);
+  for (const mesh of simple.children) {
+    assert.ok(mesh.geometry.index.count <= 26 * 3);
+    const { casting } = mesh.geometry.attributes;
+    assert.equal(casting.getX(casting.count - 1), mesh.name === 'TreeGratings' ? 2 : 1);
+  }
+  const tile = pitTile(192);
+  assert.ok(tile.generateMipmaps);
+  assert.deepEqual(tile.image.data, pitTile(192).image.data);
+}
+
+function curbCollection() {
+  const dx = .08, dz = -.14;
+  for (const bag of [true, false]) for (const fine of [true, false]) {
+    const geometry = bag ? bagGeometry(fine) : cartGeometry([0, 0, 1, .25], fine);
+    const { position, normal } = geometry.attributes;
+    const triangles = (geometry.index || position).count / 3;
+    assert.ok(triangles <= (fine ? 1800 : 140));
+    const v = new THREE.Vector3();
+    for (let i = 0; i < position.count; i++) {
+      close(v.fromBufferAttribute(normal, i).length(), 1);
+      assert.ok(position.getY(i) >= 0);
+    }
+    const height = bag ? .85 : 1.1, r = bag ? .24 : .36;
+    const base = new THREE.Matrix4().makeRotationY(-.7);
+    if (bag) base.scale(new THREE.Vector3(.93, .86, .93));
+    base.setPosition(1, 4, 8);
+    for (let i = 0; i < 8; i++) {
+      const roll = cartRest({ height, r, base: base.elements, parts: [{ geometry }] });
+      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(i, .35 * i, -1.71 * i));
+      let frames = 0;
+      while (!roll.settle(q, dx, dz, 1 / 60)) assert.ok(++frames < 60);
+      const fall = new THREE.Matrix4().makeRotationFromQuaternion(q);
+      const anchor = roll.local.clone().negate();
+      base.premultiply(new THREE.Matrix4().makeTranslation(anchor)).premultiply(fall);
+      base.elements[13] += roll.height(q, dx, dz);
+      let lowest = Infinity;
+      for (let k = 0; k < position.count; k++) {
+        v.fromBufferAttribute(position, k).applyMatrix4(base);
+        lowest = Math.min(lowest, v.y - dx * v.x - dz * v.z);
+      }
+      close(lowest, 0);
+    }
+  }
+}
+
+function frontGardens() {
+  const lawn = { x0: 0, z0: -4, x1: 12, z1: 0, rings: [
+    [0, -4, 12, -4, 12, 0, 0, 0], [2, -3, 3, -3, 3, -1, 2, -1]
+  ] };
+  const hard = x => x > 10;
+  assert.equal(withinYard(lawn, 2.4, -2), false);
+  assert.equal(gardenSite({ x: 1.91, z: -2, r: .2 }, [lawn], hard), false);
+  assert.equal(gardenSite({ x: 9.92, z: -2, r: .2 }, [lawn], hard), false);
+  let sites = 0;
+  for (let i = 1; i <= 40; i++) {
+    const home = { garden: { x: 0, z: 0, ux: 1, uz: 0, length: 12, door: 6, deck: 0,
+      yard: 4, used: [[5, 7, 0, 4]], seed: i / 41 } };
+    const plan = bedPlan(home);
+    assert.deepEqual(plan, bedPlan(home));
+    for (const p of plan) {
+      if (!gardenSite(p, [lawn], hard)) continue;
+      sites++;
+      assert.ok(p.x + p.r <= 5 || p.x - p.r >= 7);
+      assert.ok(p.x + p.r <= 10 && p.z - p.r >= -4 && p.z + p.r <= 0);
+      assert.equal(habit(p, 190).kind, p.kind);
+      for (const d of [0, 60, 337]) {
+        const h = habit(p, d);
+        assert.ok(!h || h.kind === 'Stubble' || h.kind === 'SeedHeads' || (h.kind === 'Grasses' && h.dry === 1));
+      }
+    }
+  }
+  assert.ok(sites > 120);
+  for (const kind of ['Hostas', 'Grasses', 'Daisies', 'SeedHeads', 'Salvia', 'Stubble']) {
+    const near = perennial(kind), far = perennial(kind, false);
+    assert.ok(far.index.count < near.index.count && near.index.count <= 2100 * 3);
+    for (const g of [near, far]) {
+      for (const a of Object.values(g.attributes)) assert.ok(a.array.every(Number.isFinite));
+      g.computeBoundingBox();
+      assert.ok(g.boundingBox.min.y < 0 && g.boundingBox.max.y < 1);
+    }
+    assert.ok(Math.abs(near.boundingBox.max.y - far.boundingBox.max.y) < .05);
+  }
+  assert.ok(veins().generateMipmaps);
+}
+
+for (const test of [frontGardens, curbCollection, lampPosts, treeWells, shopHardware, frontages, ranges, reflections, rail, depot, furniture, shelters, walkers, buses, riverViews, timetable, boarding, busShelters, cockpits, laneTiles, reflectedLanes, coachwork, mailboxes, drainage, suspension, trunkImpacts, fallenTimber, carShadows, tyreShadows, gradedPorches, aprons, aggregate, entrances, hillside]) {
   test();
   console.log('Passed', test.name);
 }

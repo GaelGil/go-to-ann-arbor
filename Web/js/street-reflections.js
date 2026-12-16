@@ -6,6 +6,8 @@ import {
 import { hot } from '../lamp-game.js';
 import { TIER } from './device-tier.js';
 import { cloudLayer, cloudUV, CLOUD_SCALE } from './clouds.js';
+import { townGlow, TOWN_X0, TOWN_Z0, TOWN_SIZE } from './town-map.js';
+import { trafficInGlass } from './reflected-traffic.js';
 import { FIELD_SIZE, DISTANCE_SCALE, rasterStreetField } from './street-field.js';
 
 export const localReflections = !!(TIER.ao && cloudLayer);
@@ -79,7 +81,7 @@ export function skyLight(u, p, r, night, high = false) {
 
 // Reconstruct floors and shop bays along the struck facade. The bearing
 // is stored modulo pi, so flip the normal to face the incident ray.
-function faceLight(u, q, y, dir, night) {
+function faceLight(u, q, y, dir, night, blur) {
   const code = floor(sample(floor(q).add(0.5)).b.mul(255).add(0.5)).toVar();
   const angle = floor(code.div(8)).mul(Math.PI / 32);
   const tangent = vec2(cos(angle), sin(angle));
@@ -96,7 +98,13 @@ function faceLight(u, q, y, dir, night) {
   const uv = abs(fract(bay).sub(0.5));
   const display = smoothstep(4.0, 3.25, y).mul(smoothstep(0.5, 1.05, y));
   const width = glass.select(float(0.46), mix(0.235, 0.44, display));
-  const window = smoothstep(width.add(0.058), width.sub(0.058), uv.x).mul(smoothstep(0.395, 0.27, uv.y));
+  // A satin surface sees an area of the facade. Widen the window
+  // edges by the ray footprint and approach the mean glass coverage
+  // once it spans a whole bay. Glass and mirrors keep the sharp trace.
+  const wx = blur ? blur.mul(.46).add(.058) : float(.058);
+  const wy = blur ? blur.mul(.263) : float(0);
+  let window = smoothstep(width.add(wx), width.sub(wx), uv.x).mul(smoothstep(wy.add(.395), float(.27).sub(wy), uv.y));
+  if (blur) window = mix(window, width.mul(1.33), smoothstep(.38, 1.52, blur));
   const lit = fract(sin(dot(floor(bay), vec2(22.63, 77.98))).mul(918.26));
   // Broken rows of warm lights with darker lintels and mullions.
   const frame = smoothstep(0.00, 0.044, uv.x).mul(0.55).add(0.45);
@@ -111,7 +119,7 @@ function faceLight(u, q, y, dir, night) {
 // Trace reflected rays in plan, including streets behind the viewer.
 // Heights are relative to street level. Fade the last few metres into
 // the surrounding sky and keep distant cars on the ordinary sky probe.
-export function streetRadiance(u, p, r, height, wallDistance = null, backdrop = null) {
+export function streetRadiance(u, p, r, height, wallDistance = null, backdrop = null, spread = null) {
   return Fn(() => {
     const night = smoothstep(0.44, 1.49, u.uInteriorGlow).toVar();
     const env = (backdrop ?? skyLight(u, p, r, night)).toVar();
@@ -135,7 +143,8 @@ export function streetRadiance(u, p, r, height, wallDistance = null, backdrop = 
         leaves.assign(max(leaves, crown.mul(reach)));
         If(d.lessThan(1.03), () => {
           const roof = smoothstep(-0.5, 0.32, s.g.mul(127.5).sub(y));
-          env.assign(mix(env, faceLight(u, q, y, dir, night), reach.mul(roof)));
+          const blur = spread ? t.mul(spread).toVar() : null;
+          env.assign(mix(env, faceLight(u, q, y, dir, night, blur), reach.mul(roof)));
           // Rear-view mirrors also composite traffic in front of this wall.
           if (wallDistance) wallDistance.assign(mix(wallDistance, t, roof));
           Break();
@@ -149,19 +158,46 @@ export function streetRadiance(u, p, r, height, wallDistance = null, backdrop = 
   })();
 }
 
+// At shop height, a level ray usually ends at another wall, not in the
+// brightest part of the sky. Continue the short street trace with two
+// broad samples of the actual roof map. Keep openings over parks and the
+// river and soften the transition as the detailed reflection fades.
+function shopHorizon(u, p, r, y, night) {
+  const uv = p.xz.sub(vec2(TOWN_X0, TOWN_Z0)).div(TOWN_SIZE);
+  const block = texture(townGlow, uv.add(r.xz.mul(37 / TOWN_SIZE))).level(.88);
+  const far = texture(townGlow, uv.add(r.xz.mul(96 / TOWN_SIZE))).level(1.65);
+  const pitch = max(block.b.mul(127.5).sub(y).div(37), far.b.mul(127.5).sub(y).div(96));
+  const across = smoothstep(-.029, .049, pitch.sub(r.y)).mul(smoothstep(-.095, -.014, r.y));
+  const haze = mix(vec3(.108, .135, .16), vec3(.012, .014, .021), night);
+  const show = block.r.add(far.r).mul(.5);
+  const walls = haze.add(u.uSkyHorizonColor.mul(.074)).add(vec3(.35, .182, .094).mul(show.mul(night)));
+  return mix(skyLight(u, p, r, night), walls, across);
+}
+
 // The same glass over a furnished room and over its distant stand-in.
 // A little bow in each sheet catches a different strip of sky. Start
 // outside the building so a grazing ray clears this wall.
-export function shopGlass(u, p, n, view, pane, y) {
+export function shopGlass(u, p, n, view, pane, y, traffic = null) {
   const tangent = vec3(n.z, 0, n.x.negate());
   const bow = fract(pane).sub(0.5).mul(0.014);
   const glass = normalize(n.add(tangent.mul(bow)).add(vec3(0, y.mul(0.004), 0)));
   const r = reflect(view.negate(), glass);
-  const across = streetRadiance(u, p.add(n.mul(1.12)), r, y);
   const night = smoothstep(0.35, 1.15, u.uInteriorGlow);
+  const wall = traffic ? float(66).toVar() : null;
+  const env = shopHorizon(u, p, r, y, night);
+  const across = streetRadiance(u, p.add(n.mul(1.12)), r, y, wall, env).toVar();
+  if (traffic) {
+    const distance = length(p.sub(cameraPosition));
+    If(traffic.count.greaterThan(0).and(distance.lessThan(29)).and(r.y.lessThan(.37)), () => {
+      const depth = wall.div(length(r.xz).max(.001)).toVar();
+      const street = vec3(across).toVar();
+      trafficInGlass(traffic, street, depth, r, night, p);
+      across.assign(mix(street, across, smoothstep(19, 29, distance)));
+    });
+  }
   const edge = max(smoothstep(1.96, 2.87, y), smoothstep(0.5, 0.27, y));
   const gain = mix(0.69, 0.85, night).mul(edge.mul(-0.34).add(1));
   const fres = dot(view, n).abs().clamp().oneMinus().pow(2.2);
-  const alpha = fres.mul(0.65).add(0.155).add(edge.mul(0.12)).mul(mix(1.0, 0.71, night));
+  const alpha = fres.mul(.565).add(.151).add(edge.mul(.085)).mul(mix(1, .73, night));
   return vec4(across.mul(vec3(0.81, 0.94, 0.98)).mul(gain), alpha.clamp(0.05, 0.9));
 }

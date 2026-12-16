@@ -1,8 +1,10 @@
 import * as THREE from 'three/webgpu';
+import { texture } from 'three/tsl';
 import { GEO } from './city-geodata.js';
 import { groundHeight } from './terrain.js';
 import { TIER, phoneCanvas, uploadOnce } from './device-tier.js';
-import { SHOP_TYPES, SHOP_CUISINES, signType, signCuisine, signPlace, awningOver } from './shop-types.js';
+import { SHOP_TYPES, SHOP_CUISINES, signType, signCuisine, signPlace, awningOver, shopBays, shopOutlines } from './shop-types.js';
+import { BLADE_ROWS, bladeSigns } from './shop-blades.js';
 import { marqueeSigns } from './theater-marquees.js';
 
 // Lamp: a sign over each named shop, restaurant, cafe and bar from OpenStreetMap (GEO.signs, placed by the generator on
@@ -70,7 +72,7 @@ const CUISINE_STYLES = {
 // is a board light enough to want dark letters?
 const pale = (hex) => parseInt(hex.slice(1, 3), 16) + parseInt(hex.slice(3, 5), 16) + parseInt(hex.slice(5, 7), 16) > 480;
 
-function buildShopSigns(group) {
+function buildShopSigns(group, glow) {
   group.name = 'ShopSigns';
   const { names = [], list = [] } = GEO.signs || {};
   const count = Math.min(list.length / 7, COLS * ROWS);
@@ -78,7 +80,8 @@ function buildShopSigns(group) {
 
   // painted at half the size where memory is short (every tier but 'full': a phone, a Mac with less memory: device-tier.js)
   const K = TIER.name === 'full' ? 1 : TIER.name === 'phone' ? 0.3 : 0.5;
-  const W = CELL_W * COLS, H = CELL_H * Math.ceil(count / COLS);
+  const blades = TIER.name === 'full' || TIER.name === 'light';
+  const W = CELL_W * COLS, H = CELL_H * Math.ceil(count / COLS) + (blades ? BLADE_ROWS : 0);
   const canvas = document.createElement('canvas');
   canvas.width = W * K;
   canvas.height = H * K;
@@ -94,6 +97,17 @@ function buildShopSigns(group) {
       if (uvs) out.uv.push(...uvs[k]);
     }
   };
+
+  const hang = blades && bladeSigns(ctx, W, H, shopBays(), shopOutlines(), {
+    quad: (corners, n) => quad(back, corners, n),
+    face(corners, n, uv) {
+      for (let k = 0; k < 3; k++) {
+        face.pos.push(...corners[k]);
+        face.uv.push(...uv[k]);
+        face.nrm.push(...n);
+      }
+    }
+  });
 
   const lettered = new Set(); // the awnings with a name on them already
   let onAwnings = 0;
@@ -111,7 +125,8 @@ function buildShopSigns(group) {
     // (on a low building the generator hung it low, over what was blank wall: now up over the shopfront's glass)
     if (place) { x = place.x; z = place.z; w = place.w; y = place.fascia ?? Math.min(3.4, y + 0.5); }
     const name = names[ni];
-    const style = CUISINE_STYLES[SHOP_CUISINES[signCuisine(i)]] || STYLES[SHOP_TYPES[signType(i)]];
+    const type = SHOP_TYPES[signType(i)], cuisine = SHOP_CUISINES[signCuisine(i)];
+    const style = CUISINE_STYLES[cuisine] || STYLES[type];
     let pick = 0;
     for (let k = 0; k < name.length; k++) pick = (pick * 31 + name.charCodeAt(k)) >>> 0;
     // the board, painted into its cell, its letters squeezed so they read right once stretched over the board
@@ -156,12 +171,12 @@ function buildShopSigns(group) {
     ctx.fillStyle = ink;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(text, 0, 0);
+    ctx.fillText(text, 0, 0, room);
     ctx.restore();
 
     // the board on the wall: its face out along the wall's normal, centred on (x, z)
     const a = (deg * Math.PI) / 180;
-    let nx = Math.sin(a), nz = Math.cos(a); // outward
+    let nx = place?.nx ?? Math.sin(a), nz = place?.nz ?? Math.cos(a); // outward
     let ux = nz, uz = -nx; // along the wall, left to right as seen from the street
     // On a slope the sign follows its own bay's door and glass (shop-types.js).
     // (on a shopping centre's canopy, its fascia: shop-canopies.js, as high as the shopfront under it stands)
@@ -174,6 +189,7 @@ function buildShopSigns(group) {
     // valance instead, as shops letter theirs, and there is no board (a second business under the one awning keeps
     // its board, hung clear above the canvas)
     const awning = awningOver(x, z, nx, nz);
+    if (hang && place && place.fascia == null && !awning) hang(i, type, cuisine, pick, g, board, ink, neon);
     let valance = false;
     if (awning && !lettered.has(awning)) {
       lettered.add(awning);
@@ -196,11 +212,14 @@ function buildShopSigns(group) {
       [[u0, v0], [u1, v0], [u1, v1], [u0, v1]]);
     if (valance) continue; // (sewn on the canvas: no box behind it)
     // its edges: a shallow box back to the wall
+    // The surveyed sign centre is offset from the wall. Extend the
+    // returns back to the masonry, clear of the canopy fascia.
+    if (place && place.fascia == null) { x -= nx * .19; z -= nz * .19; }
     const e = 0.03;
     const top = [P(x, z, -hw - e, y1 + e), P(x, z, hw + e, y1 + e), P(fx, fz, hw + e, y1 + e), P(fx, fz, -hw - e, y1 + e)];
-    quad(back, top, [0, 1, 0]);
+    quad(back, top.reverse(), [0, 1, 0]);
     const bot = [P(fx, fz, -hw - e, y0 - e), P(fx, fz, hw + e, y0 - e), P(x, z, hw + e, y0 - e), P(x, z, -hw - e, y0 - e)];
-    quad(back, bot, [0, -1, 0]);
+    quad(back, bot.reverse(), [0, -1, 0]);
     for (const s of [-1, 1]) {
       const sx = s * (hw + e);
       const side = s > 0
@@ -224,6 +243,12 @@ function buildShopSigns(group) {
   faceGeo.setAttribute('uv', new THREE.Float32BufferAttribute(face.uv, 2));
   faceGeo.computeBoundingSphere();
   const faceMat = new THREE.MeshStandardNodeMaterial({ map: tex, emissiveMap: tex, emissive: 0xffffff, emissiveIntensity: 0.18, roughness: 0.6 });
+  if (blades && glow) {
+    // Keep dark enamels dark. Only the lettering and brighter borders
+    // have enough transmission to glow under their evening lamps.
+    const paint = texture(tex).rgb;
+    faceMat.emissiveNode = paint.mul(paint.mul(.72).add(.28)).mul(glow.mul(.56).add(.13));
+  }
   const faces = new THREE.Mesh(faceGeo, faceMat);
   faces.name = 'ShopSignFaces';
   faces.receiveShadow = true;

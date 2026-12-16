@@ -10,7 +10,7 @@ import { blockLift } from './wheel-support.js';
 import { b2bTop } from './b2b-trail.js';
 import { bridgeLampSeat } from './bridge-structure.js';
 import { TIER } from './device-tier.js';
-import { twinLamp, frostedGlass } from './globe-lamps.js';
+import { twinLamp, singlePost, castIron, frostedGlass } from './globe-lamps.js';
 import { detailRange } from './scene-culling.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
@@ -28,6 +28,7 @@ import {
 } from './city-config.js';
 import { bakeWoodsFloor, treeWind, cityUniforms, createSteamMaterial, createTreeGrateMaterial } from './tsl-materials.js';
 import { createTreeField, createShrubs } from './trees.js';
+import { treePits } from './tree-pits.js';
 import { b2bNearest, B2B_TREAD } from './b2b-route.js';
 import { log } from '../lamp-game.js';
 import { REAL_TREES, REAL_TREE_KINDS, REAL_TREE_HEIGHTS } from './tree-geodata.js';
@@ -206,18 +207,14 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
   // Cobra-head luminaire on the end of the arm: flattened grey housing, flat lens underneath
   const lampHousingGeo = new THREE.SphereGeometry(1, 14, 4, 0, Math.PI * 2, 0, Math.PI / 2).scale(0.7, 0.2, 0.3);
   const lampLensGeo = new THREE.CircleGeometry(1, 16).rotateX(Math.PI / 2).scale(0.6, 1, 0.24).translate(0, -0.005, 0);
-  // Classic NYC cast-iron pedestrian post-top globe lightpole (fluted base + shaft + decorative capital + opal globe)
-  const pedLampPostGeo = mergeGeometries([
-    new THREE.CylinderGeometry(0.11, 0.16, 0.85, 10).translate(0, 0.425, 0),
-    new THREE.CylinderGeometry(0.065, 0.085, 2.75, 10).translate(0, 2.22, 0),
-    new THREE.CylinderGeometry(0.14, 0.07, 0.16, 10).translate(0, 3.62, 0)
-  ]);
+  const fineLamps = TIER.name === 'full' || TIER.name === 'light';
+  const lampLevel = fineLamps ? 'near' : 'mobile';
+  const pedLampPostGeo = singlePost(lampLevel);
   const pedGlobeGeo = new THREE.SphereGeometry(0.23, 8, 6).translate(0, 3.84, 0);
   // Ann Arbor's downtown ornamental streetlight: a black fluted post about 4.5 m tall with a scrolled crossarm and two
   // white globes, along Main, Liberty, Washington, Fourth and Fifth (GEO.streetlights kind 2)
-  const fineLamps = TIER.name === 'full' || TIER.name === 'light';
-  const nearLamp = twinLamp(fineLamps ? 'near' : 'mobile');
-  const ornateMetalMat = new THREE.MeshStandardNodeMaterial({ color: 0x1c1e20, roughness: 0.5, metalness: 0.55 });
+  const nearLamp = twinLamp(lampLevel);
+  const ornateMetalMat = castIron();
 
   // =========================================================================
   // 1. NYC CANTILEVERED TRAFFIC SIGNALS, STREET BLADES & WALK SIGNALS
@@ -725,9 +722,14 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
     for (let i = 0; i < lampHeadMatrices.length; i++) lampLensMesh.setColorAt(i, white);
     lampLensMesh.instanceColor.needsUpdate = true;
   }
-  const pedPosts = addMatrixArrayInstanced(pedLampPostGeo, poleMetalMat, pedPostMatrices);
-  // ~28k posts: they cast as 4-sided base + shaft (16 triangles instead of 120; scene-culling.js shadow stand-ins)
+  const pedPosts = addMatrixArrayInstanced(pedLampPostGeo, ornateMetalMat, pedPostMatrices);
   if (pedPosts) {
+    pedPosts.name = 'SingleLampPosts';
+    if (fineLamps) {
+      pedPosts.userData.cullDistance = 780;
+      detailRange(pedPosts, singlePost('far'), 42);
+    }
+    // Keep the four-sided base and shaft in both shadow cascades.
     pedPosts.userData.shadowStandIn = mergeGeometries([
       new THREE.CylinderGeometry(0.12, 0.18, 0.85, 4, 1, true).translate(0, 0.425, 0),
       new THREE.CylinderGeometry(0.072, 0.094, 2.85, 4, 1, true).translate(0, 2.275, 0)
@@ -1606,6 +1608,7 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
   if (TIER.name === 'phone' && TIER.stream && parkTreeSites) parkTreeSites.length = 0;
   // the drafted houses' shrubs and hedges, in the trees' own leaves
   if (draftedYard.length) group.add(createShrubs(treeField, yardLeaves(draftedYard)));
+  let understory;
   // Lamp: the understory of the mapped woods (OpenStreetMap's woods, yards.js woodsTrees kind 0): a bush or a clump of
   // saplings beside three in four of their trees, drawn only within 160 m, so a wood reads as a thicket from its road
   if (TIER.name !== 'phone') {
@@ -1699,10 +1702,10 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
     if (offPath) log(`[trees] understory: ${offPath} bushes kept off the Border to Border Trail`);
     log(`[trees] understory: ${bushes.length} bushes, ${wildLots} of them in the canopy's own woods away from buildings`);
     if (bushes.length) {
-      const under = createShrubs(treeField, { bushes, wild: true });
-      under.name = 'WoodsUnderstory';
-      under.traverse((o) => { if (o.isInstancedMesh) { o.userData.cullDistance = 160; o.castShadow = false; } });
-      group.add(under);
+      understory = createShrubs(treeField, { bushes, wild: true });
+      understory.name = 'WoodsUnderstory';
+      understory.traverse((o) => { if (o.isInstancedMesh) { o.userData.cullDistance = 160; o.castShadow = false; } });
+      group.add(understory);
       console.info(`[streetDetails] ${bushes.length} bushes under the woods`);
     }
     bakeWoodsFloor(floor);
@@ -1710,54 +1713,7 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
   sidewalkTreePositions = sidewalkTreePositions.filter((t) => treeField.sites.has(t));
   console.info(`[streetDetails] ${treeField.stats.trees} trees (${sidewalkTreePositions.length} street trees)`);
 
-  const grateMat = createTreeGrateMaterial();
-  const pitCurbMat = new THREE.MeshStandardNodeMaterial({ color: 0x484642, roughness: 0.88 });
-  const pitSoilMat = new THREE.MeshStandardNodeMaterial({ color: 0x241c14, roughness: 0.96 });
-
-  // Curbside tree pit surrounds & dark soil beds, with concentric cast-iron grates on the Midtown avenues
-  // (pits run along the curb: t.pitRot = PI/2 on cross streets)
-  const pitCurbGeo = new THREE.BoxGeometry(1.7, 0.22, 2.6);
-  const pitSoilGeo = new THREE.BoxGeometry(1.35, 0.23, 2.25);
-  const pitGrateGeo = new THREE.RingGeometry(0.24, 0.82, 12, 1).rotateX(-Math.PI / 2);
-  const pittedTrees = sidewalkTreePositions.filter((t) => !t.noPit); // Lamp: tree-lawn trees stand in grass
-  const gratedTrees = pittedTrees.filter((t) => t.grate !== false);
-
-  const pitCurbInst = new THREE.InstancedMesh(pitCurbGeo, pitCurbMat, Math.max(1, pittedTrees.length));
-  const pitSoilInst = new THREE.InstancedMesh(pitSoilGeo, pitSoilMat, Math.max(1, pittedTrees.length));
-  pitCurbInst.count = pitSoilInst.count = pittedTrees.length;
-  const pitGrateInst = new THREE.InstancedMesh(pitGrateGeo, grateMat, Math.max(1, gratedTrees.length));
-  pitCurbInst.receiveShadow = true;
-  pitSoilInst.receiveShadow = true;
-  pitGrateInst.receiveShadow = true;
-  pitGrateInst.count = gratedTrees.length;
-
-  pittedTrees.forEach((t, i) => {
-    dummy.rotation.set(0, t.pitRot || 0, 0);
-    dummy.scale.set(t.pitS || 1, 1, 1);
-    dummy.position.set(t.x, 0.19, t.z);
-    dummy.updateMatrix();
-    pitCurbInst.setMatrixAt(i, dummy.matrix);
-
-    dummy.position.set(t.x, 0.20, t.z);
-    dummy.updateMatrix();
-    pitSoilInst.setMatrixAt(i, dummy.matrix);
-  });
-  gratedTrees.forEach((t, i) => {
-    dummy.rotation.set(0, 0, 0);
-    dummy.position.set(t.x, 0.225, t.z);
-    dummy.updateMatrix();
-    pitGrateInst.setMatrixAt(i, dummy.matrix);
-  });
-  pitCurbInst.instanceMatrix.needsUpdate = true;
-  pitSoilInst.instanceMatrix.needsUpdate = true;
-  pitGrateInst.instanceMatrix.needsUpdate = true;
-  // Their footprint would keep these 20 cm boxes drawn at any distance (scene-culling.js): culled with the cross-street
-  // trees over them instead (trees.js MAX_DIST)
-  for (const pit of [pitCurbInst, pitSoilInst, pitGrateInst]) {
-    pit.computeBoundingSphere();
-    pit.userData.cullDistance = 950;
-  }
-  group.add(pitCurbInst, pitSoilInst, pitGrateInst);
+  treePits(group, sidewalkTreePositions, createTreeGrateMaterial(), groundHeight, TIER.name === 'full');
 
   function hashPos(x, y, z) {
     const s = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453;
@@ -2105,7 +2061,7 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
       ...(furnMeshes[kind] ? { parts: [furnMeshes[kind], i] } : { fixed: true }), ...(kind === 'flagpole' ? { posed: flagPosed(i) } : {}) }));
   }
   // (`streetTrees`: the trees along the curbs, for the parking meters to stand clear of: parking-meters.js)
-  return { group, footprints, signalClock, signalIntersections, audioSignals, treeField, obstacles, update, canopy, blackout, pavilionTop, streetTrees: sidewalkTreePositions };
+  return { group, footprints, signalClock, signalIntersections, audioSignals, treeField, obstacles, update, canopy, blackout, pavilionTop, streetTrees: sidewalkTreePositions, understory };
 }
 
 export { buildStreetDetails, createTrafficSignalLensMaterial };

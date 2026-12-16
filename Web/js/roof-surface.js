@@ -1,7 +1,7 @@
 // Sheet roofing on the surveyed office blocks, warehouses and flats.
 // A tile is 24 m square. Each three-metre roll has its own laps and
 // repair strips. R holds value, G relief and B the shallow depressions
-// where rain collects. One filtered lookup, shared by the three outputs.
+// where rain collects. A keeps the seamless weather field for the walls.
 import * as THREE from 'three/webgpu';
 import { Fn, If, float, vec2, vec3, mix, smoothstep, texture, dFdx, dFdy,
   fract, attribute, color } from 'three/tsl';
@@ -51,7 +51,7 @@ function roofing() {
         pixels[p] = 185 + tint + grain * 45 + lip - low * 40 - stain * 43 - (repair ? 39 : 0);
         pixels[p + 1] = 108 + grain * 40 + lip * 1.68 - low * 31 + (repair ? 46 : 0);
         pixels[p + 2] = 103 + grain * 13 + low * 210 - (repair || d < 3 ? 30 : 0);
-        pixels[p + 3] = 255;
+        pixels[p + 3] = 128 + low * 196 + grain * 88;
       }
     }
   }
@@ -67,11 +67,24 @@ function roofing() {
 
 hot(import.meta).dispose(() => { sheet?.dispose(); });
 
+// Sample the unused channel of the roof sheet at three scales. The
+// facade already binds this texture. Wall coordinates avoid losing
+// fine detail on long streets or on a building with a large seed.
+export function wallWeather(facade) {
+  const offset = fract(vec2(.741, .353).mul(facade.boxSeed));
+  const p = vec2(facade.wallS, facade.vCoord);
+  return {
+    stain: texture(roofing(), p.mul(vec2(.079, .107)).add(offset)).a,
+    run: texture(roofing(), p.mul(vec2(.743, .134)).add(offset.yx)).a,
+    grit: texture(roofing(), p.mul(vec2(.621, .971))).a
+  };
+}
+
 export function flatRoof(facade, u, modern) {
   const seed = facade.boxSeed;
   // The otherwise unused wall coordinates on the top triangles are in
   // metres along and across this building's longest edge.
-  const st = attribute('facadeWall', 'vec3').xy.div(24).add(fract(vec2(0.47, 0.28).mul(seed)));
+  const st = attribute('facadeWall', 'vec4').xy.div(24).add(fract(vec2(0.47, 0.28).mul(seed)));
   const sample = Fn(() => {
     const dx = dFdx(st).toVar(), dy = dFdy(st).toVar();
     const data = vec3(0).toVar();

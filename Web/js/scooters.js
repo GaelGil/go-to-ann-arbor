@@ -2,6 +2,9 @@ import * as THREE from 'three/webgpu';
 import { asset, log, random } from '../lamp-game.js';
 import { nativeJSON, toWorld } from './live-feeds.js';
 import { groundHeight } from './terrain.js';
+import { fitBicycle, blockLift } from './wheel-support.js';
+import { footprint, instancedFootprints } from './axle-contact.js';
+import { createContactShadowMaterial } from './tsl-materials.js';
 import { MOTO_SPECS, buildMotoGeometry, createMotoMaterial } from './motorcycles.js';
 import { ROADS, blockAt } from './city-config.js';
 import { TIER } from './device-tier.js';
@@ -96,18 +99,28 @@ function onSidewalk(x, z) {
   return { x, z };
 }
 
-function createScooters(group) {
+function createScooters(group, paved) {
   group.name = 'Scooters';
-  const spec = MOTO_SPECS.escooter;
+  const spec = { ...MOTO_SPECS.escooter, kickstand: true };
   const mat = createMotoMaterial(0x24272b, { parked: true });
   const meshes = [buildMotoGeometry(spec, true), buildMotoGeometry(spec, false), buildMotoGeometry(spec, false, false)].map((g, i) => {
     const m = new THREE.InstancedMesh(g, mat, SHOWN);
     m.count = 0;
     m.frustumCulled = false;
     m.castShadow = i === 0;
+    m.receiveShadow = true;
     group.add(m);
     return m;
   });
+  const contacts = instancedFootprints(SHOWN);
+  const shade = new THREE.InstancedMesh(contacts.geometry, createContactShadowMaterial({ axles: contacts.axles }), SHOWN);
+  const { w, l, x, z } = footprint(spec);
+  const footprintScale = new THREE.Vector3(w * 2, 1, l * 2);
+  for (let i = 0; i < SHOWN; i++) contacts.sizes.setXYZW(i, w, l, x, z);
+  shade.count = 0;
+  shade.frustumCulled = false;
+  shade.renderOrder = 998;
+  group.add(shade);
   const camAt = { x: 0, z: 0 };
 
   let spots = []; // { x, z, yaw, g, lean }: the feed's, then the strewn ones
@@ -152,19 +165,40 @@ function createScooters(group) {
   const pos = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1);
   const near = [], shown = [];
   const fq = new THREE.Quaternion(), fq2 = new THREE.Quaternion(), fax = new THREE.Vector3();
+  // The sidewalk and campus paths stand above the terrain by more
+  // than the deck's clearance. Reuse the rider's two wheel contacts.
+  // Only solve them once per spot, and again after a scooter moves.
+  const support = {};
+  function seat(s) {
+    support.pitch = 0;
+    fitBicycle(support, pos.set(s.x, s.g, s.z), s.yaw, spec.wb / 2, spec.rf, groundHeight, paved);
+    s.pitch = -support.pitch;
+    s.base = s.g + support.rise;
+  }
+  // Lying on one grip and the edges of the tyres.
+  const downAngle = 1.34, downLift = 0.028;
+  const restY = s => s.base + (s.down ? downLift : 0.004);
   function draw() {
     const n = [0, 0, 0];
+    shade.count = 0;
     for (let i = 0; i < shown.length; i++) {
       const s = shown[i];
       const d2 = (s.x - camAt.x) ** 2 + (s.z - camAt.z) ** 2, lod = d2 < NEAR * NEAR ? 0 : d2 < FAR * FAR ? 1 : 2;
       if (s.fly) m4.compose(pos.set(s.x, s.fly.y, s.z), s.fly.q, one);
       else {
-        e.set(0, s.yaw, s.lean); // on its kickstand, or lying on its side
+        if (s.base === undefined) seat(s);
+        e.set(s.pitch, s.yaw, s.lean);
         q.setFromEuler(e);
-        m4.compose(pos.set(s.x, s.g + 0.02 + (s.down ? 0.2 : 0), s.z), q, one);
+        m4.compose(pos.set(s.x, restY(s), s.z), q, one);
       }
       meshes[lod].setMatrixAt(n[lod]++, m4);
+      if (!s.fly && !s.down && lod === 0) {
+        q.setFromEuler(e.set(s.pitch, s.yaw, 0));
+        m4.compose(pos.set(s.x, s.base + .014, s.z), q, footprintScale);
+        shade.setMatrixAt(shade.count++, m4);
+      }
     }
+    shade.instanceMatrix.needsUpdate = true;
     meshes.forEach((m, lod) => { m.count = n[lod]; m.instanceMatrix.needsUpdate = true; });
   }
 
@@ -183,9 +217,9 @@ function createScooters(group) {
       if (Math.abs(lx) > body[0] + 0.25 || Math.abs(lz) > body[1] + 0.4) continue;
       const a = Math.abs(sp), side = Math.sign(lx) || 1, across = (0.3 + random() * 0.6) * a * side;
       const fling = 0.95 + random() * 0.35;
-      e.set(0, s.yaw, s.lean);
+      e.set(s.pitch, s.yaw, s.lean);
       s.fly = {
-        y: s.g + 0.02 + (s.down ? 0.2 : 0), vx: sn * sp * fling + cs * across, vz: cs * sp * fling - sn * across, vy: Math.min(9, 2 + a * 0.4),
+        y: restY(s), vx: sn * sp * fling + cs * across, vz: cs * sp * fling - sn * across, vy: Math.min(9, 2 + a * 0.4),
         q: new THREE.Quaternion().setFromEuler(e), ax: cs * (0.5 + random()), ay: (random() - 0.5) * 1.5, az: -sn * (0.5 + random()),
         w: Math.min(18, 5 + a * 0.7), bounces: 0, settle: 0, side: random() < 0.5 ? -1 : 1
       };
@@ -201,18 +235,18 @@ function createScooters(group) {
       const f = s.fly;
       if (f.settle > 0) {
         f.settle += dt * 3;
-        e.set(0, s.yaw, f.side * 1.4);
+        e.set(s.pitch, s.yaw, f.side * downAngle);
         fq2.setFromEuler(e);
         f.q.slerp(fq2, Math.min(1, f.settle * 0.5));
-        f.y += (s.g + 0.22 - f.y) * Math.min(1, dt * 8);
-        if (f.settle >= 2) { s.fly = null; s.down = true; s.lean = f.side * 1.4; flying.delete(s); }
+        f.y += (s.base + downLift - f.y) * Math.min(1, dt * 8);
+        if (f.settle >= 2) { s.fly = null; s.down = true; s.lean = f.side * downAngle; flying.delete(s); }
         continue;
       }
       f.vy -= 9.8 * dt;
       s.x += f.vx * dt; s.z += f.vz * dt; f.y += f.vy * dt;
       f.q.premultiply(fq.setFromAxisAngle(fax.set(f.ax, f.ay, f.az).normalize(), f.w * dt));
       s.g = groundHeight(s.x, s.z);
-      const floor = s.g + 0.25;
+      const floor = s.g + blockLift(s.x, s.z, paved) + 0.25;
       if (f.y < floor) {
         f.y = floor;
         if (f.vy < -1.5) {
@@ -225,6 +259,7 @@ function createScooters(group) {
           if (Math.hypot(f.vx, f.vz) < 0.25) {
             fax.set(0, 0, 1).applyQuaternion(f.q);
             if (Math.hypot(fax.x, fax.z) > 0.2) s.yaw = Math.atan2(fax.x, fax.z);
+            seat(s);
             f.settle = 1e-3;
           }
         }

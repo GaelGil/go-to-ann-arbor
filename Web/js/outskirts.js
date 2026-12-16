@@ -196,6 +196,7 @@ function paintTown({ blocks = [], canopy = null } = {}) {
 
   for (const [tex, canvas] of [[townColor, c], [townGlow, g.c]]) {
     tex.image = canvas;
+    tex.userData.paintedAt = performance.now();
     // (the painting let go once it's on the GPU: 64 MB at 4096 px)
     tex.onUpdate = () => { canvas.width = canvas.height = 1; tex.onUpdate = null; };
     tex.needsUpdate = true;

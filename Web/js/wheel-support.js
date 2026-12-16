@@ -57,15 +57,17 @@ export function fitBicycle(t, p, yaw, halfBase, radius, ground, paved) {
 
 // Same continuous drive plane as the bike, at all four tyre centres.
 // A bridge edge, roof, pile or elevated structure keeps its own pose.
-export function sampleTyres(set, p, yaw, ground, paved, pitch, roll) {
-  if (Math.abs(pitch) > .41 || Math.abs(roll) > .38 || Math.abs(ground(p.x, p.z) - p.y) > .035) return false;
+// During a crash the rigid body already supplies the full terrain
+// rotation and height. In that case fit just the extra paving underneath.
+export function sampleTyres(set, p, yaw, ground, paved, pitch, roll, pavingOnly = false) {
+  if (!pavingOnly && (Math.abs(pitch) > .41 || Math.abs(roll) > .38 || Math.abs(ground(p.x, p.z) - p.y) > .035)) return false;
   const s = Math.sin(yaw), c = Math.cos(yaw);
   const dz = Math.tan(pitch), dx = -Math.tan(roll);
   for (let i = 0; i < 4; ++i) {
     const l = i < 2 ? set.z : -set.z, w = i % 2 ? set.x : -set.x;
     const x = p.x + c * w + s * l, z = p.z - s * w + c * l;
-    const height = ground(x, z);
-    if (Math.abs(height - p.y - dz * l - dx * w) > .17) return false;
+    const height = pavingOnly ? 0 : ground(x, z);
+    if (!pavingOnly && Math.abs(height - p.y - dz * l - dx * w) > .17) return false;
     set.ground[i] = height + rise(x, z, s, c, set.radius, paved);
   }
   return true;

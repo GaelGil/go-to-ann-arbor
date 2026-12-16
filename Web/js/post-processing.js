@@ -106,7 +106,9 @@ function createPostProcessing(renderer, sceneColor, reflections, options = {}) {
     // light sources, so their wet reflections don't bloom a second time.
     const wet = options.wetStreet;
     const surface = wet ? mix(exposed, wet.rgb.mul(exposure).mul(balance), wet.a) : exposed;
-    const color = (bloomPass ? surface.add(bloomPass.rgb) : surface).toVar();
+    const sun = options.sunlight;
+    const shaded = sun ? surface.mul(sun.shade).add(sun.rays.mul(exposure).mul(balance)) : surface;
+    const color = (bloomPass ? shaded.add(bloomPass.rgb) : shaded).toVar();
     const luma = dot(color, vec3(0.2126, 0.7152, 0.0722)).toVar();
 
     // Gentle cool shadow / warm highlight separation; multiply rather than lifting the black level.
@@ -176,7 +178,7 @@ function createPostProcessing(renderer, sceneColor, reflections, options = {}) {
   }
 
   applyPreset('golden');
-  return { outputNode, applyPreset, update, dispose() { bloomPass?.dispose(); } };
+  return { outputNode, applyPreset, update, dispose() { bloomPass?.dispose(); options.sunlight?.dispose(); } };
 }
 
 export { createPostProcessing };

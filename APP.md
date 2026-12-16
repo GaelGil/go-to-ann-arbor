@@ -71,9 +71,10 @@ the city's inventory, traffic and people; Michigan Stadium ("the Big House") mod
   pedestrians.js, driven by `strike` in pedestrian-system.js), who always gets back up a few seconds after coming to rest, through the dive's recovery, and steps back to their way
   (nobody stays down; one flung far off out of sight just goes home). A cyclist hitting something hard, or the player struck by a car, falls the same way
   (`knockDown`, `throwRider` in controllers.js), then stands up; a 'thud' cue and rumble go with each hit.
-  A car hitting a tree, pole or sign post hard enough knocks it over (knockdowns.js): the speed it takes grows with
-  a tree's trunk and falls with the car's mass; it tips about its foot the way the car went, lands with a thud or
-  crash, stays down and stops being solid, and the car loses speed by how stout it was. A felled streetlight goes dark (its
+  A car hitting a tree, pole or sign post hard enough knocks it over (knockdowns.js). Wide trunks catch the bumper.
+  A heavy car can topple a larger tree. The bumper follows a tipping trunk until it clears. On small fallen trees
+  the branches fold down and each tyre rolls over the wood in its path. A car can straddle a low trunk and the
+  underbody can ride up on a higher one (tree-contact.js). Large fallen trees block the way. A felled streetlight goes dark (its
   light sites get `out`, its pool is hidden); scene-culling.js notes where each split-up instance went (`movedTo`,
   `shadowCopy`) so a knocked-over piece moves where it's drawn (a chunk never inherits
   its source's notes). (The parks have no globe lampposts: nothing in the data places them, so city-grid.js's `addLamp` path, `parkLampMeshes`, stays empty.)
@@ -666,7 +667,10 @@ More from the generator, each in `GEO`:
   power lines and the phone and cable lines below, a transformer can on about one in eight; the wires are line
   segments in 500 m cells, fading out from 110 to 260 m. None on freeways and ramps (cls 0, 5), the newer
   subdivisions (cls 6), or in `UNDERGROUND`: the downtown core, central campus and the Big House's blocks. Not on a
-  phone. The poles are solid and fixed (main.js `obstacleBox`): never knocked over.
+  phone. A wooden pole stops the car at low speed. A hard hit (around 30 mph head-on for a 1,500 kg car) can
+  topple it. The bumper follows it down, the wires sag with it and the nearby streetlights go dark for a while.
+  Each tyre can cross the fallen shaft and the crossarm independently (tree-contact.js), unless a ledge props the
+  pole too high to cross. A transformer rolls free of its mount and can be pushed again where it settles.
 - Storefront signs (`GEO.signs`, OSM named shops, food, bars, services; `shop-signs.js`, one atlas of all 1,057, room
   for 1,280: it used to hold 761) on the wall of the building each is in that faces the street or a parking lot (a
   shopping centre's or big box's, out past 1.5 km from Main & Liberty: its wall onto its lot first, build-annarbor.py;

@@ -2805,9 +2805,10 @@ function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, styl
     return detailedTrim ? mix(outCol, color(0xc2cad1), isBrightwork) : outCol;
   });
 
-  // ---- Roughness & metalness (glossy clearcoat with tight sun highlight & strong SSR/IBL reflection) ---------------
-  const paintRough = mix(float(0.11), float(0.16), isMetallic);
-  const paintMetal = mix(float(0.32), float(0.42), isMetallic).add(fresnel.mul(0.14));
+  // Broader highlights on painted panels. Keep the glass, chrome,
+  // lamp lenses and the silvered face of the mirrors distinct.
+  const paintRough = mix(float(.223), float(.256), isMetallic);
+  const paintMetal = mix(float(.265), float(.35), isMetallic).add(fresnel.mul(.1));
 
   const roughFn = Fn(() => {
     const r = float(0.78).toVar();
@@ -2820,7 +2821,7 @@ function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, styl
     }).ElseIf(isAlloyFace.greaterThan(0.5), () => {
       r.assign(mix(float(0.22), float(0.52), isPolice));
     }).ElseIf(isMirror.greaterThan(0.5), () => {
-      r.assign(0.12);
+      r.assign(mix(paintRough, float(.12), smoothstep(.45, .65, n.z.negate())));
     }).ElseIf(isSign.greaterThan(0.5), () => {
       r.assign(0.35);
     });
@@ -2903,11 +2904,12 @@ function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, styl
       const eye = normalize(toEye).toVar();
       const entry = normalize(normalWorldGeometry).toVar();
       const r = reflect(eye.negate(), entry).toVar();
-      const street = streetRadiance(cityUniforms, positionWorld, r, p.y);
-      const base = fresnel.mul(0.44).add(0.101).mul(smoothstep(sillY, sillY + 0.3, p.y));
+      const spread = paintRough.mul(.18).toVar();
+      const base = fresnel.mul(.274).add(.057).mul(smoothstep(sillY, sillY + 0.3, p.y));
       const amount = base.toVar();
       If(isWindow.greaterThan(0.5), () => {
         const { glass, rearGlass, seal, edge } = evalWindowGlass();
+        spread.mulAssign(one.sub(glass));
         amount.assign(base.mul(one.sub(seal)));
         if (spec.cargo) {
           // The box is painted sheet metal. Break the reflection at
@@ -2938,7 +2940,9 @@ function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, styl
           amount.assign(mix(amount, silver.mul(frit.mul(-0.6).add(1)).mul(lines.mul(-0.34).add(1)), glass));
         });
       }).ElseIf(isMirror.greaterThan(0.5), () => {
-        amount.assign(mix(base, driver ? .062 : .72, smoothstep(0.45, 0.65, n.z.negate())));
+        const silver = smoothstep(.45, .65, n.z.negate());
+        amount.assign(mix(base, driver ? .062 : .72, silver));
+        spread.mulAssign(one.sub(silver));
       }).ElseIf(p.z.lessThan(rearZone), () => {
         const plate = rrect(vec2(p.x, p.y.sub(plateR)), vec2(0.18, 0.08), 0.009, fwXY);
         const lens = rrect(vec2(ax.sub(tlX), p.y.sub(tlY)), tlSize, 0.018, fwXY);
@@ -2952,6 +2956,7 @@ function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, styl
         amount.mulAssign(one.sub(side.mul(doorGaps()).mul(doors).mul(.92)));
       });
       if (!spec.cargo) amount.mulAssign(one.sub(port.mul(isBody)));
+      const street = streetRadiance(cityUniforms, positionWorld, r, p.y, null, null, spread);
       light.assign(light.add(street.mul(amount)).mul(smoothstep(54, 28, dist)));
     });
     return light;

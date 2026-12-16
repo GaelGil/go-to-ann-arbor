@@ -7,11 +7,13 @@
 import * as THREE from 'three/webgpu';
 import { nearestRoads } from './city-config.js';
 import { landUseAt, LAND_USE } from './districts.js';
-import { groundHeight } from './terrain.js';
+import { drawOver, groundHeight, groundSlope } from './terrain.js';
+import { ROAD_LAYER_PULL } from './ground-lifts.js';
+import { createContactShadowMaterial } from './tsl-materials.js';
+import { detailRange } from './scene-culling.js';
+import { TIER, XBOX } from './device-tier.js';
+import { collectionFinish, routes, cartGeometry, bagGeometry } from './cart-model.js';
 import { curbParking } from './parked-cars.js';
-
-// Ann Arbor's carts: dark blue for trash, royal blue for recycling, brown for compost
-const COLORS = { trash: 0x18233f, recycling: 0x2456c8, compost: 0x5e3f24 };
 
 // Which weekday it is in Ann Arbor (1 Monday ... 7 Sunday), and whether compost is being picked up
 function today() {
@@ -51,81 +53,61 @@ function streetBeside(x, z) {
   return best && { ...best, w: w || 8 };
 }
 
-// A 96-gallon cart, its foot at the origin, its front (+z) to the street: a tapered tub, a lid, a handle across the
-// back and two wheels under it. White where the instance's color shows, dark on the wheels.
-function cartGeometry() {
-  const parts = [];
-  const box = (w, h, d, x, y, z, shade = 1, taper = 0) => {
-    const g = new THREE.BoxGeometry(w, h, d);
-    if (taper) {
-      const p = g.attributes.position;
-      for (let i = 0; i < p.count; i++) if (p.getY(i) < 0) { p.setX(i, p.getX(i) * (1 - taper)); p.setZ(i, p.getZ(i) * (1 - taper)); }
-    }
-    g.translate(x, y, z);
-    parts.push([g, shade]);
-  };
-  box(0.64, 0.98, 0.8, 0, 0.06 + 0.49, 0, 1, 0.12); // the tub
-  box(0.68, 0.05, 0.86, 0, 1.065, 0.01, 0.85); // the lid
-  box(0.6, 0.045, 0.045, 0, 1.0, -0.45, 0.8); // the handle
-  for (const x of [-0.3, 0.3]) {
-    const g = new THREE.CylinderGeometry(0.14, 0.14, 0.07, 8);
-    g.rotateZ(Math.PI / 2);
-    g.translate(x, 0.14, -0.33);
-    parts.push([g, 0.12]);
-  }
-  const pos = [], nor = [], col = [], idx = [];
-  for (const [g0, shade] of parts) {
-    const g = g0;
-    const base = pos.length / 3;
-    const p = g.attributes.position, n = g.attributes.normal;
-    for (let i = 0; i < p.count; i++) {
-      pos.push(p.getX(i), p.getY(i), p.getZ(i));
-      nor.push(n.getX(i), n.getY(i), n.getZ(i));
-      col.push(shade, shade, shade);
-    }
-    for (let i = 0; i < g.index.count; i++) idx.push(base + g.index.getX(i));
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-  geo.setIndex(idx);
-  geo.computeVertexNormals();
-  return geo;
-}
-
-// A kraft paper yard waste bag full of leaves, its foot at the origin: a slightly bulging sack, its top rolled over
-function bagGeometry() {
-  const g = new THREE.CylinderGeometry(0.2, 0.18, 0.8, 4, 3);
-  g.rotateY(Math.PI / 4);
-  const p = g.attributes.position;
-  for (let i = 0; i < p.count; i++) {
-    const y = p.getY(i), bulge = 1 + 0.12 * Math.cos(y * 3.6);
-    p.setXYZ(i, p.getX(i) * bulge * 1.15, y + 0.4, p.getZ(i) * bulge * 0.8);
-  }
-  const top = new THREE.BoxGeometry(0.46, 0.05, 0.3);
-  top.translate(0, 0.82, 0);
-  const geo = new THREE.BufferGeometry();
-  const parts = [[g, 1], [top, 0.8]];
-  const pos = [], col = [], idx = [];
-  for (const [part, shade] of parts) {
-    const base = pos.length / 3, q = part.attributes.position;
-    for (let i = 0; i < q.count; i++) { pos.push(q.getX(i), q.getY(i), q.getZ(i)); col.push(shade, shade, shade); }
-    for (let i = 0; i < part.index.count; i++) idx.push(base + part.index.getX(i));
-  }
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-  geo.setIndex(idx);
-  const flat = geo.toNonIndexed();
-  flat.computeVertexNormals();
-  return flat;
-}
-
 // a steady number in 0..1 for a place, so the same house always puts out the same carts
 const hash = (x, z, k) => {
   const s = Math.sin(x * 12.9898 + z * 78.233 + k * 37.719) * 43758.5453;
   return s - Math.floor(s);
 };
+
+// Use the same short, soft footprint as the parked vehicles. One draw
+// for both routes and both players. A cart has no contact while airborne.
+function collectionShade(group) {
+  const mat = drawOver(createContactShadowMaterial(), ROAD_LAYER_PULL.shade);
+  const mesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), mat, 512);
+  mesh.name = 'CollectionShade';
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 997;
+  mesh.count = 0;
+  group.add(mesh);
+  const up = new THREE.Vector3(0, 1, 0), p = new THREE.Vector3(), scale = new THREE.Vector3();
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), tilt = new THREE.Quaternion();
+  const first = new THREE.Vector3(Infinity, 0, 0), other = new THREE.Vector3();
+  let split = false;
+  function collect(cm, eye, skip) {
+    for (const c of cm.nearColliders(eye.x, eye.z, 74)) {
+      const k = c.knock;
+      if (k?.kind !== 'cart' || k.down || mesh.count === mesh.instanceMatrix.count) continue;
+      const { x, z, loose, last } = k, bag = k.r < .3;
+      if ((x - eye.x) ** 2 + (z - eye.z) ** 2 > 70 ** 2 ||
+        (skip && (x - skip.x) ** 2 + (z - skip.z) ** 2 <= 70 ** 2)) continue;
+      const [dx, dz] = groundSlope(x, z, k.r);
+      const yaw = loose ? Math.atan2(last[4], last[6]) : k.yaw;
+      tilt.setFromUnitVectors(up, p.set(-dx, 1, -dz).normalize());
+      q.setFromAxisAngle(up, yaw).premultiply(tilt);
+      p.set(x, k.g + .009, z);
+      if (bag) scale.set(.57, 1, loose ? 1.12 : .47);
+      else scale.set(loose ? 1.05 : .89, 1, loose ? 1.45 : 1.04);
+      mesh.setMatrixAt(mesh.count++, m.compose(p, q, scale));
+    }
+  }
+  return {
+    invalidate() { first.x = Infinity; },
+    update(cm, eye, eye2) {
+      if (first.distanceToSquared(eye) < 36 && split === !!eye2 && (!eye2 || other.distanceToSquared(eye2) < 36)) return;
+      first.copy(eye);
+      split = !!eye2;
+      mesh.count = 0;
+      collect(cm, first);
+      if (eye2) collect(cm, other.copy(eye2), first);
+      mesh.visible = mesh.count > 0;
+      if (mesh.visible) {
+        mesh.instanceMatrix.clearUpdateRanges();
+        mesh.instanceMatrix.addUpdateRange(0, mesh.count * 16);
+        mesh.instanceMatrix.needsUpdate = true;
+      }
+    }
+  };
+}
 
 function buildCurbCarts(group, data, addresses, busBays = []) {
   group.name = 'CurbCarts';
@@ -176,7 +158,8 @@ function buildCurbCarts(group, data, addresses, busBays = []) {
       // in the street at the curb on the house's side, just up the street from in front of it (clear of the drive)
       const side = Math.sign((x - s.x) * s.uz - (z - s.z) * s.ux) || 1;
       const nx = s.uz * side, nz = -s.ux * side; // from the street's middle toward the house
-      const off = s.w / 2 - 0.45;
+      // Leave clearance for the tyres and the handle, including a skewed cart.
+      const off = s.w / 2 - 0.61;
       const kinds = ['trash', 'recycling'];
       if (compost && hash(x, z, 2) < 0.35) kinds.push('compost');
       // (and down the street from it, the drive's other side, where up the street is a parked car or the drive)
@@ -209,49 +192,48 @@ function buildCurbCarts(group, data, addresses, busBays = []) {
   }
 
   const obstacles = [];
-  if (carts.length) {
-    const mat = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.55, metalness: 0 });
-    const mesh = new THREE.InstancedMesh(cartGeometry(), mat, carts.length);
-    mesh.name = 'CurbCarts';
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1);
-    const up = new THREE.Vector3(0, 1, 0), color = new THREE.Color();
-    carts.forEach((c, i) => {
-      p.set(c.x, groundHeight(c.x, c.z), c.z);
-      q.setFromAxisAngle(up, c.yaw);
-      mesh.setMatrixAt(i, m.compose(p, q, one));
-      mesh.setColorAt(i, color.setHex(COLORS[c.kind]));
-      obstacles.push({ x: c.x, z: c.z, r: 0.36, kind: 'cart', height: 1.1, parts: [mesh, i] });
-    });
-    mesh.instanceMatrix.needsUpdate = true;
-    mesh.instanceColor.needsUpdate = true;
-    mesh.computeBoundingSphere();
-    group.add(mesh);
+  if (carts.length || bags.length) {
+    const { mat, rect } = collectionFinish();
+    const fine = !XBOX && TIER.name !== 'phone' && TIER.name !== 'slow';
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), tilt = new THREE.Quaternion();
+    const p = new THREE.Vector3(), scale = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
+    const normal = new THREE.Vector3(), color = new THREE.Color();
+    const dark = new THREE.Color(0x7d5f3a);
+    function place(list, bag) {
+      if (!list.length) return;
+      const make = detailed => bag ? bagGeometry(detailed) : cartGeometry(rect, detailed);
+      const geo = make(fine);
+      const tints = new THREE.InstancedBufferAttribute(new Float32Array(list.length * 4), 4);
+      geo.setAttribute('cartTint', tints);
+      const mesh = new THREE.InstancedMesh(geo, mat, list.length);
+      mesh.name = bag ? 'LeafBags' : 'CurbCarts';
+      mesh.castShadow = mesh.receiveShadow = true;
+      mesh.userData.cullDistance = fine ? 320 : 120 / Math.max(.1, TIER.farCut);
+      if (fine) detailRange(mesh, make(false), bag ? 22 : 38);
+      list.forEach(({ x, z, yaw, kind, tone, s }, i) => {
+        const [dx, dz] = groundSlope(x, z, bag ? .15 : .28);
+        p.set(x, groundHeight(x, z), z);
+        tilt.setFromUnitVectors(up, normal.set(-dx, 1, -dz).normalize());
+        q.setFromAxisAngle(up, yaw).premultiply(tilt);
+        if (bag) {
+          scale.set(s, s * (.94 + tone * .1), s);
+          color.setHex(0xb28d5c).lerp(dark, tone * .7);
+        } else {
+          scale.setScalar(1);
+          color.setHex(routes[kind][0]).multiplyScalar(.84 + .3 * hash(x, z, 66));
+        }
+        mesh.setMatrixAt(i, m.compose(p, q, scale));
+        tints.setXYZW(i, color.r, color.g, color.b, bag ? 0 : routes[kind][1]);
+        obstacles.push({ x, z, yaw, r: bag ? .24 : .36, kind: 'cart', height: bag ? .85 : 1.1, parts: [mesh, i] });
+      });
+      mesh.computeBoundingSphere();
+      group.add(mesh);
+    }
+    place(carts, false);
+    place(bags, true);
   }
-  if (bags.length) {
-    // plain kraft, no printing
-    const mat = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.9, metalness: 0 });
-    const mesh = new THREE.InstancedMesh(bagGeometry(), mat, bags.length);
-    mesh.name = 'LeafBags';
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), sc = new THREE.Vector3();
-    const up = new THREE.Vector3(0, 1, 0), color = new THREE.Color(), kraft = new THREE.Color(0xa7814f), dark = new THREE.Color(0x7d5f3a);
-    bags.forEach((b, i) => {
-      p.set(b.x, groundHeight(b.x, b.z), b.z);
-      q.setFromAxisAngle(up, b.yaw);
-      mesh.setMatrixAt(i, m.compose(p, q, sc.set(b.s, b.s * (0.94 + b.tone * 0.1), b.s)));
-      // newer bags paler, older ones weathered darker
-      mesh.setColorAt(i, color.copy(kraft).lerp(dark, b.tone * 0.7));
-      obstacles.push({ x: b.x, z: b.z, r: 0.24, kind: 'cart', height: 0.85, parts: [mesh, i] });
-    });
-    mesh.instanceMatrix.needsUpdate = true;
-    mesh.instanceColor.needsUpdate = true;
-    mesh.computeBoundingSphere();
-    group.add(mesh);
-  }
-  return { count: carts.length, bags: bags.length, day: rings.length ? name : null, obstacles };
+  const shade = carts.length ? collectionShade(group) : null;
+  return { count: carts.length, bags: bags.length, day: rings.length ? name : null, obstacles, shade };
 }
 
 // The weekday name whose carts would be out now (as buildCurbCarts's `day`), or null when no zone's are: main.js

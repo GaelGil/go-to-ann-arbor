@@ -8,6 +8,7 @@ import { ssr } from 'three/addons/tsl/display/SSRNode.js';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { fsr1 } from 'three/addons/tsl/display/FSR1Node.js';
 import { createPostProcessing } from './post-processing.js';
+import { citySunlight } from './city-sunlight.js';
 import { wetStreetReflection } from './wet-reflections.js';
 import { ClusteredLighting } from 'three/addons/lighting/ClusteredLighting.js';
 import { CarRadio } from './radio.js';
@@ -26,7 +27,7 @@ import { parkPavilions, pavilionRoofs } from './pavilion-sites.js';
 import { REAL_BUILDINGS } from './building-geodata.js';
 import { buildCityBlocks } from './buildings.js';
 import { setDistricts, setNeighborhoods } from './districts.js';
-import { setRoofShapes, setBuildingLooks, setLidarRoofs, readLidarRoofs, loadDriveways, setEntrySolids, setDraftedEntries, entryTop, onEntryStair, paved } from './houses.js';
+import { setRoofShapes, setBuildingLooks, setLidarRoofs, readLidarRoofs, loadDriveways, setEntrySolids, setDraftedEntries, entryTop, onEntryStair, paved, onParkingLot } from './houses.js';
 import { buildStreetDetails } from './street-details.js';
 import { createTrafficSystem, createHighwayTraffic, freewayLanes, VEHICLE_RADIUS } from './traffic.js';
 import { loadTheRide } from './theride.js';
@@ -128,6 +129,7 @@ import { VideoRecorder } from './recorder.js';
 import { createGroundShade } from './ground-shade.js';
 import { createShoeContacts } from './shoe-contact.js';
 import { createLawnBlades } from './lawn-blades.js';
+import { createGardens } from './gardens.js';
 import { createRootZones } from './root-zones.js';
 import { createLaneWear, createMirrorPaint } from './lane-wear.js';
 import { yardBounds } from './lawn-patches.js';
@@ -412,7 +414,8 @@ async function initApp() {
   // the real aircraft overhead (planes.js)
   const planesPart = live.keep('planes', () => cityPart((g) => createPlanes(g)), { from: ['js/planes.js', 'js/live-feeds.js'] });
   // the rental scooters where they really stand (scooters.js)
-  const scootersPart = live.keep('scooters', () => cityPart((g) => createScooters(g)), { inputs: [heights], from: ['js/scooters.js', 'js/live-feeds.js', 'data/scooters-sample.json'] });
+  const scootersPart = live.keep('scooters', () => cityPart((g) => createScooters(g, paved)), { inputs: [heights],
+    from: ['js/scooters.js', 'js/wheel-support.js', 'js/axle-contact.js', 'js/motorcycles.js', 'js/live-feeds.js', 'data/scooters-sample.json'] });
   // the town's outdoor swimming pools, to swim in, and to sink a car in (pools.js); their water is the river's kind
   const poolsPart = await live.keep('pools', () => cityPart((g) => buildPools(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/pools.js', 'data/pools.json'] });
   setPools(poolsPart.made);
@@ -442,7 +445,8 @@ async function initApp() {
     return made;
   }, { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/brick-streets.js', 'js/brick-streets-data.js'] });
   // the overhead wires of the older neighbourhoods and arterials: wooden poles, crossarms, sagging lines (utility-poles.js)
-  const polesPart = live.keep('utilityPoles', () => cityPart((g) => buildUtilityPoles(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/utility-poles.js', 'js/rail-grid.js'] });
+  const polesPart = live.keep('utilityPoles', () => cityPart((g) => buildUtilityPoles(g, paved, cityUniforms), { cull: setupSceneCulling, still: true }),
+    { inputs: [heights], from: ['js/utility-poles.js', 'js/rail-grid.js', 'js/wheel-support.js', 'js/timber.js', 'js/surface-tile.js'] });
   // Ann Arbor Municipal Airport south of town, with helicopters parked by the FBO to fly (airport.js)
   const airportPart = live.keep('airport', () => cityPart((g) => createAirport(g)), { inputs: [heights], from: ['js/airport.js', 'js/airport-data.js'] });
   // Lamp: the moon in its real phase (moon.js)
@@ -508,7 +512,7 @@ async function initApp() {
     bleachersPart.made.colliders || [], blockAt);
   const blocks = live.keep('blocks', () => cityPart((g) => buildCityBlocks(g, landmarkColliders, addresses, gasStations, pavilions.replaces), { cull: setupSceneCulling, still: true }),
     { inputs: [heights, landmarks, parkingPart, bandShellPart, restroomsPart, draftedPart, bleachersPart], from: [CITY_MAP, ...BUILDING_DATA, 'js/pavilion-sites.js', 'data/street-furniture.json', 'data/addresses.json', 'data/districts.json', 'data/gas-stations.json', 'data/roof-shapes.json', 'data/building-looks.json', 'data/shop-types.json', 'js/shop-types.js', 'js/shop-canopies.js', 'js/building-footprints.js', 'js/entry-grade.js', 'js/building-details.js', 'js/buildings.js',
-      'js/tsl-materials.js', 'js/roof-fittings.js', 'js/roof-surface.js', 'js/room-decor.js', 'js/skyline-reflections.js', 'js/houses.js', 'js/trees.js'] });
+      'js/tsl-materials.js', 'js/facade-trim.js', 'js/shop-awning.js', 'js/roof-fittings.js', 'js/roof-surface.js', 'js/room-decor.js', 'js/skyline-reflections.js', 'js/houses.js', 'js/trees.js'] });
   const cityBlocks = blocks.made;
   markInit('blocks');
   // Lamp: the far city, every building and house past the detailed ones' reach as a plain block (far-city.js)
@@ -525,7 +529,7 @@ async function initApp() {
     await setOnTerrain(g.getObjectByName('StreetDetails'));
     return made;
   }, { cull: setupSceneCulling, still: true }), { inputs: [heights, grid, outskirtsPart, landmarks, blocks, parkingPart, draftedPart, bleachersPart, b2bPart], from: [...TREE_DATA, 'data/street-furniture.json', 'js/street-details.js',
-    'js/pavilion-sites.js', 'js/park-pavilions.js', 'js/gallup-docks.js', 'js/park-art.js', 'js/park-fixtures.js', 'js/park-finish.js', 'js/park-ground.js', 'js/metalwork.js', 'js/surface-tile.js', 'js/timber.js', 'js/wheel-support.js', 'js/rail-grid.js', 'js/bridge-structure.js', 'js/globe-lamps.js', 'js/scene-culling.js', 'js/tree-placements.js', 'js/drafted-yards.js', 'js/trees.js', 'js/champion-trees.js'] });
+    'js/pavilion-sites.js', 'js/park-pavilions.js', 'js/gallup-docks.js', 'js/park-art.js', 'js/park-fixtures.js', 'js/park-finish.js', 'js/park-ground.js', 'js/metalwork.js', 'js/surface-tile.js', 'js/timber.js', 'js/wheel-support.js', 'js/rail-grid.js', 'js/bridge-structure.js', 'js/globe-lamps.js', 'js/tree-pits.js', 'js/scene-culling.js', 'js/tree-placements.js', 'js/drafted-yards.js', 'js/trees.js', 'js/fallen-tree.js', 'js/champion-trees.js'] });
   const streetDetails = details.made;
   const streetField = createStreetField(cityBlocks.allBlocks, streetDetails.canopy);
   markInit('streetDetails');
@@ -601,7 +605,7 @@ async function initApp() {
   });
   allColliders.push(...boarding.colliders);
   // Signs over the real shops, restaurants and cafes (shop-signs.js, from OpenStreetMap)
-  const signsPart = live.keep('shopSigns', () => cityPart((g) => buildShopSigns(g), { cull: setupSceneCulling, still: true }), { inputs: [heights, blocks], from: ['js/shop-signs.js', 'js/shop-types.js', 'data/shop-types.json'] });
+  const signsPart = live.keep('shopSigns', () => cityPart((g) => buildShopSigns(g, cityUniforms.uInteriorGlow), { cull: setupSceneCulling, still: true }), { inputs: [heights, blocks], from: ['js/shop-signs.js', 'js/shop-blades.js', 'js/shop-types.js', 'data/shop-types.json'] });
   await showLoadingStage('Laying the railroads...');
   // The tracks and the trains on them, stood on the ground where they're built (railways.js)
   // where streets cross the tracks at grade, with gates (build-rail-crossings.py, OpenStreetMap)
@@ -720,7 +724,7 @@ async function initApp() {
   const cartBytes = await asset('data/collection-days.json');
   // (none out on a phone, not the Xbox: their bodies, boxes and shaders for a few blocks' worth of carts)
   const cartData = cartBytes && !(TIER.name === 'phone' && !XBOX) ? JSON.parse(new TextDecoder().decode(cartBytes)) : null;
-  const cartsPart = live.keep('curb-carts', () => cityPart((g) => buildCurbCarts(g, cartData, addresses, busBays), { cull: setupSceneCulling }), { inputs: [heights, grid, traffic], from: ['js/curb-carts.js', 'data/collection-days.json', 'data/addresses.json'] });
+  const cartsPart = live.keep('curb-carts', () => cityPart((g) => buildCurbCarts(g, cartData, addresses, busBays), { cull: setupSceneCulling }), { inputs: [heights, grid, traffic], from: ['js/curb-carts.js', 'js/cart-model.js', 'js/metalwork.js', 'js/scene-culling.js', 'js/tsl-materials.js', 'data/collection-days.json', 'data/addresses.json'] });
   log(`[carts] ${cartsPart.made.count} carts${cartsPart.made.bags ? ` and ${cartsPart.made.bags} bags of leaves` : ''} out for ${cartsPart.made.day || 'no pickup today'}`);
   allColliders.push(...roadWork.colliders);
   allColliders.push(...truckRigs.colliders);
@@ -742,7 +746,10 @@ async function initApp() {
   // Tree trunks, lamp posts, signal poles and sign posts: thin and solid, so the car crashes into them and the bike
   // throws its rider (`thin`: the helicopter flies through them)
   // and each goes over when a car hits it hard enough (knockdowns.js)
-  const roots = createRootZones((x, z, r) => controllerManager.nearColliders(x, z, r));
+  const nearGround = (x, z, r) => controllerManager.nearColliders(x, z, r);
+  const gardens = createGardens(scene, nearGround, key => lawnsOf(key),
+    (x, z) => paved(x, z, true) || onParkingLot(x, z), () => roots?.invalidate());
+  const roots = createRootZones(nearGround, gardens?.beds, streetDetails.understory);
   const obstacleBox = (o) => {
     const g = groundHeight(o.x, o.z);
     const knock = o.kind && !o.fixed && (o.pose || o.parts?.length) ? { ...o, g, down: false } : null;
@@ -793,6 +800,7 @@ async function initApp() {
   seatingPart.made.bindColliders?.((o) => knockBoxOf.get(o)); // put away out of season and overnight (street-life.js)
   setSitSpots(seatSpots); // the town's people sit at them too (pedestrian-system.js)
   // streamed, the trees near the camera come and go, and their trunks with them (trees.js)
+  const lying = new Set();
   const treeField = details.made.treeField;
   if (TIER.stream && treeField?.obstacles) {
     const boxOf = new Map();
@@ -803,7 +811,15 @@ async function initApp() {
       roots?.changed(removed);
       if (removed.length) {
         const gone = [];
-        for (const o of removed) { gone.push(boxOf.get(o)); boxOf.delete(o); }
+        for (const o of removed) {
+          const b = boxOf.get(o);
+          if (b?.knock?.down) {
+            b.knock.removed = true;
+            lying.delete(b.knock.obstruction);
+          }
+          gone.push(b);
+          boxOf.delete(o);
+        }
         removeColliders(gone);
       }
       addColliders(boxes(added));
@@ -815,7 +831,7 @@ async function initApp() {
   const groundShade = createGroundShade(new THREE.Group(), { colliders: allColliders, peds: trafficSystem.peds,
     near: (x, z, r) => controllerManager.nearColliders(x, z, r) });
   scene.add(groundShade.group);
-  // the carts at the curb: knocked flying by the car (knockdowns.js), never shaded on the ground as the buildings are
+  // The carts have their own contact shade which follows knockdowns.
   for (const o of cartsPart.made.obstacles || []) allColliders.push(obstacleBox(o));
   // downtown's pay stations and parking meters along the metered curbs, clear of what already stands at the curb:
   // thrown off their bases by the car (parking-meters.js, knockdowns.js)
@@ -860,9 +876,11 @@ async function initApp() {
   const METERS = new Set(['meter', 'paystation']);
   const FENCES = new Set(['yardfence', 'chainlink', 'poolfence']);
   const knockdowns = createKnockdowns({
+    paved,
     onFall: (it, speed) => {
       log(`[knock] a ${it.kind} went over at ${Math.round(speed * 3.6)} km/h`);
       if (it.kind === 'hydrant') hydrantSpray.start(it.x, it.z);
+      if (it.kind === 'cart') cartsPart.made.shade?.invalidate();
       // a meter off its base: a clank, and its coins flung out over the pavement (fewer each time it's hit again)
       if (METERS.has(it.kind)) {
         const f = it.fly, n = Math.round((it.kind === 'paystation' ? 22 : 10) * 0.35 ** (it.spills = (it.spills || 0) + 1) / 0.35);
@@ -886,28 +904,31 @@ async function initApp() {
       }
     },
     onLand: (it, spin) => (it.kind === 'utility' && wireSparks.snap(it.x + it.dx * 9.6, it.z + it.dz * 9.6), audioSystem?.cue(it.kind === 'tree' || FENCES.has(it.kind) ? 'thud' : METERS.has(it.kind) ? 'meter' : 'crash',
-      { x: it.x + it.dx * it.height * 0.6, y: it.g, z: it.z + it.dz * it.height * 0.6 }, METERS.has(it.kind) ? 0.45 : Math.min(1, 0.4 + spin * 0.2))),
+      it.fly || { x: it.x + it.dx * it.height * 0.6, y: it.g, z: it.z + it.dz * it.height * 0.6 }, METERS.has(it.kind) ? 0.45 : Math.min(1, 0.4 + spin * 0.2))),
     // a cart come to rest is solid where it lies: put its box in the collision cells there (controllers.js)
     onRest: (it, c) => {
+      if (it.kind === 'cart') cartsPart.made.shade?.invalidate();
+      if (it.kind === 'transformer' && c._at == null) return addColliders([c]);
       for (const cm of colliderManagers) cm.refreshCollider(c);
     },
     onLie: (it) => layDown(it)
   });
-  // What's been knocked down lies in the way where it fell: a box along it, from its foot the way it fell. A felled tree,
-  // its trunk and crown, is a wall; a pole, a lamp post or a signal's mast is a log in the road, driven over with a
-  // jolt and stepped over on foot. Traffic stops short of any of them across its lane (stillBodies, below).
-  const LIE_KINDS = { tree: 'wall', utility: 'bump', lamp: 'bump', signal: 'bump', flagpole: 'bump' };
-  const lying = [];
+  // Reuse the standing tree or pole's entry in the spatial index.
+  // Traffic avoids the full length. The player's wheels use the wood
+  // itself, including the crossarm, once the bumper has cleared.
+  const LIE_KINDS = { tree: 'timber', utility: 'timber', lamp: 'bump', signal: 'bump', flagpole: 'bump' };
   function layDown(it) {
     const how = LIE_KINDS[it.kind];
-    if (!how) return;
-    const tree = how === 'wall';
+    if (!how || it.removed) return;
+    const tree = it.kind === 'tree', timber = how === 'timber';
+    const wall = timber && (!it.log || it.log.propped);
     const L = it.height * (tree ? 0.95 : 1), hx = tree ? Math.max(0.7, it.height * 0.12) : 0.3, hz = L / 2;
     const cs = it.dz, sn = it.dx, cx = it.x + it.dx * hz, cz = it.z + it.dz * hz;
     const ex = Math.abs(cs) * hx + Math.abs(sn) * hz, ez = Math.abs(sn) * hx + Math.abs(cs) * hz;
-    const c = { minX: cx - ex, maxX: cx + ex, minZ: cz - ez, maxZ: cz + ez, minY: it.g - 1, maxY: it.g + (tree ? 1.8 : 0.4),
-      obb: { cx, cz, hx, hz, cs, sn } };
-    if (!tree) {
+    const c = timber ? it.box : {};
+    Object.assign(c, { minX: cx - ex, maxX: cx + ex, minZ: cz - ez, maxZ: cz + ez, minY: it.g - 1, maxY: it.g + (wall ? 1.8 : .4),
+      obb: { cx, cz, hx, hz, cs, sn } });
+    if (!timber) {
       // over it, not into it: a jolt as the car's wheels go over (once a crossing), nothing on foot
       const jolted = new WeakSet();
       c.stepOn = (x, z, y, mode) => {
@@ -930,14 +951,15 @@ async function initApp() {
       };
     }
     for (const cm of colliderManagers) cm.refreshCollider(c);
-    lying.push({ position: { x: cx, y: it.g, z: cz }, heading: Math.atan2(it.dx, it.dz), boxW: hx, boxL: hz });
-    log(`[knock] a ${it.kind} lies across ${Math.round(L)} m, ${tree ? 'a wall' : 'a bump'}`);
+    it.obstruction = { position: { x: cx, y: it.g, z: cz }, heading: Math.atan2(it.dx, it.dz), boxW: hx, boxL: hz };
+    lying.add(it.obstruction);
+    log(`[knock] a ${it.kind} lies across ${Math.round(L)} m, ${wall ? 'a wall' : timber ? 'a log' : 'a bump'}`);
   }
   // Lamp: Ann Arbor's animals, near the player only; never anyone's obstacle (animals.js)
   // (none on the Xbox, where they're never shown: an empty part, so their models and shaders aren't made there at all)
   const animalsPart = live.keep('animals', () => cityPart((g) => (NO_ANIMALS ? { update() {} } : buildAnimals(g))), { inputs: [heights, details], from: ['js/animals.js', 'js/utility-poles.js', 'js/animal-models.js', 'js/animal-birds.js', 'js/river-birds.js', 'js/city-birds.js', 'js/deer.js'] });
   // the rooms behind the shopfronts' glass, near the player: furniture and people (shop-interiors.js)
-  const shopRoomsPart = live.keep('shopRooms', () => cityPart((g) => createShopInteriors(g)), { inputs: [blocks], from: ['js/shop-interiors.js', 'js/shop-light.js', 'js/street-reflections.js', 'js/shop-holiday.js', 'js/shop-kits.js', 'js/shop-kits-b.js', 'js/shop-kits-c.js', 'js/shop-kit-core.js', 'js/shop-types.js'] });
+  const shopRoomsPart = live.keep('shopRooms', () => cityPart((g) => createShopInteriors(g)), { inputs: [blocks], from: ['js/shop-interiors.js', 'js/shop-light.js', 'js/reflected-traffic.js', 'js/mirror-traffic.js', 'js/street-reflections.js', 'js/shop-holiday.js', 'js/shop-kits.js', 'js/shop-kits-b.js', 'js/shop-kits-c.js', 'js/shop-kit-core.js', 'js/shop-types.js'] });
   // the shops walked into on foot (more-landmarks.js: Washtenaw Dairy, the farm stop on W Liberty): their doors, and
   // their furniture in full only near the player
   const walkInsPart = live.keep('walkIns', () => cityPart((g) => buildWalkIns(g, landmarks.made.walkIns)), { inputs: [landmarks], from: ['js/more-landmarks.js'] });
@@ -1038,6 +1060,7 @@ async function initApp() {
     // (its porches, stoops and steps while they're here: solid to a car, and walked up and stood on: houses.js)
     const solids = made.userData.entrySolids;
     roots?.changed(solids);
+    gardens?.changed();
     if (solids?.length) { (on ? addColliders : removeColliders)(solids); setEntrySolids(solids, on); }
     const mb = made.userData.mailboxes;
     if (!mb) return;
@@ -1177,7 +1200,10 @@ async function initApp() {
   controllerManager.seats = seatSpots;
   controllerManager.skatePark = skatePart.made;
   controllerManager.bleachers = bleachersPart.made;
-  controllerManager.houseSteps = entryTop; // (the porches and steps someone on foot stands on: houses.js)
+  // The top beneath someone on foot, from the same streamed
+  // porches and shop thresholds as the visible stairs.
+  controllerManager.houseSteps = cityBlocks.shopStep
+    ? (x, z, y) => Math.max(entryTop(x, z, y), cityBlocks.shopStep(x, z, y)) : entryTop;
   controllerManager.onHouseStair = onEntryStair;
   controllerManager.paved = paved;
   controllerManager.pavilionTop = (x, z, h) => Math.max(streetDetails.pavilionTop(x, z, h), boarding.top(x, z));
@@ -1616,8 +1642,10 @@ async function initApp() {
     }
     const city = scenePass.getTextureNode('output');
     const wetStreet = richLights() ? wetStreetReflection(city, scenePass.getTextureNode('depth'), cameraSystem.camera, cityUniforms.uRoadWetness) : null;
+    const sunlight = richLights() && QUALITY.shadows
+      ? citySunlight(cameraSystem.camera, scenePass.getTextureNode('depth'), lightingSystem, RENDER_SCALE) : null;
     colorGrade = createPostProcessing(renderer, upscaled(city), vec3(0), {
-      bloom: QUALITY.bloom, ao: aoPass, wetStreet,
+      bloom: QUALITY.bloom, ao: aoPass, wetStreet, sunlight,
       depth: QUALITY.ao && QUALITY.shadows ? scenePass.getTextureNode('depth') : null
     });
     renderPipeline = new THREE.RenderPipeline(renderer, colorGrade.outputNode);
@@ -3249,6 +3277,8 @@ async function initApp() {
         audioSystem.honk(controllerManager.getActiveEntity());
         break;
       case 'KeyG':
+        // (the key's own repeat isn't another press: held, the car just lifted would be set down again at once)
+        if (e.repeat) break;
         towHold.key = true;
         if (detachBoat()) towHold.done = true;
         break;
@@ -3883,7 +3913,7 @@ async function initApp() {
     liveryPart.made.update(dt, elapsed, cameraSystem.currentPos,
       controllerManager.activeMode === 'person' ? controllerManager.entities.person.position : null);
     planesPart.made.update(dt, lightingSystem.lookId);
-    shopRoomsPart.made.update(dt, cameraSystem.currentPos, split.drawn ? split.second.camera.position : null);
+    shopRoomsPart.made.update(dt, cameraSystem.currentPos, split.drawn ? split.second.camera.position : null, controllerManager, trafficSystem);
     { const pp = controllerManager.getActiveEntity().position; walkInsPart.made.update(dt, pp.x, pp.y, pp.z, controllerManager.activeMode === 'person'); }
     scootersPart.made.update(dt, cameraSystem.currentPos, controllerManager.getActiveEntity(), controllerManager.activeMode, rackCue);
     racksPart.made.update(dt, cameraSystem.currentPos, controllerManager.getActiveEntity(), controllerManager.activeMode, rackCue);
@@ -3943,7 +3973,9 @@ async function initApp() {
     // (the trees near the second player's camera too in split screen, each at the level of the nearer: trees.js)
     if (streetDetails.update) streetDetails.update(cameraSystem.camera, split.drawn ? split.second.camera : null, dt);
     groundShade.update(cameraSystem.camera, !renderer.shadowMap.enabled, split.drawn ? split.second.camera : null);
+    cartsPart.made.shade?.update(controllerManager, cameraSystem.camera.position, split.drawn ? split.second.camera.position : null);
     streetField?.update(cameraSystem.camera.position);
+    gardens?.update(cameraSystem.camera.position, split.drawn ? split.second.camera.position : null);
     roots?.update(cameraSystem.camera.position, split.drawn ? split.second.camera.position : null);
     laneWear?.update(cameraSystem.camera.position, split.drawn ? split.second.camera.position : null);
     blades?.update(cameraSystem.camera.position, split.drawn ? split.second.camera.position : null);
@@ -4018,7 +4050,7 @@ async function initApp() {
       houseStream?.update(x, z, two?.x, two?.z);
     } else if (TIER.stream) putStreamedGround(); // (the tiles waiting go in one a frame, between the Xbox's scans)
     // the far city's blocks give way to the detailed buildings and houses now drawn (far-city.js)
-    farCityPart.made.update(rawDt, cameraSystem.camera.position);
+    farCityPart.made.update(rawDt, camAt, leapt && !warmupFrame);
     // the still parts' script copies let go once uploaded; the memory logged again once they've mostly gone
     if (warmedUp && (++releaseFrame & 31) === 0) {
       freedSinceReport += releaseUploaded(renderer);
@@ -4298,7 +4330,7 @@ async function initApp() {
     // What this run made that no part keeps goes with it: the map and the camera system are made afresh by the next.
     // (the sound too: the next run makes its own, and this one's left playing would layer under it, frozen, a voice
     // more each run, until the browser runs out and the sound cuts out)
-    dispose() { stopFilling?.(); shoeContacts?.dispose(); blades?.dispose(); audioSystem.dispose(); golf.dispose(); fishing.dispose(); hookGame.dispose(); groundShade.group.removeFromParent(); groundShade.dispose(); split.second?.dispose(); split.view?.dispose(); document.body.classList.remove('split');
+    dispose() { stopFilling?.(); shoeContacts?.dispose(); blades?.dispose(); gardens?.dispose(); audioSystem.dispose(); golf.dispose(); fishing.dispose(); hookGame.dispose(); groundShade.group.removeFromParent(); groundShade.dispose(); split.second?.dispose(); split.view?.dispose(); document.body.classList.remove('split');
       cameraSystem.release(); mapSystem.release(); renderPipeline.dispose(); colorGrade.dispose(); ssrPass?.dispose(); aoPass?.dispose(); scenePass.dispose(); } });
   container.appendChild(renderer.domElement);
 }

@@ -12,6 +12,7 @@ import { festive, lightStringMaterial, LightStrings, windRound } from './holiday
 import { groundHeight } from './terrain.js';
 import { polygonBoxOverlaps } from './building-collision.js';
 import { dropBuffers, gpuOnly, handBack } from './gpu-only.js';
+import { fallenTree, foldBranches } from './fallen-tree.js';
 
 // Seeded street and park trees with three geometry levels, regrouped by spatial cell as the camera moves.
 // Bark tubes and leaf cards share a material; atlas mipmaps preserve leaf coverage at a distance.
@@ -39,7 +40,7 @@ const smooth = (e0, e1, x) => {
 
 // =====================================================================================================================
 // 1. LEAF ATLAS: tiles of leaf sprays drawn in metres and fitted to their tile (tileMeters = the card's world size)
-//    0 London plane · 1 honey locust · 2 American elm · 3 dense far-canopy clump (whole-crown cards of the far level)
+//    0 London plane · 1 honey locust · 2 American elm · 3 broad bough (shell on simpler trees)
 //    Full and light add a third row for spruce shoots and boughs.
 //    Texels: r = leaf brightness, g = per-leaf hue jitter, b = twig / stalk mask, a = coverage
 // =====================================================================================================================
@@ -49,7 +50,7 @@ const TILE = ATLAS_SIZE / 2;
 const DETAILED_TREES = TIER.name === 'full' || TIER.name === 'light';
 const ATLAS_HEIGHT = DETAILED_TREES ? TILE * 3 : ATLAS_SIZE;
 const GUTTER = 8; // px kept clear round every tile, so mip levels don't bleed between tiles
-const TILE_FAR = 3;
+const TILE_BOUGH = 3;
 const tileOrigin = (k) => [(k % 2) * TILE, (k >> 1) * TILE];
 
 // Spray primitives in metres (x right, y up from the card's attachment point): twigs (polylines) & leaves
@@ -153,26 +154,63 @@ function buildSprays(rng) {
     sprays.push(prims);
   }
 
-  // 3. Far-canopy clump: a ragged, roundish mass of leaves (one card stands for a whole section of a distant crown)
-  {
+  // A bough of wandering, unequal forks. Paint the wood first, so the
+  // last attached leaves follow the same twigs as the bare winter crown.
+  if (DETAILED_TREES) {
+    const prims = [], leaves = [];
+    const fork = (from, to, w, end, n) => {
+      const dx = to[0] - from[0], dy = to[1] - from[1];
+      const kink = R(-.16, .16);
+      const pts = [from];
+      for (let i = 1; i < n; i++) {
+        const t = i / n, k = Math.sin(t * Math.PI) * (kink + R(-.054, .054));
+        pts.push([from[0] + dx * t - dy * k, from[1] + dy * t + dx * k]);
+      }
+      pts.push(to);
+      prims.push({ type: 'twig', pts, w0: w, w1: end });
+      return pts;
+    };
+    const offset = (p, a, d) => {
+      // Keep downward growing tips inside the lower margin of this tile.
+      const turn = p[1] < .53 ? Math.max(-1.82, Math.min(1.82, a)) : a;
+      return [p[0] + d * Math.sin(turn), Math.max(.15, p[1] + d * Math.cos(turn))];
+    };
+    const flush = (p, a, len, light) => {
+      const shoot = fork(p, offset(p, a, len), .009, .002, 4);
+      const count = Math.round(len * 21 + 2);
+      for (let k = 0; k <= count; k++) {
+        const node = at(shoot, (k + .73) / (count + .73));
+        const turn = node.a + (k === count ? 0 : (k % 2 ? -1 : 1) * R(.46, 1.39));
+        const base = offset(node.p, turn, .021);
+        prims.push({ type: 'stalk', a: node.p, b: base, w: .004 });
+        leaves.push({ type: 'oval', p: base, a: turn + R(-.56, .56), len: R(.104, .174),
+          wid: R(.32, .72), skew: R(-.21, .21), t: light * (.65 + .52 * k / count) });
+      }
+    };
+    const leader = fork([0, 0], [.087, 1.82], .047, .012, 11);
+    const arms = [[.15, -.69, .55], [.33, .79, .6], [.45, -.39, 1.12], [.54, .57, 1.14],
+      [.66, -.83, 1.36], [.82, .74, 1.58], [.87, -.4, 1.83], [1, .25, 2.13]];
+    for (const [t, x, y] of arms) {
+      const arm = fork(at(leader, t).p, [x, y], .026 - t * .012, .007, 5);
+      let side = x < 0 ? 1 : -1;
+      for (let i = 0; i < 4; i++) {
+        side *= -1;
+        const node = at(arm, i === 3 ? 1 : R(.19, .4) + i * .25);
+        const a = node.a * .6 + side * R(.39, 1.14);
+        const twig = fork(node.p, offset(node.p, a, R(.26, .5)), R(.011, .016), .004, 4);
+        const light = R(.48, .91) * (.79 + .28 * t);
+        flush(twig.at(-1), a + R(-.54, .54), R(.27, .42), light);
+        flush(at(twig, R(.39, .87)).p, a - side * R(.46, 1.13), R(.21, .49), light);
+        if (rng() < .63) flush(twig[3], a + side * R(.53, 1.27), R(.19, .39), light);
+      }
+    }
+    sprays.push(prims.concat(leaves));
+  } else {
+    // A compact silhouette for the small atlas.
     const prims = [];
     const lobes = Array.from({ length: 7 }, () => ({ a: R(0, Math.PI * 2), r: R(0.75, 1.0), w: R(0.5, 0.9) }));
     const edge = (ang) => 1.25 * lobes.reduce((m, l) => Math.max(m, l.r * Math.cos(Math.min(Math.PI / 2, Math.abs(((ang - l.a + Math.PI * 3) % (Math.PI * 2)) - Math.PI) / l.w))), 0.6);
-    if (TIER.name === 'full' || TIER.name === 'light') {
-      // Many small sprays with gaps of sky between them. One of these
-      // cards can span a whole bough at walking distance.
-      for (let j = 0; j < 37; j++) {
-        const a = R(0, Math.PI * 2), d = Math.sqrt(rng()) * edge(a);
-        const x = Math.cos(a) * d, y = 1.3 + Math.sin(a) * d;
-        const span = R(0.14, 0.31), turn = R(0, Math.PI * 2);
-        for (let k = 0; k < 51; k++) {
-          const t = R(0, Math.PI * 2), r = Math.sqrt(rng()) * span;
-          const u = Math.cos(t) * r, v = Math.sin(t) * r * 0.73;
-          const p = [x + Math.cos(turn) * u - Math.sin(turn) * v, y + Math.sin(turn) * u + Math.cos(turn) * v];
-          prims.push({ type: 'oval', p, a: t + R(-0.58, 0.58), len: R(0.058, 0.118), wid: 0.57, t: clamp01(p[1] / 2.4) });
-        }
-      }
-    } else for (let k = 0; k < 520; k++) {
+    for (let k = 0; k < 520; k++) {
       const ang = R(0, Math.PI * 2);
       const rr = Math.sqrt(rng()) * edge(ang);
       const p = [Math.cos(ang) * rr, 1.3 + Math.sin(ang) * rr];
@@ -207,47 +245,6 @@ function sprayBounds(prims) {
   return { minX, maxX, minY, maxY };
 }
 
-// A fine branch in the blue channel, independent of the leaf silhouettes.
-// The junction sits on the bottom edge of the card. Stagger the smaller
-// laterals along the leader and taper them into twigs with a few spurs.
-function drawWinterTwigs(g) {
-  g.clearRect(0, 0, ATLAS_SIZE, ATLAS_HEIGHT);
-  const rand = mulberry32(27078);
-  for (let k = 0; k < TILE_FAR; k++) {
-    const [x, y] = tileOrigin(k);
-    g.save();
-    g.translate(x + TILE / 2, y + TILE - GUTTER);
-    g.scale(TILE - 2 * GUTTER, -(TILE - 2 * GUTTER));
-    g.strokeStyle = '#fff';
-    const stem = (x, y, a, length, width, level) => {
-      const n = [9, 5, 3][level], curl = (rand() - 0.5) * 0.8;
-      let side = rand() < 0.5 ? -1 : 1;
-      for (let i = 0; i < n; i++) {
-        const t = i / n;
-        a += curl / n + (rand() - 0.5) * (level ? 0.41 : 0.32);
-        if (!level) a -= x * 1.7;
-        const step = length / n * (0.81 + rand() * 0.38);
-        const u = x + step * Math.sin(a), v = y + step * Math.cos(a);
-        if (Math.abs(u) > 0.48 || v > 0.98 || v < 0) break;
-        g.beginPath();
-        g.moveTo(x, y);
-        g.lineTo(u, v);
-        g.lineWidth = width * (1 - 0.81 * t);
-        g.stroke();
-        x = u; y = v;
-        if (level < 2 && i >= 1 && i < n - 1 && (!level || rand() < 0.58)) {
-          const turn = side * (0.43 + rand() * 0.63);
-          stem(x, y, a + turn, length * (0.39 + rand() * 0.28) * (1 - t * 0.74), width * (1 - t * 0.57) * 0.59, level + 1);
-          side = -side;
-        }
-      }
-    };
-    stem(0, 0, (rand() - 0.5) * 0.28, [0.85, 0.75, 0.8][k], [0.018, 0.014, 0.016][k], 0);
-    g.restore();
-  }
-  return g.getImageData(0, 0, ATLAS_SIZE, ATLAS_HEIGHT).data;
-}
-
 // A close spray and a whole bough, from the same branching rules.
 // Paint the overlapping needles in batches along each shoot, palest at
 // its new growth. Both tiles grow from the bottom centre of the card.
@@ -279,12 +276,12 @@ function drawSpruce(col, cov, tile) {
       const count = depth === 2 ? (dense ? 20 : 17) : (dense ? 10 : 6);
       for (let i = 0; i < count; i++) {
         const t = 0.12 + 0.84 * (i + 0.7 * rng()) / count;
-        const a = (1.2 - 0.6 * t) * (0.71 + rng() * 0.52);
-        const l = (0.41 + rng() * 0.33) * (1 - t * 0.85) * (depth === 2 ? 0.82 : 0.76);
+        const a = (1.41 - 0.72 * t) * (0.69 + rng() * 0.58);
+        const l = (0.43 + rng() * 0.28) * (1 - t * 0.78) * (depth === 2 ? 0.73 : 0.84);
         shoot(x + dx * t, y + dy * t, angle + (i % 2 ? a : -a), length * l, depth - 1, light * 0.5 + rng() * 0.27 + 0.28 * t);
       }
     }
-    const reach = dense ? 0.022 : 0.032, count = Math.ceil(length * (dense ? 165 : 122));
+    const reach = dense ? .0185 : .027, count = Math.ceil(length * (dense ? 182 : 147));
     for (const side of [-1, 1]) {
       const needles = new Path2D();
       for (let i = 0; i < count; i++) {
@@ -294,7 +291,7 @@ function drawSpruce(col, cov, tile) {
         needles.moveTo(x + dx * t, y + dy * t);
         needles.lineTo(x + dx * t + l * Math.sin(a), y + dy * t + l * Math.cos(a));
       }
-      paint(needles, 62 + 185 * light + side * 26, 52 + 135 * rng(), dense ? 0.0041 : 0.0037);
+      paint(needles, 48 + 182 * light + side * 31, 52 + 135 * rng(), dense ? .0042 : .0041);
     }
   }
   shoot(0, 0, 0.03, 0.94, 2, 0.39);
@@ -310,10 +307,12 @@ function createLeafAtlas() {
   };
   const col = ctx2d(); // r leaf brightness, g hue jitter, b twig mask
   const cov = ctx2d(); // coverage
+  const stems = DETAILED_TREES ? ctx2d() : null; // wood under the blades, saved separately through leaf fall
   // Mean leaf value under the empty texels, so filtering never pulls black (or twig brown) into the leaf edges
   col.fillStyle = 'rgb(170, 128, 0)';
   col.fillRect(0, 0, ATLAS_SIZE, ATLAS_HEIGHT);
-  for (const c of [col, cov]) {
+  for (const c of [col, cov, stems]) {
+    if (!c) continue;
     c.lineCap = 'round';
     c.lineJoin = 'round';
   }
@@ -330,7 +329,7 @@ function createLeafAtlas() {
     let s;
     let cx;
     let by;
-    if (k === TILE_FAR) {
+    if (k === TILE_BOUGH && !DETAILED_TREES) {
       s = room / Math.max(b.maxX - b.minX, b.maxY - b.minY);
       cx = ox + TILE / 2 - ((b.minX + b.maxX) / 2) * s;
       by = oy + TILE / 2 + ((b.minY + b.maxY) / 2) * s;
@@ -367,15 +366,16 @@ function createLeafAtlas() {
         c.fill();
       }
     };
-    const stroke = (pts, w0, w1, rgb) => {
+    const stroke = (pts, w0, w1, rgb, opacity = 1) => {
+      if (stems) stems.globalAlpha = opacity;
       for (let i = 0; i < pts.length - 1; i++) {
         const w = Math.max(0.8, lerp(w0, w1, i / (pts.length - 1)) * s);
-        for (const [c, style] of [[col, rgb], [cov, '#fff']]) {
+        for (const c of stems ? [col, cov, stems] : [col, cov]) {
           c.beginPath();
           c.moveTo(X(pts[i]), Y(pts[i]));
           c.lineTo(X(pts[i + 1]), Y(pts[i + 1]));
           c.lineWidth = w;
-          c.strokeStyle = style;
+          c.strokeStyle = c === col ? rgb : '#fff';
           c.stroke();
         }
       }
@@ -388,8 +388,11 @@ function createLeafAtlas() {
     const rgb = (r, g, bl = 0) => `rgb(${r}, ${g}, ${bl})`;
 
     for (const q of prims) {
-      if (q.type === 'twig') stroke(q.pts, q.w0, q.w1, rgb(110, 128, 255));
-      else if (q.type === 'stalk') stroke(q.pts || [q.a, q.b], q.w, q.w * 0.7, rgb(120, 128, 150));
+      if (q.type === 'twig') {
+        if (stems && q.pts[0][1] === 0) q.pts[0] = [0, 0];
+        stroke(q.pts, q.w0, q.w1, rgb(110, 128, 255), q.w0 < .011 ? .52 : 1);
+      }
+      else if (q.type === 'stalk') stroke(q.pts || [q.a, q.b], q.w, q.w * 0.7, rgb(120, 128, 150), .46);
       else if (q.type === 'oval') {
         const [r, g] = leafRGB(q.t);
         const f = frame(q.p, q.a, q.len, q.len * q.wid);
@@ -425,7 +428,7 @@ function createLeafAtlas() {
   const data = col.getImageData(0, 0, ATLAS_SIZE, ATLAS_HEIGHT).data;
   const mask = cov.getImageData(0, 0, ATLAS_SIZE, ATLAS_HEIGHT).data;
   const level0 = new Uint8Array(ATLAS_SIZE * ATLAS_HEIGHT * 4);
-  const wood = DETAILED_TREES ? drawWinterTwigs(cov) : null;
+  const wood = stems?.getImageData(0, 0, ATLAS_SIZE, ATLAS_HEIGHT).data;
   for (let i = 0; i < level0.length; i += 4) {
     level0[i] = data[i];
     level0[i + 1] = data[i + 1];
@@ -476,6 +479,9 @@ function coverageMips(level0, size, tiles, cutoff = 128) {
         const i1 = i0 + w * 4;
         const o = (y * h + x) * 4;
         for (let c = 0; c < 4; c++) dst[o + c] = (src[i0 + c] + src[i0 + 4 + c] + src[i1 + c] + src[i1 + 4 + c] + 2) >> 2;
+        // Preserve the thin continuous strokes in the first few mips.
+        // A plain box filter leaves a string of dark dots at street distance.
+        if (DETAILED_TREES && h >= 64) dst[o + 2] = Math.min(255, Math.round(dst[o + 2] * 1.095));
       }
     }
     const nt = h >= tiles ? tiles : 1;
@@ -879,6 +885,7 @@ class TreeGeometryBuilder {
     g.setAttribute('normal', new THREE.Float32BufferAttribute(this.nrm, 3));
     g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2));
     g.setAttribute('aTree', new THREE.Float32BufferAttribute(this.attr, 4));
+    if (this.stemEnd) stemEnds.set(g, this.stemEnd);
     const vCount = this.pos.length / 3;
     g.setIndex(vCount > 65535 ? new THREE.Uint32BufferAttribute(this.idx, 1) : new THREE.Uint16BufferAttribute(this.idx, 1));
     g.computeBoundingSphere();
@@ -973,6 +980,8 @@ function addTube(gb, b, radial, stride, aoAt, swayAt, drawn = null) {
       gb.vertex(p, dir, j / radial * around, -0.34, 0, 0.21, 0, 0);
       if (j < radial) gb.idx.push(start + j, start + j + 1, at, start + j + 1, at + 1, at);
     }
+    // The underside becomes visible when a small tree goes over.
+    for (let j = 1; j < radial - 1; j++) gb.idx.push(start, start + j + 1, start + j);
   }
   // Rings run counter-clockwise round the tangent, so (a, a + 1, c) is counter-clockwise seen from outside: the front
   // faces point out along the normals (the material drops the bark's back faces)
@@ -983,10 +992,11 @@ function addTube(gb, b, radial, stride, aoAt, swayAt, drawn = null) {
       gb.idx.push(a, a + 1, c, a + 1, c + 1, c);
     }
   }
+  if (b.level === 0 && !base) gb.stemEnd = gb.idx.length;
 }
 
 // Leaf card: bottom edge centred on `at`, rising along `up`, facing `face`; uv over atlas tile `tile` (mirrored or not)
-function addCard(gb, at, up, face, size, tile, mirror, rnd, crown, join = 0.8, fold = false) {
+function addCard(gb, at, up, face, size, tile, mirror, rnd, crown, join = 0.8, fold = false, fan = 0) {
   const side = new V3().crossVectors(up, face).normalize();
   const nrm = new V3().crossVectors(side, up).normalize();
   const [ox, oy] = tileOrigin(tile);
@@ -995,6 +1005,32 @@ function addCard(gb, at, up, face, size, tile, mirror, rnd, crown, join = 0.8, f
   if (mirror) [u0, u1] = [u1, u0];
   const vTop = (oy + GUTTER) / ATLAS_HEIGHT;
   const vBot = (oy + TILE - GUTTER) / ATLAS_HEIGHT;
+  if (fan) {
+    // The spine bows up over its fork. The lateral sprays droop
+    // independently, presenting different surfaces to the light.
+    const base = gb.pos.length / 3;
+    const p = new V3();
+    for (let j = 0; j <= fan; j++) {
+      const t = j / fan;
+      for (let i = 0; i <= fan; i++) {
+        const x = i / fan - .5;
+        p.copy(at).addScaledVector(side, x * size).addScaledVector(up, t * size);
+        p.y -= size * (.144 + .08 * rnd) * t * t;
+        p.addScaledVector(side, size * t * t * (rnd - .5) * .38);
+        const tilt = fan === 2 ? Math.abs(x) * (.171 + .206 * rnd) : .038 * t;
+        p.addScaledVector(nrm, size * ((t === .5 ? .096 : 0) - tilt + x * t * (rnd - .5) * .27));
+        const { n, ao } = crown.shade(p, nrm);
+        n.addScaledVector(side, x * .64).addScaledVector(up, (t - .5) * .67).normalize();
+        gb.vertex(p, n, lerp(u0, u1, i / fan), lerp(vBot, vTop, t), 1, ao, lerp(join, 1, t), rnd);
+        if (i < fan && j < fan) {
+          const a = base + (fan + 1) * j + i;
+          const next = a + fan + 1;
+          gb.idx.push(a, a + 1, next + 1, a, next + 1, next);
+        }
+      }
+    }
+    return;
+  }
   // A shallow fold across a spruce bough lets the central rib stand
   // proud of the tips of the side shoots.
   const corners = [
@@ -1011,10 +1047,10 @@ function addCard(gb, at, up, face, size, tile, mirror, rnd, crown, join = 0.8, f
   const p = new V3();
   for (const [sx, sy, u, v] of corners) {
     p.copy(at).addScaledVector(side, sx * size).addScaledVector(up, sy * size);
-    if (fold && sx) p.y -= size * 0.18;
+    if (fold && sx) p.y -= size * .18;
     const { n, ao } = crown.shade(p, nrm);
-    if (tile === 5) {
-      n.y = Math.max(-0.36, n.y) + 0.38;
+    if (tile === 4 || tile === 5) {
+      n.y = Math.max(-.18, n.y) + .37 + .17 * sy;
       n.addScaledVector(side, sx * 0.52).normalize();
     }
     gb.vertex(p, n, u, v, 1, ao, lerp(join, 1.0, sy), rnd);
@@ -1129,15 +1165,15 @@ function placeCards(sp, branches, lod, tileMeters, rng, crown) {
       if (up.lengthSq() < 1e-3) up = new V3(1, 0, 0);
       up.normalize().applyAxisAngle(face, R(-0.5, 0.5));
       const at = center.clone().addScaledVector(up, -s * 0.5);
-      cards.push({ at, up, face, size: s, tile: TILE_FAR });
+      cards.push({ at, up, face, size: s, tile: TILE_BOUGH });
     }
   }
   return cards;
 }
 
 // Whorls of low, spreading limbs giving way to shorter, steeper
-// branches and a tuft around the terminal bud. Keep a subset on the
-// horizon, with the same turn, texture orientation and sway phase.
+// branches and a tuft around the terminal bud. Measure with the
+// original full boughs to preserve clearance beside roads and buildings.
 function spruceBoughs(trunk, seed) {
   const rng = mulberry32(seed ^ 517245), cards = [];
   let spin = rng() * Math.PI * 2;
@@ -1148,18 +1184,348 @@ function spruceBoughs(trunk, seed) {
     for (let j = 0; j < (tip ? 3 : 5); j++) {
       const a = spin + j * (tip ? 2.1 : 1.257) + (rng() - 0.5) * 0.42;
       const pitch = tip ? 1.48 : -0.18 + 1.05 * f * f + 0.23 * rng();
-      const at = along(trunk, tip ? 0.93 : 0.133 + 0.83 * f + 0.029 * (rng() - 0.5)).p;
+      const t = tip ? 0.93 : 0.133 + 0.83 * f + 0.029 * (rng() - 0.5);
+      const at = along(trunk, t).p;
       const up = new V3(Math.cos(a) * Math.cos(pitch), Math.sin(pitch), Math.sin(a) * Math.cos(pitch));
       const roll = (0.18 + 1.07 * rng()) * (j % 2 ? -1 : 1);
       const face = new V3(-Math.sin(a) * Math.sin(roll), Math.cos(roll), Math.cos(a) * Math.sin(roll));
       const size = tip ? 2.26 : (3.51 - 2.48 * f) * (0.92 + rng() * 0.18);
-      cards.push({ at, up, face, size, tile: 5, mirror: rng() < 0.5, random: rng(), far: tip || j !== row % 5 });
+      cards.push({ at, t, tip, up, face, size, tile: 5, mirror: rng() < 0.5, random: rng(), far: tip || j !== row % 5 });
     }
   }
   return cards;
 }
 
-// Three levels of the same tree. Even in winter, keep the sprays for the twig silhouettes.
+// A living whorl has gaps. Some leaders have lost a lower limb, the
+// branches on the sheltered side grow longer, and old boughs bow under
+// their own weight before the growing tip turns back toward the sun.
+function spruceLimbs(trunk, boughs, seed, variant) {
+  const rng = mulberry32(seed ^ 0x18122);
+  const R = (a, b) => lerp(a, b, rng());
+  const limbs = [];
+  const wind = new V3(Math.cos(seed), 0, Math.sin(seed));
+  for (const b of boughs) {
+    const leader = b.tip;
+    const h = (b.t - .133) / .83;
+    if (!leader && (h < .12 || h > .36) && rng() < .075) continue;
+    const axis = b.up.clone().setY(0).normalize();
+    const side = new V3(-axis.z, 0, axis.x);
+    const reach = (variant ? .99 : 1.08) * (1 + .091 * axis.dot(wind));
+    const len = b.size * (leader ? .93 : reach * R(.82, 1.18));
+    const rise = leader ? .986 : Math.min(.91, (variant ? -.12 : -.16) + .656 * h * h + R(-.107, .183));
+    const across = Math.sqrt(1 - rise * rise);
+    const turn = R(-.139, .143) * len;
+    const sag = len * R(-.013, .084) * (1 - h * .67);
+    const mid = b.at.clone().addScaledVector(axis, len * across * .5);
+    mid.y += len * rise * .5 - sag;
+    const end = b.at.clone().addScaledVector(axis, len * across).addScaledVector(side, turn);
+    end.y += len * rise;
+    const limb = { level: 1, parent: trunk, parentT: b.t, ts: [0, .5, 1], len,
+      pts: [b.at, mid, end], rad: [.0165 * len, .008 * len, .005] };
+    const shoots = [];
+    // Alternating pendulous sprays and shorter upturned new growth
+    // sit across the bough, giving it volume when viewed edge-on.
+    const count = leader ? 2 : 5;
+    for (let i = 0; i < count; i++) {
+      const t = .263 + .151 * i + R(-.072, .056);
+      const s = (i % 2 ? -1 : 1) * (b.mirror ? 1 : -1);
+      const dir = along(limb, t).d.addScaledVector(side, s * R(.68, 1.6));
+      dir.y += (i === 1 || i === 4 || (i === 2 && b.random < .36)) ? R(.17, 1.1) : R(-2.27, -.53);
+      dir.normalize();
+      const face = axis.clone().cross(dir).normalize().applyAxisAngle(dir, R(-1.07, 1.07));
+      shoots.push({ t, up: dir, face, size: len * R(.437, .68) * (1.23 - t * .693), mirror: rng() < .5, random: rng() });
+    }
+    limbs.push({ limb, side, axis, shoots, width: len * R(.744, .965),
+      bank: R(-.4, .5), drop: R(.302, .73), mirror: b.mirror, random: b.random, far: b.far });
+  }
+  return limbs;
+}
+
+// Fold the two halves of a spray down from the rib. The centre edge
+// runs along the same bent polyline as the bark and the smaller shoots.
+function addNeedles(gb, b, pts, crown, lod) {
+  const { side, axis, bank, drop, random } = b;
+  const width = b.width * (lod === 2 ? 1.38 : lod ? 1.11 : 1);
+  const u = GUTTER / ATLAS_SIZE, v = GUTTER / ATLAS_HEIGHT;
+  const base = gb.pos.length / 3;
+  const rows = lod ? 1 : 2, cols = rows;
+  for (let j = 0; j <= rows; j++) {
+    const t = j / rows;
+    for (let i = 0; i <= cols; i++) {
+      const x = i / cols - .5;
+      const p = pts[t * 2].clone().addScaledVector(side, x * width);
+      if (lod) {
+        // At distance the side growth is part of the main spray. Tip
+        // the card up on one side so it still fills the space between tiers.
+        const roll = (b.mirror ? 1 : -1) * (.46 + .76 * random);
+        p.y += width * (x * roll - drop * .149);
+        p.addScaledVector(axis, width * (.09 * t + .14 * x));
+      } else {
+        p.y += width * (bank * x * (1 - 1.53 * t) - Math.abs(x) * drop * (1.12 - t * .83));
+        p.addScaledVector(axis, width * x * bank * .63);
+      }
+      const n = axis.clone().multiplyScalar(.74 + .31 * t).addScaledVector(side, x * 1.7 - bank);
+      n.y = .41 + random * .45 + (.15 + .58 * random) * t - .58 * Math.abs(x);
+      const ao = crown.barkAO(p) * (.56 + .67 * t);
+      const a = gb.vertex(p, n.normalize(), lerp(.5 + u, 1 - u, b.mirror ? .5 - x : .5 + x),
+        lerp(1 - v, 2 / 3 + v, t), 1, ao, t * .18 + .76 * Math.abs(x), random);
+      if (i < cols && j < rows) gb.idx.push(a, a + 1, a + cols + 2, a, a + cols + 2, a + cols + 1);
+    }
+  }
+}
+
+function addSpruceCrown(levels, trunk, boughs, seed, variant, crown) {
+  const fit = fitCrown(levels, .17, .061);
+  const limbs = spruceLimbs(trunk, boughs, seed, variant);
+  const shade = p => crown.barkAO(p);
+  for (let lod = 0; lod < 3; lod++) {
+    const gb = new TreeGeometryBuilder();
+    const drawn = new Map();
+    addTube(gb, trunk, lod ? 3 : 15, lod === 2 ? trunk.pts.length - 1 : lod ? 4 : 2, shade, swayWeight, drawn);
+    if (!lod) for (const { limb } of limbs) {
+      if (limb.len > 2.52) addTube(gb, limb, 3, 1, shade, swayWeight, drawn);
+      else distantFork(gb, limb, drawn.get(trunk), limb.pts[2], crown);
+    }
+    const foliageStart = gb.pos.length;
+    let cards = 0;
+    for (const b of limbs) {
+      if (lod === 2 && !b.far) continue;
+      const path = drawn.get(b.limb) || b.limb;
+      addNeedles(gb, b, path.pts, crown, lod);
+      cards++;
+      if (lod === 2) continue;
+      for (let i = 0; i < b.shoots.length; i++) {
+        const c = b.shoots[i];
+        if (lod && i !== 2 && !(i === 4 && b.random > .46)) continue;
+        const size = lod ? c.size * 1.25 : c.size;
+        addCard(gb, along(path, c.t).p, c.up, c.face, size, 4, c.mirror, c.random, crown, swayWeight(b.limb, c.t));
+        cards++;
+      }
+    }
+    fit(gb.pos, foliageStart);
+    const g = gb.build();
+    if (!lod) stemPaths.set(g, drawn.get(trunk));
+    g.userData = { ...levels[lod].userData, cards, triangles: gb.idx.length / 3, survey: levels[lod].boundingBox };
+    levels[lod] = g;
+  }
+}
+
+// Begin with the surveyed tree's scaffolding. Follow the prevailing
+// growth habit, then give individual forks a shortened leader, crooks
+// where the side branches took over and a thicker collar at the base.
+// The trunk stays on its mapped centre through the first metre.
+function shapeWood(branches, sp, seed, variant) {
+  const rng = mulberry32(seed ^ 0x553418e);
+  const R = (a, b) => lerp(a, b, rng());
+  const crooked = sp.name === 'oak' ? 1.37 : sp.name === 'elm' ? .78 : 1;
+  const lean = new V3(R(-.061, .061), 0, R(-.061, .061));
+  const vertical = new V3(0, 1, 0);
+  for (const b of branches) {
+    if (b.level === 3) continue;
+    if (!b.parent) {
+      for (let i = 1; i < b.pts.length; i++) {
+        const t = b.ts[i], h = b.pts[i].y;
+        b.pts[i].addScaledVector(lean, Math.max(0, h - 1) * (1 + .53 * Math.sin(t * 7)));
+        b.rad[i] *= 1 + .2 * smooth(.33, .68, t);
+      }
+      continue;
+    }
+    const root = along(b.parent, b.parentT);
+    const origin = b.pts[0].clone(), tip = b.pts.at(-1).clone().sub(origin);
+    const cross = tip.clone().cross(vertical).normalize();
+    const a = R(-.31, .31);
+    const reach = R(.82, 1.06);
+    const crook = R(-.093, .093) * crooked;
+    const arch = (sp.name === 'elm' ? -.105 : R(-.071, .059)) * crooked;
+    // Wide, low branches bear more of their crown near the outer end.
+    const fork = Math.min(root.r * .86, b.rad[0] * (b.level === 1 ? 1.64 : 1.41));
+    for (let i = 0; i < b.pts.length; i++) {
+      const t = b.ts[i], mid = Math.sin(t * Math.PI);
+      const elbow = mid * b.len;
+      const shift = R(-.019, .019) * crooked;
+      const p = b.pts[i].sub(origin).multiplyScalar(reach).applyAxisAngle(vertical, t * a).add(root.p);
+      p.addScaledVector(cross, elbow * (crook + shift));
+      p.y += elbow * (arch + R(-.021, .021) * crooked);
+      // A high, upright leader in one tree and a spreading, lower
+      // scaffold in the other. Keep the same species habit in both.
+      if (b.level === 1) {
+        const wing = .57 + .43 * Math.cos(tip.x * .92 + tip.z * .46);
+        const spread = (variant ? -.127 : .081) * wing;
+        p.x += (p.x - root.p.x) * spread;
+        p.z += (p.z - root.p.z) * spread;
+        p.y -= b.len * t * spread * (p.y < root.p.y ? .35 : .94);
+      }
+      b.rad[i] = lerp(fork, b.rad.at(-1), t ** .82) * (i ? R(.94, 1.09) : 1.26);
+    }
+  }
+}
+
+// Fill the crown in clusters. Several shoots break from one fork,
+// catching light from different directions. Their reach follows the
+// parent limb, with a short skirt of growth below each terminal.
+function broadleafBoughs(branches, sp, seed, crown, drawn) {
+  const rng = mulberry32(seed ^ 0x439ab8);
+  const R = (a, b) => lerp(a, b, rng());
+  const width = (crown.R.x + crown.R.y + crown.R.z) / 3;
+  const boughs = [];
+  const y = new V3(0, 1, 0);
+  for (const stem of branches) {
+    if (stem.level !== 2) continue;
+    const size = Math.min(3.34, width * R(.54, .74));
+    const side = rng() < .5 ? 1 : -1;
+    const forks = rng() < .54 ? 3 : 2;
+    const phase = R(-.57, .57);
+    for (let i = 0; i < forks; i++) {
+      const t = i === 0 ? R(.71, .97) : i === 1 ? R(.58, .83) : R(.26, .57);
+      const { p, d } = along(drawn.get(stem), t);
+      const turn = i === 0 ? phase : i === 1 ? phase + side * R(.52, 1.36) : phase - side * R(.68, 1.7);
+      const up = d.applyAxisAngle(y, turn);
+      const h = (p.y - crown.C.y) / crown.R.y;
+      up.y = Math.max(-.68, up.y * R(.22, .66) + R(-.37, .49) + (i === 0 ? .37 : i === 1 ? .03 : -.34) - sp.cards.droop - h * .29);
+      up.normalize();
+      const face = new V3(-up.z, 0, up.x).normalize().applyAxisAngle(up, R(-2.79, -.35));
+      const fall = smooth(.32, 1.03, p.clone().sub(crown.C).divide(crown.R).length());
+      const span = size * R(.85, 1.1) * (1 - .13 * fall);
+      boughs.push({ stem, t, at: p, up, face, size: span, tile: TILE_BOUGH, mirror: rng() < .5, random: rng() });
+    }
+  }
+  return boughs;
+}
+
+// From the next block, a tapered three-sided point is enough to
+// connect the visible fork to its fans. Keep its base on the coarser
+// limb, at the same place along its length as the close version.
+function distantFork(gb, b, parent, tip, crown) {
+  const root = along(parent, b.parentT).p;
+  const axis = tip.clone().sub(root).normalize();
+  const out = new V3(1, 0, 0);
+  if (Math.abs(axis.x) > .9) out.set(0, 0, 1);
+  out.cross(axis).normalize();
+  const end = gb.vertex(tip, axis, 0, b.len, 0, crown.barkAO(tip), swayWeight(b, 1), 0);
+  const p = new V3(), ao = crown.barkAO(root);
+  for (let i = 0; i < 3; i++) {
+    p.copy(root).addScaledVector(out, b.rad[0]);
+    gb.vertex(p, out, i * .1, 0, 0, ao, swayWeight(b.parent, b.parentT), 0);
+    gb.idx.push(end + i + 1, end + (i + 1) % 3 + 1, end);
+    out.applyAxisAngle(axis, 2 * Math.PI / 3);
+  }
+}
+
+// At city scale group each fork's sprays into one crown, preserving
+// its centre of mass and spread. The trunk and primary limbs remain.
+function crownAtDistance(fans, drawn) {
+  const groups = new Map();
+  for (const c of fans) {
+    let group = groups.get(c.stem);
+    if (!group) groups.set(c.stem, group = []);
+    group.push(c);
+  }
+  const result = [];
+  for (const [stem, group] of groups) {
+    const c = group[0], center = new V3();
+    let area = 0;
+    for (const f of group) {
+      const weight = f.size * f.size;
+      area += weight;
+      center.addScaledVector(f.at, weight).addScaledVector(f.up, weight * f.size * .53);
+      center.y -= f.size * weight * .064;
+    }
+    center.divideScalar(area);
+    const { p } = along(drawn.get(stem.parent), stem.parentT);
+    const up = center.clone().sub(p).normalize();
+    const face = c.face.clone().addScaledVector(up, -c.face.dot(up)).normalize();
+    const size = Math.sqrt(area) * 1.12;
+    const at = center.addScaledVector(up, -.53 * size);
+    at.y += size * .064;
+    result.push({ ...c, size, at, up, face });
+  }
+  return result;
+}
+
+// Ease long sprays back into the measured canopy. A hard cut would
+// leave the outer leaves lined up along a flat plane. The lowest
+// branches should still clear the ground.
+function fitCrown(levels, floor, ease = .109) {
+  const box = levels[0].boundingBox.clone().union(levels[1].boundingBox).union(levels[2].boundingBox);
+  return (positions, foliageStart) => {
+    for (let j = 0; j < 3; j++) {
+      const lo = box.min.getComponent(j), hi = box.max.getComponent(j);
+      const zone = (hi - lo) * ease;
+      const bottom = j === 1 ? floor : lo;
+      for (let k = j; k < positions.length; k += 3) {
+        const x = positions[k];
+        if (x > hi - zone) positions[k] = hi - zone + zone * Math.tanh((x - hi + zone) / zone);
+        if (x < bottom + zone && (j !== 1 || k >= foliageStart)) {
+          positions[k] = bottom + zone + zone * Math.tanh((x - bottom - zone) / zone);
+        }
+      }
+    }
+  };
+}
+
+// The winter light strings follow the centre of each visible limb.
+// Only hold onto its path, without all of the growth data or foliage.
+const lightPaths = new WeakMap(), stemPaths = new WeakMap(), stemEnds = new WeakMap();
+function rememberLimbs(g, drawn, fit) {
+  const limbs = [];
+  for (const [branch, { pts, rad }] of drawn) {
+    if (branch.level > 1) continue;
+    const path = pts.map(p => {
+      const xyz = p.toArray();
+      fit(xyz, 3);
+      return new V3().fromArray(xyz);
+    });
+    limbs.push({ level: branch.level, pts: path, rad });
+  }
+  lightPaths.set(g, limbs);
+}
+
+// A detailed crown and the version seen from a block away use the same
+// leading sprays. Only the close view resolves the small twigs and folds.
+function addBroadleafCrown(levels, branches, sp, seed, cards0, crown) {
+  const rng = mulberry32(seed);
+  const drawn = new Map();
+  const shade = (p) => crown.barkAO(p);
+  const fit = fitCrown(levels, .4);
+  let fans;
+  const shoots = cards0.map(c => ({ ...c, mirror: rng() < .5, random: rng() }))
+    .filter((c, i) => i % 2 === 0 || c.t === 1);
+  for (let lod = 0; lod < 3; lod++) {
+    const gb = new TreeGeometryBuilder();
+    const coarse = new Map();
+    for (const b of branches) {
+      if (!lod && b.level < 3) {
+        addTube(gb, b, [18, 5, 3][b.level], [2, 1, 2][b.level], shade, swayWeight, drawn);
+      } else if (lod === 1 && b.level <= 1) {
+        addTube(gb, b, 3, 4, shade, swayWeight, coarse);
+      } else if (lod === 2 && b.level === 0) {
+        addTube(gb, b, 3, b.pts.length - 1, shade, swayWeight, coarse);
+      } else if ((lod === 1 && b.level === 2) || (lod === 2 && b.level === 1)) {
+        distantFork(gb, b, coarse.get(b.parent), drawn.get(b).pts.at(-1), crown);
+      }
+    }
+    const foliageStart = gb.pos.length;
+    if (!fans) fans = broadleafBoughs(branches, sp, seed, crown, drawn);
+    if (lod === 2) fans = crownAtDistance(fans, drawn);
+    let count = 0;
+    if (!lod) for (const c of shoots) {
+      const at = along(drawn.get(c.stem), c.t).p;
+      addCard(gb, at, c.up, c.face, c.size, c.tile, c.mirror, c.random, crown, swayWeight(c.stem, c.t));
+      count++;
+    }
+    for (const c of fans) {
+      addCard(gb, c.at, c.up, c.face, c.size, c.tile, c.mirror, c.random, crown, swayWeight(c.stem, c.t), false, lod ? 1 : 2);
+      count++;
+    }
+    fit(gb.pos, foliageStart);
+    const g = gb.build();
+    if (!lod) rememberLimbs(g, drawn, fit);
+    g.userData = { ...levels[lod].userData, cards: count, triangles: gb.idx.length / 3, survey: levels[lod].boundingBox };
+    levels[lod] = g;
+  }
+}
+
+// The three levels of one species and variant share placement bounds.
 function buildTreeGeometries(speciesIndex, variant, tileMeters) {
   const sp = SPECIES[speciesIndex];
   const seed = 7919 * (speciesIndex + 1) + 104729 * (variant + 1);
@@ -1185,8 +1551,8 @@ function buildTreeGeometries(speciesIndex, variant, tileMeters) {
 
   const spruce = DETAILED_TREES && sp.name === 'evergreen';
   const boughs = spruce ? spruceBoughs(branches[0], seed) : canopyCards;
-  // Keep the existing survey envelope used to scale and clear these
-  // trees. Only the canopy cards change their geometry.
+  // The evergreen's survey included the wide canopy of its simpler
+  // model. Keep this envelope for scale, collision and clearance.
   let envelope;
   if (spruce) {
     const proxy = new TreeGeometryBuilder();
@@ -1221,27 +1587,35 @@ function buildTreeGeometries(speciesIndex, variant, tileMeters) {
       const at = drawn ? along(drawn.get(c.stem), c.t).p : c.at;
       addCard(gb, at, c.up, c.face, c.size, spruce ? 4 : c.tile, c.mirror, c.random, crown, drawn ? swayWeight(c.stem, c.t) : 0.8);
     }
-    // (the crown's big cards stay their full size near to: drawn smaller, a near crown read paler and thinner than
-    // the same tree a step further off, and trees brightened as they were walked up to)
-    const outer = spruce && lod === 2 ? boughs.filter((c) => c.far) : boughs;
-    for (const c of outer) addCard(gb, c.at, c.up, c.face, c.size, c.tile, c.mirror, c.random, crown, spruce ? 0 : 0.8, spruce && lod === 0);
-    const g = gb.build();
+    const outer = spruce && lod === 2 ? boughs.filter(c => c.far) : boughs;
+    for (const c of outer) addCard(gb, c.at, c.up, c.face, c.size, c.tile, c.mirror, c.random, crown, spruce ? 0 : .8, spruce && lod === 0);
+    // For detailed trees this pass measures the survey outline.
+    // Keep the bounds without building an unused BufferGeometry.
+    const g = DETAILED_TREES ? { boundingBox: new THREE.Box3().setFromArray(new Float32Array(gb.pos)) } : gb.build();
     if (envelope) g.boundingBox.union(envelope);
     g.userData = { species: sp.name, variant, lod, cards: cards.length + outer.length, triangles: gb.idx.length / 3 };
     if (gb.collar != null) g.userData.collar = gb.collar;
     geos[lod] = g;
   }
+  if (spruce) {
+    addSpruceCrown(geos, branches[0], boughs, seed, variant, crown);
+  } else if (DETAILED_TREES) {
+    shapeWood(branches, sp, seed, variant);
+    addBroadleafCrown(geos, branches, sp, seed, cards0, crown);
+  }
+  if (!spruce) stemPaths.set(geos[0], lightPaths.get(geos[0])?.[0] || branches[0]);
   return geos;
 }
 
 // Christmas lights on a tree of a species and variant, in its own frame (holidays.js): round the trunk and limbs in
 // warm white
 const treeLights = new Map();
-function treeLightsGeometry(sp, variant) {
+function treeLightsGeometry(sp, variant, model) {
   const key = sp * 2 + variant;
   if (treeLights.has(key)) return treeLights.get(key);
   const strings = new LightStrings();
-  for (const b of growTree(SPECIES[sp], 7919 * (sp + 1) + 104729 * (variant + 1))) {
+  const paths = lightPaths.get(model) || growTree(SPECIES[sp], 7919 * (sp + 1) + 104729 * (variant + 1));
+  for (const b of paths) {
     if (b.level > 1) continue;
     // the trunk from the ground, the limbs to most of the way out
     const n = b.level === 0 ? b.pts.length : Math.ceil(b.pts.length * 0.8);
@@ -1349,9 +1723,9 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
   const clearOfBuildings = createTreeClearance(colliders);
   const treeBounds = geos.map((variants) => variants.map((levels) => {
     const bounds = new THREE.Box3();
-    for (const g of levels) bounds.union(g.boundingBox);
+    for (const g of levels) bounds.union(g.userData.survey || g.boundingBox);
     if (levels[0].userData.collar != null) {
-      bounds.min.y = Math.min(levels[0].userData.collar, levels[1].boundingBox.min.y, levels[2].boundingBox.min.y);
+      bounds.min.y = Math.min(levels[0].userData.collar, (levels[1].userData.survey || levels[1].boundingBox).min.y, (levels[2].userData.survey || levels[2].boundingBox).min.y);
     }
     const height = Math.max(Math.abs(bounds.min.y), Math.abs(bounds.max.y));
     // Maximum wind sway, with clearance for flutter and facade trim.
@@ -1547,7 +1921,7 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
       if (!lit.has(key)) lit.set(key, { trees: [] });
       const l = lit.get(key);
       litOf.set(i, [l, l.trees.length]);
-      l.trees.push({ shape: treeLightsGeometry(sp, variant), matrix: dummy.matrix.clone(), at: 0 });
+      l.trees.push({ shape: treeLightsGeometry(sp, variant, geos[sp][variant][0]), matrix: dummy.matrix.clone(), at: 0 });
     }
     seasonTint(sp, r1, r2, r3, tint);
     data.set([tint.r, tint.g, tint.b, sp + r2 * 0.999], i * 4);
@@ -1671,6 +2045,7 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
 
   // Repack only cells whose trees changed level; the meshes and their buffer capacities stay fixed.
   const dirtyCells = new Set();
+  const fallen = new Map();
   function rebuild() {
     for (const cell of dirtyCells) {
       const mIndices = cell.meshIndices;
@@ -1690,7 +2065,7 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
       for (let k = 0; k < trees.length; k++) {
         const i = trees[k];
         const l = lod[i];
-        if (l === 255 || (l === 2) !== cell.far) continue;
+        if (l === 255 || (l === 2) !== cell.far || (l === 0 && fallen.size && fallen.has(i))) continue;
         const mi = meshOf[i * 3 + l];
         const mesh = instanced[mi];
         const c = counts[mi]++;
@@ -1729,6 +2104,7 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
       // Hidden cells avoid traversing all their dormant species/variant/LOD meshes in every render pass.
       cell.group.visible = visible;
     }
+    for (const [i, tree] of fallen) tree.show(lod[i] === 0, data, i * 4);
     dirtyCells.clear();
   }
 
@@ -1919,18 +2295,50 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
     const i = indexOf.get(site);
     return i === undefined ? null : { r: trunkR[i], h: treeH[i] };
   }
+  // Expand the shared model's trunk into world coordinates only
+  // when this particular tree falls. The tyre samples follow its bend.
+  function stem(site) {
+    const i = indexOf.get(site);
+    if (i === undefined) return null;
+    const sp = Math.floor(data[i * 4 + 3]), variant = hashPos(site.x, 5.9, site.z) < .5 ? 0 : 1;
+    const path = stemPaths.get(geos[sp][variant][0]);
+    const m = _m.fromArray(standing || mats, i * 16);
+    const scale = trunkR[i] / SPECIES[sp].trunk.r;
+    const points = path.pts.map((v, j) => {
+      const p = v.clone().applyMatrix4(m);
+      p.r = path.rad[j] * scale;
+      return p;
+    });
+    if (DETAILED_TREES) {
+      const end = new V3(0, -.26, 0).applyMatrix4(m);
+      end.r = points[0].r * 1.12;
+      points.unshift(end);
+    }
+    return points;
+  }
   // Turns a planted tree by `turn` (a Matrix4 about its foot, in the world) from where it was planted: knocked over
-  const _m = new THREE.Matrix4();
-  function pose(site, turn) {
+  const _m = new THREE.Matrix4(), _brush = new THREE.Matrix4();
+  function pose(site, turn, tree) {
     const i = indexOf.get(site);
     if (i === undefined) return;
     if (!standing) standing = mats.slice();
-    _m.fromArray(standing, i * 16).premultiply(turn).toArray(mats, i * 16);
+    const stem = _m.fromArray(standing, i * 16).premultiply(turn);
+    let matrix = stem;
+    if (tree && tree.angle > tree.rest - .54) {
+      matrix = foldBranches(_brush.copy(stem), tree);
+      const type = meshes[meshOf[i * 3]].type;
+      const end = stemEnds.get(type.geo);
+      if (end && !type.merged) {
+        if (!fallen.has(i)) fallen.set(i, fallenTree(group, type.geo, material, end, TIER.shadows !== false));
+        fallen.get(i).pose(stem, matrix);
+      }
+    }
+    matrix.toArray(mats, i * 16);
     // its Christmas lights go over with it
     const lights = litOf.get(i);
     if (lights?.[0].mesh) {
       const [l, k] = lights, a = l.mesh.geometry.attributes.position, dst = new Float32Array(a.count * 3);
-      l.trees[k].now = _m.clone();
+      l.trees[k].now = matrix.clone();
       l.trees.forEach((t, j) => lay(l, j, t.now || t.matrix, dst));
       a.array = dst;
       a.needsUpdate = true;
@@ -1961,6 +2369,7 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
   // the meshes' own buffers given back (the trees' shapes are shared, and stay)
   function dispose() {
     seasonFields.delete(retint);
+    for (const tree of fallen.values()) tree.dispose();
     group.removeFromParent();
     for (const m of litMeshes) { // (each square's lights its own, and out of what waits to be let go after upload)
       dropBuffers([...Object.values(m.geometry.attributes), m.geometry.index]);
@@ -1973,7 +2382,7 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
       mesh.dispose();
     }
   }
-  return { group, update, info, pose, instanced, dispose, get N() { return N; }, indexOf, list };
+  return { group, update, info, pose, stem, instanced, dispose, get N() { return N; }, indexOf, list };
   }
 
   // the trunks of a field's trees, solid to the player, each to be knocked over (knockdowns.js)
@@ -1982,7 +2391,8 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
     for (const t of field.list) {
       const size = field.info(t);
       // a champion tree (champion-trees.js) is solid but never knocked over
-      if (size) out.push({ x: t.x, z: t.z, r: 0.22, kind: 'tree', trunk: size.r, height: size.h, fixed: !!(t.champion || t.spread), pose: (turn) => field.pose(t, turn) });
+      if (size) out.push({ x: t.x, z: t.z, r: 0.22, kind: 'tree', trunk: size.r, height: size.h, fixed: !!(t.champion || t.spread),
+        stem: () => field.stem(t), pose: (turn, tree) => field.pose(t, turn, tree) });
     }
     return out;
   };
@@ -2163,7 +2573,48 @@ function shrubGeometry(kind, tileMeters) {
   };
   // leaf size as on the trees, in this unit shape about a metre across
   const size = Math.min(0.55, Math.max(0.3, tileMeters[0] * 0.6));
-  if (kind === 'brush') {
+  if (DETAILED_TREES && kind !== 'hedge') {
+    // Each spray grows from the wood. The atlas has its twig junction
+    // at bottom centre, not halfway through the printed leaves.
+    const garden = kind === 'bush';
+    for (let i = 0; i < (garden ? 8 : 6); i++) {
+      const a = i * 2.4 + R(-.23, .23);
+      const out = new V3(Math.cos(a), 0, Math.sin(a));
+      const reach = i === 0 ? .034 : garden ? R(.157, .254) : R(.113, .311);
+      const start = out.clone().multiplyScalar(R(.018, .066));
+      start.y = garden ? -.096 : -.164;
+      const end = out.clone().multiplyScalar(reach);
+      end.y = (garden ? R(.51, .68) : R(.62, .88)) - reach * .61;
+      const elbow = start.clone().lerp(end, .48);
+      elbow.addScaledVector(new V3(-out.z, 0, out.x), garden ? 0 : R(-.058, .058));
+      const wood = garden ? { pts: [start, end], rad: [.019, .004], ts: [0, 1] }
+        : { pts: [start, elbow, end], rad: [.014, .009, .003], ts: [0, .48, 1] };
+      addTube(gb, wood, 3, 1, () => .43, () => 0);
+      const shade = (p, face) => {
+        const n = p.clone().sub(end).multiplyScalar(.86).addScaledVector(out, .18);
+        n.y += .235;
+        n.addScaledVector(face, n.dot(face) < 0 ? -.115 : .115);
+        const lit = smooth(.09, .49, Math.hypot(p.x, p.z));
+        return { n: n.normalize(), ao: (.62 + .38 * lit) * (.32 + .68 * smooth(.02, .68, p.y)) };
+      };
+      // A shady heart behind the fine shoots of a clipped shrub.
+      if (garden) card(start.clone().lerp(end, .73), out, size * .91, shade, TILE_BOUGH);
+      const shoots = 7;
+      for (let j = 0; j < shoots; j++) {
+        const t = 1 - (garden ? .57 : .66) * (1 - j / (shoots - 1));
+        const at = along(wood, t).p;
+        const turn = a + (j % 2 ? -1 : 1) * R(.25, 1.36);
+        const tilt = R(.99, 1.61) - .79 * t ** 2;
+        const sn = Math.sin(turn), cs = Math.cos(turn);
+        const up = new V3(cs * Math.sin(tilt), Math.cos(tilt), sn * Math.sin(tilt));
+        const face = new V3(cs * Math.cos(tilt), -Math.sin(tilt), sn * Math.cos(tilt));
+        face.applyAxisAngle(up, R(-1.41, 1.41));
+        const scale = garden ? R(.59, .83) : R(.64, .96);
+        const tile = garden ? (j % 3 ? 2 : 1) : (j % 2 ? 0 : 2);
+        addCard(gb, at, up, face, size * scale, tile, rng() < .5, rng(), { shade }, 0);
+      }
+    }
+  } else if (kind === 'brush') {
     // Separate sprays on woody stems. Vary their reach, height and light
     // independently so there are gaps between them even in silhouette.
     for (let i = 0; i < 8; i++) {
@@ -2202,7 +2653,7 @@ function shrubGeometry(kind, tileMeters) {
         const edge = smooth(0.06, 0.5, Math.hypot(p.x, p.z));
         return { n: n.normalize(), ao: (0.55 + 0.45 * edge) * (0.15 + 0.85 * smooth(0, 0.72, p.y)) };
       };
-      card(end.clone().multiplyScalar(0.63), out, size * 1.17, shade, TILE_FAR);
+      card(end.clone().multiplyScalar(0.63), out, size * 1.17, shade, TILE_BOUGH);
       for (let j = 0; j < 6; j++) {
         const dir = new V3(R(-1, 1), R(-0.55, 1), R(-1, 1)).normalize();
         const c = end.clone().addScaledVector(dir, R(0.04, 0.13));
@@ -2224,7 +2675,7 @@ function shrubGeometry(kind, tileMeters) {
     }
     // Clumps within the clipped sides screen the spaces between shoots.
     for (const z of [-0.35, 0, 0.35]) for (const x of [-1, 1]) {
-      card(new V3(0.11 * x, 0.46, z), new V3(x, 0, 0.3), 0.88, shade, TILE_FAR);
+      card(new V3(0.11 * x, 0.46, z), new V3(x, 0, 0.3), 0.88, shade, TILE_BOUGH);
     }
   }
   return gb.build();

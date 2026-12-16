@@ -1,4 +1,5 @@
 import { polygonContains, polygonBoxOverlaps } from './building-collision.js';
+import { canopy } from './shop-awning.js';
 import { namedFront } from './shop-types.js';
 
 function boxCorners(x, z, w, d, cs, sn) {
@@ -135,9 +136,9 @@ function addBuildingDetails(b, detail, { masonry, rand, neighbours, roofDetail =
           ry: Math.atan2(-e.nz, e.nx), tilt: -0.32, colorIdx, seen: true };
         // its valance: a flap of the same canvas hanging from its street edge, where the shop's name is lettered
         // (shop-signs.js, which finds the awning by `canopy`)
-        const out = 0.75 + 0.75 * Math.cos(0.32), drop = 0.75 * Math.sin(0.32);
-        awning.canopy = { out, top: 3.05 - drop + 0.05, height: 0.4 };
-        detail.awnings.push(awning, { x: x + e.nx * out, y: 3.05 - drop + 0.05 - 0.2, z: z + e.nz * out, w: 0.03, h: 0.4, d: bay - 0.7,
+        const { out, top, height } = canopy;
+        awning.canopy = canopy;
+        detail.awnings.push(awning, { x: x + e.nx * out, y: top - height / 2, z: z + e.nz * out, w: 0.03, h: height, d: bay - 0.7,
           ry: awning.ry, tilt: 0, colorIdx, seen: true });
       }
     }

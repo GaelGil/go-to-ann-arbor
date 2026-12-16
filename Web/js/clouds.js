@@ -53,6 +53,58 @@ function cloudField() {
   return map;
 }
 
+// A tile of rounded, eroded lobes about 1.3 km across. Splat each seed only
+// inside its radius of influence. This avoids searching 27 cells per voxel
+// on startup. R is density, GBA its outward gradient for sunlight.
+function cloudVolume(n) {
+  let seed = 140533;
+  const jitter = () => 0.05 + 0.9 * ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+  const count = n ** 3, mask = n - 1;
+  const layer = new Float32Array(count), shape = new Float32Array(count);
+  function billows(cells, gain) {
+    const cell = n / cells, radius = cell * 0.92, scale = 1 / (radius * radius);
+    layer.fill(0);
+    for (let k = 0; k < cells; k++) for (let j = 0; j < cells; j++) for (let i = 0; i < cells; i++) {
+      const x = (i + jitter()) * cell, y = (j + jitter()) * cell, z = (k + jitter()) * cell;
+      for (let c = Math.ceil(z - radius); c < z + radius; c++) {
+        const slice = (c & mask) * n * n;
+        const zz = 1 - (c - z) ** 2 * scale;
+        for (let b = Math.ceil(y - radius); b < y + radius; b++) {
+          const row = slice + (b & mask) * n;
+          const circle = zz - (b - y) ** 2 * scale;
+          if (circle <= 0) continue;
+          for (let a = Math.ceil(x - radius); a < x + radius; a++) {
+            const idx = row + (a & mask);
+            layer[idx] = Math.max(layer[idx], circle - (a - x) ** 2 * scale);
+          }
+        }
+      }
+    }
+    for (let i = 0; i < count; i++) shape[i] += layer[i] * gain;
+  }
+  billows(7, 0.56);
+  billows(15, 0.29);
+  billows(29, 0.15);
+  const data = new Uint8Array(count * 4);
+  const byte = v => Math.min(255, Math.max(0, Math.round(v * 255)));
+  const strength = n / 58;
+  for (let k = 0; k < n; k++) for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const base = k * n * n, row = base + j * n, idx = row + i;
+    const dx = shape[row + ((i - 1) & mask)] - shape[row + ((i + 1) & mask)];
+    const dy = shape[base + ((j - 1) & mask) * n + i] - shape[base + ((j + 1) & mask) * n + i];
+    const dz = shape[((k - 1) & mask) * n * n + j * n + i] - shape[((k + 1) & mask) * n * n + j * n + i];
+    data[idx * 4] = byte(shape[idx] * 1.32 - 0.38);
+    data[idx * 4 + 1] = byte(0.5 + dx * strength);
+    data[idx * 4 + 2] = byte(0.5 + dy * strength);
+    data[idx * 4 + 3] = byte(0.5 + dz * strength);
+  }
+  const map = new THREE.Data3DTexture(data, n, n, n);
+  map.wrapS = map.wrapT = map.wrapR = THREE.RepeatWrapping;
+  map.magFilter = map.minFilter = THREE.LinearFilter;
+  map.needsUpdate = true;
+  return map;
+}
+
 // The visible clouds and their shade share a deck 1 km above the city.
 // Sample in world coordinates so a patch of sun travels across entire blocks
 // and the clouds shift overhead on a long drive.
@@ -63,5 +115,7 @@ const cloudUV = (xz, ray) => xz.mul(CLOUD_SCALE / 1000).add(ray).add(cloudDrift)
 // when Lamp keeps part of the city across an edit.
 const cloudLayer = hot(import.meta).keep('cloudLayer', () =>
   TIER.name === 'full' || TIER.name === 'light' ? { field: cloudField(), cover: uniform(0.36) } : null);
+
+if (cloudLayer) cloudLayer.volume ??= cloudVolume(TIER.name === 'full' ? 64 : 32);
 
 export { cloudLayer, cloudDrift, cloudUV, CLOUD_SCALE };

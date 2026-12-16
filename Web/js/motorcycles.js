@@ -365,11 +365,33 @@ const MODELS = {
     b.fender(s.rr + 0.03, 0.07, s.rr, -f, 0.2, 2.2, BLACK, DARKMETAL);
     b.tube([0, s.rf, f], [0, 0.18, f - 0.05], 0.02, BLACK, DARKMETAL);
     b.tube([0, 0.15, f - 0.07], [0, 1.0, f - 0.2], 0.022, 0xffffff, PAINT);
-    b.blob(0.035, 0.03, 0.02, 0, 0.42, f - 0.08, 0xfff6e0, { lamp: 1, rough: 0.15 });
+    const stem = y => [0, y, f - 0.07 - (y - 0.15) * 0.13 / 0.85];
+    const enamel = { metal: .2, rough: .36 };
+    b.tube([0, .126, f - .17], stem(.22), .039, BLACK, DARKMETAL);
+    b.tube(stem(.26), stem(.84), .034, 0xee531d, enamel);
+    b.blob(0.035, 0.03, 0.02, 0, 0.42, f - 0.076, 0xfff6e0, { lamp: 1, rough: 0.15 });
     b.box(0.06, 0.03, 0.05, 0, 1.0, f - 0.19, 0x222326, { rough: 0.3, metal: 0.3 });
     b.tube([-0.25, 1.01, f - 0.2], [0.25, 1.01, f - 0.2], 0.013, BLACK, DARKMETAL);
     grips(b, [.161, 1.01, f - .2], [.269, 1.01, f - .2], .018);
-    b.blob(0.03, 0.012, 0.012, 0, 0.17, -f - 0.1, 0x6a0a0e, { lamp: 2, rough: 0.2 });
+    b.blob(0.03, 0.012, 0.012, 0, 0.19, -f - 0.115, 0x9e140f, { lamp: 2, rough: 0.2 });
+    if (b.detail) {
+      // Folding collar, reflectors, rear dropout, brake lever and cable.
+      b.tube(stem(.245), stem(.33), .041, METAL, DARKMETAL);
+      for (const y of [.54, .76]) b.tube(stem(y), stem(y + .032), .0355, 0xfff1d0, enamel);
+      for (const side of [-1, 1]) {
+        b.tube([side * .044, .12, -f + .14], [side * .044, .11, -f], .022, BLACK, DARKMETAL);
+        b.disc(.016, .011, side * .066, .11, -f, ALU, SHINY);
+        b.box(.005, .02, .32, side * .085, .12, .045, 0xee531d, enamel);
+      }
+      b.tube([.145, 1.01, f - .2], [.225, .98, f - .16], .007, ALU, DARKMETAL);
+      const cable = new THREE.CatmullRomCurve3([[.147, 1.01, f - .2], [.08, .95, f - .12],
+        [.047, .85, f - .12], [.025, .71, f - .145]].map(v => new THREE.Vector3(...v)));
+      b.add(new THREE.TubeGeometry(cable, 8, .004, 4, false), BLACK, DARKMETAL);
+      if (s.kickstand) {
+        b.tube([.054, .123, -.09], [.17, .022, -.136], .01, BLACK, DARKMETAL);
+        b.box(.039, .009, .048, .17, .022, -.136, BLACK, DARKMETAL);
+      }
+    }
     stander(b, 0.16, 0.12, -0.18, [0.24, 1.0, f - 0.22], 0.04);
   },
   hoverboard(b, s) {

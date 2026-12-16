@@ -1185,6 +1185,9 @@ function pushWall(hc, a, b, y0, y1, kind, eaveRel) {
   let gd = (!front || hc.modern) && hc.doors.length ? doorOnWall(hc.doors, a, b) : null;
   if (gd && front && gd[0] < L / 2 + 1.3 && gd[1] > L / 2 - 1.3) gd = null;
   const nx = dz / L, nz = -dx / L;
+  if (gd && richHomes) {
+    (hc.garages ??= []).push({ x: a.x, z: a.z, ux: dx / L, uz: dz / L, length: L, opening: gd, g });
+  }
   const o = c.pos.length / 3;
   c.pos.push(a.x, y0, a.z, b.x, y0, b.z, a.x, y1, a.z, b.x, y1, b.z);
   for (let k = 0; k < 4; k++) {
@@ -2485,6 +2488,11 @@ function buildHouses(records, addresses = null, { quiet = false, streamed = fals
       const entry = entrySolids[firstSolid];
       if (richHomes && entry) {
         if (planted.length) entry.planting = planted;
+        // Keep the plan with the entry's existing spatial record. Only
+        // nearby houses need to resolve lawn polygons and plant sites.
+        const corner = Q(0, 0);
+        entry.garden = { x: corner.x, z: corner.z, ux: dir.x, uz: dir.z, length: S.L, yard,
+          door: doorT, deck: porch?.pd || 0, used, seed: id(84), garages: hc.garages };
         if (walk) {
           const p = Q(walkT, startD + walkLen / 2);
           entry.frontWalk = { cx: p.x, cz: p.z, hx: 0.6, hz: walkLen / 2, cs: dir.x, sn: -dir.z };
@@ -2818,7 +2826,7 @@ function streamHouses(records, addresses, { radius, x, z, farCut = 1 }) {
   return group;
 }
 
-export { buildHouses, streamHouses, loadDriveways, setEntrySolids, entryTop, onEntryStair, paved };
+export { buildHouses, streamHouses, loadDriveways, setEntrySolids, entryTop, onEntryStair, paved, onParkingLot };
 
 // Lamp: the far city's stand-in for a house (far-city.js): its oriented box, its walls' and roof's colours as
 // buildHouses picks them (the same seeds and photo looks), where its eaves are over its floor and how high its roof

@@ -1,5 +1,23 @@
 import { polygonContains } from './building-collision.js';
 
+// Eight centimetres above the slab on level ground (the building
+// datum is already eight centimetres above the terrain).
+export const SHOP_FLOOR = .16;
+export const MAX_SHOP_STEPS = 7;
+export const STEP_RUN = .275;
+export const LANDING = .32;
+export const stepWidth = i => 1.34 + .037 * i;
+
+// Keep the storefront, entrance and downhill floors on their existing datum.
+// A survey height rarely divides evenly by a nominal storey. Share the spare
+// space between upstairs rooms instead of leaving a blind wall below the roof.
+export function upperStorey(height, groundFloor) {
+  const room = height + .22 - groundFloor - .34; // curb and parapet
+  if (room < 2.72) return groundFloor;
+  const count = Math.min(Math.floor(room / 2.72), Math.max(1, Math.round(room / Math.min(3.55, groundFloor))));
+  return Math.min(room / count, 4.35);
+}
+
 // Pick a whole window bay with level ground in front of it. The wall runs
 // clockwise from (x,z), its positive normal pointing out. A doorway level
 // is independent of the datum used to count the floors in the building.

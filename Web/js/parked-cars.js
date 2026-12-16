@@ -952,13 +952,15 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
       if (set.cars.length < set.capacity) {
         left = record(drop, drop.kind, drop.hex, drop.style ?? 0);
         if (drop.lit) left.lit = true;
+        // (it was being driven or towed, so it's clear of snow, not dressed as the cars that have stood in it)
+        left.snow = drop.snow ?? 0;
         set.cars.push(left);
         set.left.push(left);
         colliders.push(left.collider);
       }
     }
     lastX = Infinity;
-    history.push({ take: car ? [...car.home] : null, drop: drop ? { kind: drop.kind, hex: drop.hex, style: drop.style ?? 0, deco: drop.deco || 0, ...(drop.rack ? { rack: drop.rack, bikeHex: drop.bikeHex, bike: drop.bike !== false } : {}), ...(drop.cargo ? { cargo: drop.cargo, cargoHex: drop.cargoHex, cargoOn: drop.cargoOn !== false } : {}), x: drop.x, z: drop.z, yaw: drop.yaw, y: drop.y || 0 } : null });
+    history.push({ take: car ? [...car.home] : null, drop: drop ? { kind: drop.kind, hex: drop.hex, style: drop.style ?? 0, deco: drop.deco || 0, ...(drop.rack ? { rack: drop.rack, bikeHex: drop.bikeHex, bike: drop.bike !== false } : {}), ...(drop.cargo ? { cargo: drop.cargo, cargoHex: drop.cargoHex, cargoOn: drop.cargoOn !== false } : {}), x: drop.x, z: drop.z, yaw: drop.yaw, y: drop.y || 0, snow: left?.snow ?? 0 } : null });
     if (history.length > 40) history.shift();
     // (what's on its roof or bed goes with it, as drawn: car-cargo.js)
     const cargo = car && car.cargo && car.cargoOn && !car.rack && !car.deco ? { cargo: car.cargo, cargoHex: car.cargoHex } : {};

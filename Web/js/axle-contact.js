@@ -71,7 +71,7 @@ export function axleContact(spec) {
     position.setXYZ(i, a, 0, b);
     uv.setXY(i, (1 + a / w) * .5, (1 - b / l) * .5);
   }
-  return { x, z, w, l, radius, gap: spec.archGap, geometry: g, ground: new Float64Array(4),
+  return { x, z, w, l, radius, gap: spec.archGap, centerZ: (spec.zFront + spec.zRear) * .5, geometry: g, ground: new Float64Array(4),
     a: 0, b: 0, pitch: 0, roll: 0, rise: 0 };
 }
 

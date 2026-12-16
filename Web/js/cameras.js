@@ -1040,6 +1040,13 @@ class CameraSystem {
     this._lastHeading = entity.heading;
     this._turn = (this._turn || 0) + (turn - (this._turn || 0)) * (1 - Math.exp(-dt * 4));
     if (reducedMotion?.matches || !(follow || this.activePresetId === 'pov') || !riding) { this._shake = 0; return; }
+    // Let the chase camera dip and recover with a fraction of the
+    // suspension movement. The cockpit already rides the full motion.
+    if (follow && entity.treeJolt > 0 && entity.chassisPivot) {
+      const body = entity.chassisPivot.rotation;
+      this.camera.rotateX(-body.x * entity.treeJolt * .17);
+      this.camera.rotateZ(-body.z * entity.treeJolt * .12);
+    }
     const shake = this._shake, v = Math.abs(entity.speed || 0);
     const hum = entity.type === 'car' ? 0.004 * clamp01((v - 25) / 20) : 0;
     const a = shake * 0.05 + hum;
