@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { TIER, XBOX } from './device-tier.js';
-import { blockAt, districtAt, LANDMARKS } from './city-config.js';
+import { blockAt, districtAt, LANDMARKS, HIKES } from './city-config.js';
 import { blockLift } from './wheel-support.js';
 import { seatFooting, seatInPlace } from './seats.js';
 import { LIFT } from './ground-lifts.js';
@@ -70,6 +70,11 @@ function placeCrowd(e) {
 const CORE_CAMPUS = new Set(['central_campus', 'state_street']);
 const NEAR_CAMPUS = new Set(['north_campus', 'medical_campus', 'athletic_campus']);
 const NEIGHBORHOOD = new Set(['old_west_side', 'water_hill', 'burns_park', 'geddes', 'lower_town', 'neighborhood']);
+// Lamp: the hikes' woods (the Teleport menu's Hikes, city-config.js HIKES): within this of a trailhead the paths are
+// walked a bit more than a park's, snow or cold keeps fewer people off them, and a walker there
+// is out with the dog about half the time at any hour of the day (dressFor), as on a real weekend in the Arb
+const HIKE_REACH = 700;
+const onHike = (x, z) => HIKES.some((h) => (x - h.x) ** 2 + (z - h.z) ** 2 < HIKE_REACH * HIKE_REACH);
 function trailBase(t) {
   if (t.crowd !== undefined) return t.crowd;
   const mx = t.ax + t.ux * t.len * 0.5, mz = t.az + t.uz * t.len * 0.5;
@@ -82,6 +87,8 @@ function trailBase(t) {
   // Lamp: the Border to Border Trail (b2b-route.js), the town's busiest path along the river: twice a park path's
   // walkers, runners and dogs (dressFor)
   if (t.park && onB2B(mx, mz, 0.5)) { t.b2b = true; w = Math.max(w, 0.8); }
+  // (the Arb's paths run through blocks that are only half park: they count as a park's here all the same)
+  if (onHike(mx, mz)) { t.hike = t.park = true; w = Math.max(w, 0.55); }
   return (t.crowd = w);
 }
 function parkHour(h) {
@@ -95,7 +102,7 @@ function parkHour(h) {
 function trailCrowd(t) {
   const w = trailBase(t);
   if (!t.park) return w;
-  const weather = LIFE.snow ? 0.4 : LIFE.rain ? 0.45 : LIFE.tempF != null && LIFE.tempF < 25 ? 0.6 : 1;
+  const weather = LIFE.snow ? (t.hike ? 0.6 : 0.4) : LIFE.rain ? 0.45 : LIFE.tempF != null && LIFE.tempF < 25 ? (t.hike ? 0.75 : 0.6) : 1;
   return w * parkHour(LIFE.hour) * weather;
 }
 // (what's laid on the ground there: a curbed block's sidewalk height, else the ground's own)
@@ -146,7 +153,8 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
   // Lamp: umbrellas in the rain (near people only) and dogs on the leash (none on the Xbox, where animals are left out)
   const UMBRELLA_RANGE = 70, DOG_RANGE = 90;
   const umbrellas = createUmbrellas(Math.max(8, Math.min(160, Math.round(NUM_PEDS * 0.4))), !LEAN && !XBOX);
-  const MAX_DOGS = XBOX ? 0 : LEAN ? 4 : 12;
+  // (20 at once: enough for the hikes' woods, where about half the walkers have one)
+  const MAX_DOGS = XBOX ? 0 : LEAN ? 4 : 20;
   const dogs = MAX_DOGS ? createDogs(MAX_DOGS, LEAN) : null;
   const SIT_CAP = Math.min(LEAN ? 40 : 90, Math.round(NUM_PEDS * 0.3));
   const handPos = new THREE.Vector3(), leashHand = new THREE.Vector3();
@@ -243,7 +251,7 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
   const nearTrails = [];
   let trailSum = 0, edgeSum = 0;
   const nearSeats = [], seatScratch = [];
-  let sitWanted = 0, sitting = 0, sitCheck = 0, benchTop = 0; // (benchTop: the likeliest near bench's share sat on)
+  let sitWanted = 0, sitting = 0, sitCheck = 0, dogCheck = 0, benchTop = 0; // (benchTop: the likeliest near bench's share sat on)
   const track = { ax: 0, az: 0, ux: 0, uz: 1, len: 1, node: null, side: 0, line: 0, route: null };
 
   function sidewalkTrack(e) {
@@ -319,10 +327,11 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
     const b2b = p.trail && p.route?.b2b;
     if (p.trail && !p.seat && Math.random() < ((h >= 6 && h < 9) || (h >= 16 && h < 19.5) ? (b2b ? 0.5 : 0.35) : b2b ? 0.25 : 0.15)) p.speed = 2.6 + Math.random() * 0.8;
     if (dogs && !p.seat && p.speed < 2 && dogs.available) {
-      const dogHour = (h >= 6.5 && h < 9.5) || (h >= 16.5 && h < 20.5) ? 1 : h >= 9.5 && h < 16.5 ? 0.4 : 0.1;
-      const where = Math.max(p.trail ? (p.route?.chain && trailBase(p.route) && p.route.park ? (b2b ? 0.3 : 0.2) : 0.06) : home ? 0.16 : 0.03,
+      const hike = p.trail && (p.route?.hike || onHike(x, z));
+      const dogHour = (h >= 6.5 && h < 9.5) || (h >= 16.5 && h < 20.5) ? 1 : h >= 9.5 && h < 16.5 ? (hike ? 0.85 : 0.4) : 0.1;
+      const where = hike ? 0.55 : Math.max(p.trail ? (p.route?.chain && trailBase(p.route) && p.route.park ? (b2b ? 0.3 : 0.2) : 0.06) : home ? 0.16 : 0.03,
         0.35 * Math.min(1, nearHangout(x, z) * 2));
-      if (Math.random() < where * dogHour * (LIFE.rain || LIFE.snow ? 0.5 : 1)) {
+      if (Math.random() < where * dogHour * (LIFE.rain || LIFE.snow ? (hike ? 0.9 : 0.5) : 1)) {
         p.dog = dogs.take(Math.random());
         if (p.dog) p.speed = Math.min(p.speed, 1.12 + Math.random() * 0.18);
       }
@@ -1691,6 +1700,19 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
         if (!p.placed || p.seat || p.ragdoll || p.node || clock - p.diveStart < PEDESTRIAN_DIVE_DURATION || nearView(p.x, p.z, 2, PED_SPAWN_DISTANCE)) continue;
         if (!sitDown(p, PLACE_MIN * PLACE_MIN, PLACE_MAX * PLACE_MAX, true)) continue;
         if (p.dog) { dogs.release(p.dog); p.dog = null; }
+      }
+    }
+    // Lamp: on a hike's paths, a dog freed by someone gone home goes out again with a walker out of sight who has none
+    // (a crowd met on arrival is dressed before the dogs are back: otherwise it would stay dogless till it went home)
+    if (dogs?.available && clock >= dogCheck) {
+      dogCheck = clock + 0.5;
+      for (let k = 0; k < 3; k++) {
+        const p = peds[Math.floor(Math.random() * NUM_PEDS)];
+        if (!p.placed || p.dog || p.seat || p.ragdoll || !p.route?.hike || p.speed >= 2 || nearView(p.x, p.z, 2, PED_SPAWN_DISTANCE)) continue;
+        if (Math.random() > 0.5) continue;
+        p.dog = dogs.take(Math.random());
+        if (p.dog) p.speed = Math.min(p.speed, 1.12 + Math.random() * 0.18);
+        break;
       }
     }
     for (let i = 0; i < NUM_PEDS; i++) {
