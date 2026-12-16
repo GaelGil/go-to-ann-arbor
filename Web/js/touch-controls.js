@@ -24,7 +24,8 @@ class TouchControls {
     this.onAvailabilityChange = null;
     this.onGetInOut = null; // (main.js) the tap button: get in or out
     this.getInOut = this.root?.querySelector('[data-touch-tap="getinout"]') ?? null;
-    this.onHorn = null; // (main.js) the horn, one honk a tap, shown only while driving a car
+    this.hornHeld = false;
+    this.onHorn = null; // (main.js) the horn, shown only while driving a car
     this.horn = this.root?.querySelector('[data-touch-tap="horn"]') ?? null;
     this.onSiren = null; // (main.js) lights and siren on or off, shown only in a cruiser or the ambulance (setSiren)
     this.siren = this.root?.querySelector('[data-touch-tap="siren"]') ?? null;
@@ -85,11 +86,15 @@ class TouchControls {
         if (!this.canInteract() || this.horn.hidden || event.button !== 0) return;
         event.preventDefault();
         event.stopPropagation();
+        this.hornHeld = true;
         this.horn.classList.add('is-pressed');
         this.onHorn?.();
       });
       for (const type of ['pointerup', 'pointercancel', 'pointerleave']) {
-        this.horn.addEventListener(type, () => this.horn.classList.remove('is-pressed'));
+        this.horn.addEventListener(type, () => {
+          this.hornHeld = false;
+          this.horn.classList.remove('is-pressed');
+        });
       }
     }
 
@@ -245,6 +250,7 @@ class TouchControls {
   reset() {
     this.releaseStick(this.stickPointer);
     for (const pointerId of this.buttonPointers.keys()) this.releaseButton(pointerId);
+    this.hornHeld = false;
     this.horn?.classList.remove('is-pressed');
     for (const button of this.buttons) {
       button.classList.remove('is-pressed');

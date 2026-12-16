@@ -85,6 +85,7 @@ import { speedLimitAt } from './speed-limits.js';
 import { townTime, crowdShares, trafficShare } from './town-clock.js';
 import { createSeats } from './seats.js';
 import { CityAudioSystem } from './audio-system.js';
+import { createDriverHorn } from './car-horn.js';
 import { fetchWeather, createPrecipitation } from './weather.js';
 import { setRoadWeather } from './road-feel.js';
 import { createFallingLeaves } from './falling-leaves.js';
@@ -557,7 +558,7 @@ async function initApp() {
     ...allColliders.filter((c) => !c.obb
       && (c.minY ?? 0) - groundHeight((c.minX + c.maxX) * 0.5, (c.minZ + c.maxZ) * 0.5) < 3.5)
   ], details.made.signalIntersections, await closuresReady, await busFeeds)), { inputs: [heights, grid, outskirtsPart, landmarks, blocks, details, seatingPart, polesPart, busFeeds, rackData], from: [CITY_MAP, 'data/city-closures.json', 'js/pedestrian-system.js', 'js/pedestrians.js',
-    'js/traffic.js', 'js/car-shade.js', 'js/axle-contact.js', 'js/traffic-controls.js', 'js/ped-signals.js', 'js/bus-bays.js', 'js/bus-sites.js', 'js/transit-shelter.js', 'js/shelter-locations.js',
+    'js/traffic.js', 'js/car-horn.js', 'js/car-shade.js', 'js/axle-contact.js', 'js/traffic-controls.js', 'js/ped-signals.js', 'js/bus-bays.js', 'js/bus-sites.js', 'js/transit-shelter.js', 'js/shelter-locations.js',
     'js/shelter-display.js', 'js/transit-prints.js', 'js/shelter-model.js', 'js/shelter-finish.js', 'js/rack-layout.js', 'js/theride.js', 'js/stop-routes.js', 'js/stop-sign.js', 'js/stop-art.js', 'js/metalwork.js', ...busFiles, 'js/bus-people.js', 'js/crowd-props.js', 'js/dog-stride.js', 'js/dog-model.js', 'js/dog-walking.js', 'js/pedestrian-routes.js', 'js/road-network.js', 'js/curb-parking.js'] });
   const trafficSystem = traffic.made;
   const busBays = trafficSystem.network.busBays;
@@ -1745,8 +1746,12 @@ async function initApp() {
     cleanViewOnTouch();
   };
   touchControls.onGetInOut = () => getInOrOut();
-  // the touch horn (shown while driving a car), as B on the keyboard
-  touchControls.onHorn = () => { if (!mapSystem.isFullMapOpen) audioSystem.honk(controllerManager.getActiveEntity()); };
+  const horn = createDriverHorn(audioSystem, trafficSystem);
+  let hornKey = false;
+  function honk() {
+    if (!mapSystem.isFullMapOpen) horn.press(controllerManager.getActiveEntity());
+  }
+  touchControls.onHorn = honk;
   // and the siren's (shown in a cruiser or the ambulance), as L
   // and the trailer's, as G
   touchControls.onTow = () => { if (!mapSystem.isFullMapOpen && detachBoat()) towHold.done = true; };
@@ -1785,7 +1790,7 @@ async function initApp() {
     onMapInput: (input, dt) => mapSystem.gamepad(input, dt),
     onRadio: (dir) => carRadio.tune(dir),
     // B, as B on the keyboard (not over the map): the horn, or the bicycle's bell
-    onHorn: () => { if (!mapSystem.isFullMapOpen) audioSystem.honk(controllerManager.getActiveEntity()); },
+    onHorn: honk,
     // the pad's up, as L: a cruiser's or the ambulance's lights and siren
     // (towing, the strobes wait for the pad's up to be let go of before it's held long enough to sling: a sling never
     // flips them too)
@@ -3301,7 +3306,8 @@ async function initApp() {
         carRadio.tune(e.shiftKey ? -1 : 1);
         break;
       case 'KeyB':
-        audioSystem.honk(controllerManager.getActiveEntity());
+        hornKey = true;
+        honk();
         break;
       case 'KeyG':
         // (the key's own repeat isn't another press: held, the car just lifted would be set down again at once)
@@ -3315,8 +3321,14 @@ async function initApp() {
     }
   });
 
-  window.addEventListener('keyup', (e) => { if (e.code === 'KeyG') towHold.key = false; });
-  window.addEventListener('blur', () => { towHold.key = towHold.pad = towHold.touch = false; });
+  window.addEventListener('keyup', (e) => {
+    if (e.code === 'KeyG') towHold.key = false;
+    if (e.code === 'KeyB' || e.key === 'Meta') hornKey = false;
+  });
+  window.addEventListener('blur', () => {
+    towHold.key = towHold.pad = towHold.touch = hornKey = false;
+    horn.cancel();
+  });
   window.addEventListener('resize', () => {
     placeModeIndicator();
     fitHints();
@@ -3751,6 +3763,8 @@ async function initApp() {
     if (!mapSystem.isFullMapOpen) championPad(f.pads[0]);
     gamepadControls.supply(f.pads[0]);
     gamepadControls.update(dt);
+    if (mapSystem.isFullMapOpen) horn.cancel();
+    else horn.update(dt, controllerManager.getActiveEntity(), hornKey || gamepadControls.hornHeld || touchControls.hornHeld);
     golf.update(dt);
     fishing.update(dt);
     hookGame.update(dt, cameraSystem.camera);

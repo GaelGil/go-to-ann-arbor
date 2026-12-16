@@ -1,4 +1,5 @@
 import { TIER, XBOX } from './device-tier.js';
+import { hearHorn, answerHorn } from './car-horn.js';
 import { carCasters, SHADE_REACH } from './car-shade.js';
 import { SHADOW_PROXY_LAYER } from './scene-culling.js';
 import { footprint, instancedFootprints } from './axle-contact.js';
@@ -278,6 +279,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       move: null, out: 0, conn: null, cs: 0, trail: null, commit: null, claimed: false, yielding: false, yieldAt: 0,
       wait: 0, laneTimer: Math.random() * 0.5,
       dl: 0, dlv: 0, blink: 0, blinkPhase: Math.random() * 0.8,
+      hornAt: -Infinity, hornReply: null,
       evade: 0, evadeSide: 0, alarm: 0, panic: false, panicAcc: 0, lastDanger: -Infinity, warning: false, shaken: 0, reaction: 0.6 + Math.random() * 0.4, bold: Math.random() < 1 / 7,
       x: 0, z: 0, prevX: 0, prevZ: 0, tx: 0, tz: 1, nose: 0, yaw: 0, yawRate: 0, steer: 0, delta: 0,
       pitch: 0, roll: 0, pitchVel: 0, rollVel: 0, vx: 0, vz: 0, yawOffset: 0, yawVel: 0, impactTime: 0,
@@ -1748,7 +1750,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
         return;
       }
       v.alarm += dt;
-      if (v.alarm < v.reaction) return;
+      if (v.alarm < (v.hornReply && clock >= v.hornAt ? .12 : v.reaction)) return;
       v.panic = true;
       v.warning = true;
     } else if (clock - v.lastDanger > AVOID_HOLD) {
@@ -1902,6 +1904,17 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     return true;
   }
 
+  // A courtesy move also has to clear the cars parked along the curb.
+  // Those are static boxes outside the driving fleet checked by clearTo.
+  function hornRoom(v, target, seconds) {
+    if (!clearTo(v, target, seconds) || stillGap(v, target - v.dl) < v.speed * seconds) return false;
+    const side = target - v.dl + v.halfWidth - .14, height = rideHeight(v);
+    for (let s = .45 - v.half; s < v.half + v.speed * seconds; s += 1) {
+      if (!groundClear(v.x + v.tx * s - v.tz * side, v.z + v.tz * s + v.tx * side, .55, height)) return false;
+    }
+    return true;
+  }
+
   // How far right (side 1) or left (-1) of its lane centre v can swerve: well over, a little, or not at all, as far as
   // the road is clear beside it there and a little way ahead
   function swerveRoom(v, side) {
@@ -2005,7 +2018,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     let bend = Math.atan2(bendB.dx, bendB.dz) - Math.atan2(bendA.dx, bendA.dz);
     bend -= Math.round(bend / (Math.PI * 2)) * Math.PI * 2;
     // ...plus how far right of its path it heads, and how far right of where it should be it is (nose and dl - evade)
-    const off = v.dl - (v.evade || (clock < v.pullUntil ? v.pullOff : v.passing ? v.passing.off : centreTarget(v)));
+    const off = v.dl - (v.evade || (clock < v.pullUntil ? v.pullOff : v.passing ? v.passing.off
+      : centreTarget(v) || v.hornReply?.offset || 0));
     const want = Math.atan((wheelbase * bend) / 2) + v.nose + Math.atan(((panic ? 3 : 1.2) * off) / (1 + v.speed));
     const lateral = panic ? v.driver.grip : 1.3 * v.driver.aLat; // the sideways acceleration it steers up to
     const most = Math.min(v.driver.lock, Math.atan((lateral * wheelbase) / Math.max(v.speed * v.speed, 1e-3)));
@@ -2176,7 +2190,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     else if (clock < (v.parkSignalUntil || 0)) v.blink = v.parkSignal; // (Lamp: pulling out of a parking spot, or about to pull in: parked-life.js)
     else if (v.centre) v.blink = -1; // (Lamp: moving over into the centre turn lane, and waiting there, to turn left)
     else if (v.passing) v.blink = Math.abs(v.dl - v.passing.off) < 0.6 ? 0 : v.dl > v.passing.off ? -1 : 1; // (Lamp: out round, and back)
-    else if (Math.abs(v.dl) > 0.3 && Math.abs(v.dlv) > 0.05) v.blink = v.dl > 0 ? -1 : 1;
+    // Returning from a courtesy move within the lane isn't a left turn.
+    else if (!v.hornReply?.yielded && Math.abs(v.dl) > 0.3 && Math.abs(v.dlv) > 0.05) v.blink = v.dl > 0 ? -1 : 1;
     else if (turn !== 'S' && (v.conn || v.edge.len - v.s < 35)) v.blink = turn === 'R' ? 1 : -1;
     else v.blink = 0;
 
@@ -2577,6 +2592,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     v.yielding = false;
     v.wait = 0;
     v.speed = v.v0 * 0.5;
+    v.hornReply = null;
+    v.hornAt = -Infinity;
     v.acc = 0;
     v.impactTime = 0;
     v.dl = v.dlv = 0;
@@ -2954,10 +2971,14 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     }
     const state = attrs.carState.array;
     const o4 = slot * 4;
+    // Two short flashes to acknowledge the driver behind. Yielding cars
+    // signal right, stationary ones flash both. Preserve real turn signals.
+    const since = clock - c.hornAt;
+    const reply = c.hornReply && !c.blink && since >= 0 && since < .72 && since % .44 < .28;
     const blinkOn = c.blink !== 0 && (clock + c.blinkPhase) % 0.8 <= 0.4;
     const b0 = c.acc < -0.8 || c.speed < 0.3 ? 1 : 0;
-    const b1 = blinkOn && c.blink < 0 ? 1 : 0;
-    const b2 = blinkOn && c.blink > 0 ? 1 : 0;
+    const b1 = (blinkOn && c.blink < 0) || (reply && !c.hornReply.yielded) ? 1 : 0;
+    const b2 = (blinkOn && c.blink > 0) || reply ? 1 : 0;
     const b3 = c.style;
     if (state[o4] !== b0 || state[o4 + 1] !== b1 || state[o4 + 2] !== b2 || state[o4 + 3] !== b3) {
       state[o4] = b0;
@@ -4408,6 +4429,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       if (v.ay != null) chaseVertical(v, dt);
       relateToPlayer(v);
       react(v, dt);
+      if (v.hornReply) answerHorn(v, clock, hornRoom);
       drive(v, dt);
       locate(v);
       knock(v, dt);
@@ -4766,6 +4788,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
 
   return {
     busStops, installBoarding,
+    honk: car => hearHorn(vehicles, car, clock, apart),
     // every bus out on its route right now, TheRide's and the U's, for the map
     group,
     update,

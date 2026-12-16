@@ -33,6 +33,7 @@ export function drivingPosition(spec, shape) {
 
 const ease = t => t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t);
 const contact = .68;
+export const hornPressure = t => ease((t - .92) / .08);
 export const leverAngle = t => .154 + .446 * ease((t - contact) / (1 - contact));
 
 // The brakes respond immediately in the driving simulation. Even a tap
@@ -60,9 +61,9 @@ export function seatedDriver({ seat, wheel, floor, low, brake }) {
   const pose = {
     hip: [0, 0, 0], shoulder: [0, .505, low ? -.092 : -.05],
     foot: [.113, floor - seat.y + .084, low ? .775 : .66], seatKnees: true,
-    hand: [wheel.r, wheel.y - seat.y, wheel.z - seat.z], hands: [[], []], handAxes: [[], []], handRoll: -.42, grip: [0, -cs, -sn]
+    tilt: wheel.tilt, hand: [wheel.r, wheel.y - seat.y, wheel.z - seat.z], hands: [[], []], handAxes: [[], []], handRoll: -.42, grip: [0, -cs, -sn]
   };
-  return (angle, pull = 0) => {
+  return (angle, pull = 0, horn = 0) => {
     const a = Math.max(-.53, Math.min(.53, angle));
     for (let i = 0; i < 2; i++) {
       const t = (i ? Math.PI - .072 : .072) + a;
@@ -74,6 +75,18 @@ export function seatedDriver({ seat, wheel, floor, low, brake }) {
       axis[0] = Math.sin(t);
       axis[1] = -Math.cos(t) * cs;
       axis[2] = -Math.cos(t) * sn;
+    }
+    pose.press = pose.openLeft = 0;
+    if (horn > 0) {
+      // Lift the left palm clear of the rim, then lay it on the centre pad.
+      // The right hand is free to steer or pull the parking brake.
+      const h = pose.hands[0], t = ease(horn), arc = 4 * t * (1 - t);
+      const depth = .074 - .003 * hornPressure(horn);
+      h[0] += (.016 - h[0]) * t;
+      h[1] += (pose.hand[1] + .014 * cs + depth * sn - h[1]) * t + .028 * arc;
+      h[2] += (pose.hand[2] + .014 * sn - depth * cs - h[2]) * t - .055 * arc;
+      pose.openLeft = ease(horn / .55);
+      pose.press = ease((horn - .06) / .72);
     }
     pose.reach = pose.open = 0;
     if (pull > 0) {

@@ -8,7 +8,7 @@ import { carLayout, buildCarCabin } from './cars.js';
 import { localReflections, streetRadiance } from './street-reflections.js';
 import { bumpNormal, dropletTile } from './surface-tile.js';
 import { cityUniforms as u } from './tsl-materials.js';
-import { brakeMotion, drivingPosition, leverAngle, seatedDriver } from './cockpit-layout.js';
+import { brakeMotion, drivingPosition, hornPressure, leverAngle, seatedDriver } from './cockpit-layout.js';
 import { cockpitModel, TRIM } from './cockpit-model.js';
 import { dashboardArt, mapDisplay } from './cockpit-art.js';
 import { mirrorFaces, mirrorKit } from './driving-mirrors.js';
@@ -16,7 +16,7 @@ import { instrumentCluster } from './gearbox.js';
 
 const kind = () => attribute('finish', 'vec4').b.mul(255).round();
 
-function cabinMaterial(art, display, drive, parking) {
+function cabinMaterial(art, display, drive, parking, press) {
   const m = new THREE.MeshStandardNodeMaterial({ side: THREE.DoubleSide });
   const k = kind(), f = attribute('finish', 'vec4');
   const select = i => float(k.equal(i));
@@ -28,6 +28,8 @@ function cabinMaterial(art, display, drive, parking) {
   const offset = varying(vertexStage(slot.mul(80 / 1024)));
   m.positionNode = Fn(() => {
     const p = positionGeometry.toVar();
+    // The leather cap and its badge sink into the seam together.
+    p.z.addAssign(select(TRIM.HORN).mul(press).mul(.003));
     const blank = step(100, speed).oneMinus().add(step(10, speed).oneMinus());
     p.x.addAssign(select(TRIM.DIGIT).mul(blank).mul(.0085));
     If(k.equal(TRIM.MPH).or(k.equal(TRIM.REV)), () => {
@@ -154,10 +156,10 @@ function glassMaterial(pane, drive) {
 // the individual shell are disposed when the player changes cars.
 export function driverMaterials() {
   const motion = uniform(new THREE.Vector4());
-  const parking = uniform(0);
+  const parking = uniform(0), press = uniform(0);
   const pane = uniform(new THREE.Vector3());
   const art = dashboardArt(), display = mapDisplay();
-  return { motion, pane, art, mirrors: mirrorKit(), parking, trim: cabinMaterial(art, display, motion, parking),
+  return { motion, pane, art, mirrors: mirrorKit(), parking, press, trim: cabinMaterial(art, display, motion, parking, press),
     windows: glassMaterial(pane, motion), radar: display.update };
 }
 
@@ -193,16 +195,18 @@ export function outfitCar(pivot, spec, kit) {
   const animateBrake = brakeMotion();
   let clock = 0, pull = 0;
   kit.motion.value.set(0, 0, 0, 0);
-  kit.parking.value = 0;
+  kit.press.value = kit.parking.value = 0;
   return {
     layout, seat, motion: kit.motion, radar: kit.radar, mirrors: kit.mirrors,
     panels: { spec, shape, cabin, windows, mirrors },
-    driver: () => pose(rim.rotation.z, pull),
+    horn: 0,
+    driver() { return pose(rim.rotation.z, pull, this.horn); },
     update(car, dt, active, handbrake = false, pedal = 0) {
       rim.rotation.z = -car.steerAngle * 3.41;
       pull = animateBrake(active, handbrake, dt);
       lever.rotation.x = -leverAngle(pull);
       kit.parking.value = active && handbrake ? 1 : 0;
+      kit.press.value = active ? hornPressure(this.horn) : 0;
       const m = kit.motion.value;
       if (!active) { m.set(0, 0, 0, 0); return; }
       clock += dt;

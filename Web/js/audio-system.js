@@ -4,6 +4,7 @@ import { CityAudioSources } from './audio-sources.js';
 import { CityAcoustics } from './audio-acoustics.js';
 import { playRailHorn, createBellVoice } from './rail-sounds.js';
 import { createRideVoice, ringBell } from './audio-ride.js';
+import { playCarHorn } from './car-horn.js';
 import { TIER, XBOX } from './device-tier.js';
 import { groundHeight } from './terrain.js';
 // Lamp: Burton Tower's bells, self-contained (burton-bells.js)
@@ -175,6 +176,7 @@ class CityAudioSystem {
     this.haveListener = false;
     this.accumulator = 0;
     this.lastHorn = -Infinity;
+    this.driverHorn = null;
     this.collisionPairs = new WeakMap();
     this.collisionSequence = 0;
     this.collisionSystems = [simulation.controllerManager, simulation.trafficSystem];
@@ -282,6 +284,8 @@ class CityAudioSystem {
   }
 
   reset() {
+    this.driverHorn?.stop();
+    this.driverHorn = null;
     for (const pool of [this.motors, this.sirens]) {
       for (const slot of pool.values()) { slot.voice.dispose(); slot.emitter.dispose(); }
       pool.clear();
@@ -578,8 +582,11 @@ class CityAudioSystem {
       if (this.trainHorn(entity.train.hornAt, 0, 'long')) this.lastTrainHorn = now;
       return;
     }
-    if (now - this.lastHorn < 0.8) return;
-    if (this.emit('horn', { id: entity, ...entity.position, heading: entity.heading, seed: 4 }, { intensity: 0.7, priority: true })) this.lastHorn = now;
+    // This voice is independent of the traffic event pool and its cooldown.
+    this.driverHorn?.stop();
+    this.driverHorn = playCarHorn(this.context, this.mix, entity.cockpit?.layout);
+    this.lastHorn = now;
+    return this.driverHorn;
   }
 
   // The player's tires sliding (handbrake, hard braking, a drifting tail): a rubbery squeal that rises with how hard

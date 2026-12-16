@@ -174,6 +174,7 @@ class GamepadControls {
   }
 
   reset() {
+    this.hornHeld = false;
     this.revision++;
     this.controller.clearGamepadInput();
     const pad = this.readPad();
@@ -194,6 +195,7 @@ class GamepadControls {
   }
 
   update(dt) {
+    this.hornHeld = false;
     const pad = this.readPad();
     const connected = Boolean(pad);
     const changedPad = pad ? pad.index !== this.padIndex || pad.id !== this.padId : this.connected;
@@ -284,6 +286,7 @@ class GamepadControls {
     // the right stick's click: in a car with nitrous, held, the nitrous (controllers.js); otherwise the camera recentred
     const bottle = this.controller.activeMode === 'car' && !!this.controller.entities?.car?.nos;
     if (recenter && !bottle) this.camera.resetOrbit();
+    this.hornHeld = held(1);
     if (horn) this.callbacks.onHorn?.();
     if (siren) this.callbacks.onSiren?.();
     if (radio) this.callbacks.onRadio?.(radio);

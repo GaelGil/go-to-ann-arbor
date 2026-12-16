@@ -10,14 +10,15 @@ const oval = a => Math.sign(a) * Math.abs(a) ** .78;
 // Build two shapes on the same connected surface. A loop cut into the
 // ball of the palm grows into the thumb. The last palm ring splits into
 // four loops at the webs between the fingers.
-function model(open) {
+function model(open, flat = false) {
   const xyz = [], index = [], finish = [];
   function point(x, y, z, warmth = 0, nail = 0, occlusion = 0) {
     const d = Math.hypot(y, z);
     const ao = 1 - .39 * clamp((29 - d) / 10) - .36 * clamp((y - 51) / 21) - occlusion;
     finish.push(ao, warmth, nail);
     const scale = Math.max(1, 19.6 / Math.max(d, 1));
-    xyz.push(x * .001, y * scale * .001, (z * scale - .00165 * x * x * clamp((46 - y) / 32)) * .001);
+    if (flat) xyz.push(x * .001, y * .001, z * .001);
+    else xyz.push(x * .001, y * scale * .001, (z * scale - .00165 * x * x * clamp((46 - y) / 32)) * .001);
     return xyz.length / 3 - 1;
   }
   function bridge(a, b, omit = -1) {
@@ -56,7 +57,7 @@ function model(open) {
       const little = clamp((-x - 14) / 26);
       const tendon = Math.cos(Math.PI * (x + .3) / (10.25 - clamp((y - 22) / 40) * 2));
       const channel = (1 + tendon) * clamp(ridge) * clamp((72 - y) / 26);
-      row.push(point(x, y + 5 * little * u, z + depth * ridge - 2 * u * little - channel * .78,
+      row.push(point(x, y + 5 * little * u, (flat ? 0 : z) + depth * ridge - 2 * u * little - channel * .78,
         .13 + .75 * u, 0, .055 * channel));
     }
     const i = palm.length;
@@ -81,10 +82,11 @@ function model(open) {
         const t = (j - start) * tau / n;
         // The thumb turns in. Its nail faces partly toward the index
         // finger and partly into the wheel, with a pale free edge.
-        const edge = t + .91;
-        const plate = thumb && Math.abs(edge) < .93 && i >= 6 && i <= 11;
-        const nail = plate ? clamp(1.6 - (edge / .63) ** 4 - ((i - 8.3) / 2.34) ** 4) : 0;
-        const fold = thumb && i === 4 ? .16 * clamp(1.6 - edge * edge) : 0;
+        const edge = thumb ? t + .91 : t - Math.PI / 2;
+        const along = thumb ? (i - 8.3) / 2.34 : (i - 8.85) / 1.55;
+        const nail = clamp(1.6 - (edge / (thumb ? .63 : .78)) ** 4 - along ** 4);
+        const joint = thumb ? i === 4 : i === 3 || i === 6;
+        const fold = joint ? .14 * clamp(1.6 - edge * edge) : 0;
         const w = rx * Math.cos(t) + .34 * nail, d = rz * Math.sin(t) - .43 * nail;
         row.push(point(x + w * u.x + d * v.x, y + w * u.y + d * v.y,
           z + w * u.z + d * v.z, warmth, nail * (i >= 10 ? 1 : .8), fold));
@@ -109,11 +111,24 @@ function model(open) {
     [40, 3.4, -32.2, 4.8, 4.2], [40, 2.6, -32, 2.2, 2.1]
   ].map(([x, y, z, ...rest], i) => {
     const t = open * clamp(i / 9);
+    if (flat) return [x + 7 + 13 * t, y - 11 * t, -10 + 5 * t, ...rest];
     return [x + 6 * t, y + 26 * t, z - 20 * t, ...rest];
   }), 8, true);
 
+  // Ease the web into the outstretched thumb. A sharp saddle at the
+  // base is exposed while the hand turns from the rim onto the pad.
+  if (flat) {
+    const base = thumb.length, first = palm.at(-1).at(-1) + 1;
+    for (let i = 0; i < base; i++) {
+      for (let j = 0; j < 3; j++) {
+        const a = 3 * thumb[i] + j, b = 3 * (first + i) + j, c = b + 3 * base;
+        xyz[b] = xyz[a] * .38 + xyz[b] * .24 + xyz[c] * .38;
+      }
+    }
+  }
+
   const end = palm.at(-1);
-  const web = [end[0], point(20.6, 10, 31), point(.2, 9, 32), point(-20.1, 11, 30), end[12]];
+  const web = [end[0], point(20.6, 10, flat ? 0 : 31), point(.2, 9, flat ? 0 : 32), point(-20.1, 11, flat ? 0 : 30), end[12]];
   for (let i = 0; i < 4; i++) {
     const k = 3 * i;
     const root = [web[i], ...end.slice(k, k + 4), web[i + 1]];
@@ -122,6 +137,7 @@ function model(open) {
     const path = [];
     const shapes = [1.06, 1, .94, .98, .96, .88, .91, .84, .78, .71, .53, .26];
     const arc = [2.8, 2.97, 2.78, 2.38][i];
+    const length = [66, 73, 68, 54][i];
     for (let j = 0; j < shapes.length; j++) {
       const t = j / (shapes.length - 1);
       const bend = arc * t - .21 - (i === 3 ? .13 : 0);
@@ -129,7 +145,13 @@ function model(open) {
       const y = -reach * Math.sin(bend), z = reach * Math.cos(bend);
       const loose = open * t;
       const w = r * shapes[j];
-      path.push([x + (1.5 - i) * loose * 4, y + loose * (12 * i - 57 - y),
+      if (flat) {
+        // Draw the rings closer at the fingertips for rounded pads.
+        const f = [0, .11, .22, .33, .44, .55, .65, .75, .83, .914, .97, 1][j];
+        const curl = (i < 2 ? 14 : 19) * f ** 3;
+        path.push([x + (1.5 - i) * f * 2.6, 7 - f * length, 4 * Math.sin(f * Math.PI) - curl,
+          w, w * .94, j === 3 || j === 6 ? .72 : .4]);
+      } else path.push([x + (1.5 - i) * loose * 4, y + loose * (12 * i - 57 - y),
         z + loose * (22 - z), w, w * .98, j === 3 || j === 6 ? .72 : .4]);
     }
     digit(root, path, 0);
@@ -146,7 +168,8 @@ function model(open) {
 // grip space, with no per-frame mesh edits or additional draw calls.
 export function drivingHand(side, grip, part) {
   const { geo, finish } = model(false);
-  const { geo: loose } = model(true);
+  // Left opens flat over the horn, right cups the handbrake.
+  const { geo: loose } = model(true, side > 0);
   if (side > 0) {
     for (const g of [geo, loose]) {
       g.scale(-1, 1, 1);

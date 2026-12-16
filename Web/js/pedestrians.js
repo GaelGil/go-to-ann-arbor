@@ -859,7 +859,7 @@ const qrot = (q, v) => v.add(cross(q.xyz, cross(q.xyz, v).add(v.mul(q.w))).mul(2
  * the near LOD (`detail = 1`) adds fine procedural facial/jacket/shoe detail per body part in the fragment stage,
  * while the far LOD (`detail = 0`) shades its part colours directly in the vertex stage.
  */
-function createPersonMaterial(pose, detail = 1, driver = uniform(new THREE.Vector4(0, 0, 0, -1))) {
+function createPersonMaterial(pose, detail = 1, driver = uniform(new THREE.Vector4(0, 0, 0, -1)), leftOpen = uniform(0)) {
   const mat = new THREE.MeshStandardNodeMaterial({ metalness: 0 });
   const base = int(instanceIndex).mul(STRIDE);
   const info = pose.element(base.add(STRIDE - 1)); // seed, female (+ style flags: STYLE), girth, hair
@@ -902,7 +902,7 @@ function createPersonMaterial(pose, detail = 1, driver = uniform(new THREE.Vecto
     const tb = pose.element(ib.add(1));
     // The second transform of a hand is enabled only while grasping a bar.
     const weight = skin.z.mul(grip.mul(step(.001, tb.w).oneMinus()).oneMinus());
-    const w = detail === 1 ? mix(weight, driver.w.mul(step(BONE.GRIP_R - .5, skin.x)), fitted) : weight;
+    const w = detail === 1 ? mix(weight, mix(leftOpen, driver.w, step(BONE.GRIP_R - .5, skin.x)), fitted) : weight;
     const other = detail === 1 ? mix(n, extra, grip) : n;
     const shape = detail === 1 ? mix(p, variant, grip) : p;
     normalLocal.assign(normalize(mix(qrot(qa, n), qrot(qb, other), w)));
@@ -1134,14 +1134,15 @@ class PersonCrowd {
       const pose = attributeArray(maxCount * STRIDE, 'vec4').setPBO(true).toReadOnly();
       // Head position and right hand opening. Negative w outside a car.
       const driver = uniform(new THREE.Vector4(0, 0, 0, -1));
-      const mesh = new THREE.Mesh(buildPersonGeometry(detail), createPersonMaterial(pose, detail, driver));
+      const leftOpen = uniform(0);
+      const mesh = new THREE.Mesh(buildPersonGeometry(detail), createPersonMaterial(pose, detail, driver, leftOpen));
       mesh.name = detail === 1 ? 'PeopleNear' : detail ? 'PeopleMiddle' : 'PeopleFar';
       mesh.count = 1; // one (degenerate) person until warm-up finishes, so the pipelines compile up front
       mesh.frustumCulled = false;
       mesh.castShadow = Boolean(castShadow && detail > 0);
       mesh.receiveShadow = true;
       mesh.matrixAutoUpdate = false;
-      return { pose, mesh, driver, count: 0, max: maxCount, hasZero: true };
+      return { pose, mesh, driver, leftOpen, count: 0, max: maxCount, hasZero: true };
     });
     this.meshes = this.lods.map((l) => l.mesh);
   }
@@ -1156,6 +1157,7 @@ class PersonCrowd {
         l.mesh.geometry = buildPersonGeometry(1, this.driving);
       }
       l.driver.value.w = driver ? driver.open : -1;
+      l.leftOpen.value = driver?.openLeft || 0;
     }
     for (const l of this.lods) l.count = 0;
   }
@@ -2164,7 +2166,7 @@ class PersonRig {
 
   // After solving an arm, align its knuckles to the actual shaft. Its
   // axis and the elbow determine the plane of the back of the hand.
-  grip(i, target, across, roll = 0) {
+  grip(i, target, across, roll = 0, press = 0, tilt = 0) {
     _bx.copy(across).normalize();
     _by.subVectors(_knee, target);
     _bz.crossVectors(_bx, _by);
@@ -2175,6 +2177,13 @@ class PersonRig {
     _by.crossVectors(_bz, _bx);
     _m.makeBasis(_bx, _by, _bz);
     _qa.setFromRotationMatrix(_m);
+    if (press) {
+      // Back of the hand faces the driver. Rotate in the wheel's plane
+      // to point the extended fingers up and in towards the centre.
+      _q2.copy(_qRoot).multiply(qX(_q, tilt)).multiply(qZ(_q, .49)).multiply(qX(_q, Math.PI));
+      _qa.slerp(_q2, press);
+      _by.set(0, 1, 0).applyQuaternion(_qa);
+    }
     // Having found the palm's plane, place the wrist on it. The forearm
     // can then meet even a steeply tilted paddle without bending the palm.
     _wrist.copy(target).addScaledVector(_by, .07 * this.s);
@@ -2940,7 +2949,7 @@ class PersonRig {
         if (p.handAxes) _across.fromArray(p.handAxes[i]);
         else _across.set(p.grip[0], side * p.grip[1], side * p.grip[2]);
         const roll = i === 1 && p.reach ? p.handRoll - p.reach * .8 : p.handRoll;
-        this.grip(i, _target, _across.applyQuaternion(_qRoot), roll);
+        this.grip(i, _target, _across.applyQuaternion(_qRoot), roll, i === 0 ? p.press : 0, p.tilt);
       }
 
       // Over a door sill each foot has its own target. Riders keep a

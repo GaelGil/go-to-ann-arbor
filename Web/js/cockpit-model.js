@@ -9,7 +9,7 @@ const luminous = { rough: .52, metal: .04, kind: 2 };
 const print = { rough: .38, metal: .04, kind: 3 };
 export const TRIM = {
   FABRIC: 1, LIGHT: 2, PRINT: 3, MAP: 4, GEAR: 5, DIGIT: 6, MPH: 7, REV: 8, ACCENT: 9, REST: 10,
-  RIM: 11, BRAKE: 12
+  RIM: 11, BRAKE: 12, HORN: 13
 };
 const accent = { rough: .45, metal: .12, kind: TRIM.ACCENT };
 const rimRadius = .0575;
@@ -63,9 +63,10 @@ function boss(a, fine) {
       -.009 + .061 * scale * v, z + .002 * v];
   });
   const flat = ring(.34, -.05);
-  a.cap(flat, 0x26282c, leather, true);
+  const cover = { ...leather, kind: TRIM.HORN };
+  a.cap(flat, 0x26282c, cover, true);
   a.skin([flat, ring(.76, -.0475), ring(.946, -.042), ring(.994, -.036),
-    ring(1, -.028)], 0x26282c, leather);
+    ring(1, -.028)], 0x26282c, cover);
   a.skin([ring(1, -.028), ring(.987, -.025), ring(1, -.024)], 0x07080b, rubber);
   a.skin([ring(1, -.024), ring(1.026, -.019), ring(.85, .01), ring(.71, .02)], black, leather);
   // Double chevron. Folded faces catch two different reflections.
@@ -74,8 +75,8 @@ function boss(a, fine) {
       const edge = [s * size, .003, -.051];
       const p = [0, y, -.052], q = [0, y + .0027, -.054], b = [0, y + .006, -.052];
       const tip = [s * size, .008, -.051];
-      a.face(p, edge, tip, q, 0x7e858b, polished);
-      a.face(q, tip, [s * (size - .003), .008, -.051], b, 0xc2c5c7, brushed);
+      a.face(p, edge, tip, q, 0x7e858b, { ...polished, kind: TRIM.HORN });
+      a.face(q, tip, [s * (size - .003), .008, -.051], b, 0xc2c5c7, { ...brushed, kind: TRIM.HORN });
     }
   }
 }
