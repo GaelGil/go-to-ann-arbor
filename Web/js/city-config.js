@@ -3,6 +3,7 @@ import { historicDistrictAt, neighborhoodAt } from './districts.js';
 import { GEO } from './city-geodata.js';
 import { CHAMPION_TREES } from './champion-trees.js';
 import { GOLF_HOLES } from './golf-holes.js';
+import { SLED_HILLS } from './sled-run.js';
 import { GOLF_COURSES } from './golf-courses.js';
 import { B2B_NAME, onB2B } from './b2b-route.js';
 import { B2B_PLACES } from './b2b-data.js';
@@ -493,6 +494,22 @@ const HIKE_ARRIVALS = {};
 for (const h of HIKES) {
   LANDMARKS.push({ id: h.id, name: h.name, short: h.short, x: h.x, z: h.z, art: 'hike', district: districtLabel(districtAt(h.x, h.z)) });
   HIKE_ARRIVALS[h.id] = { x: h.x, z: h.z, heading: h.heading, lookUp: 0, foot: true };
+}
+
+// Near a midnight weather refresh, update the shared list in place so
+// the radar, landmark labels and the map agree with the Teleport menu.
+export function setSledHills(open) {
+  for (const hill of SLED_HILLS) {
+    const { id, name, x, z, heading } = hill;
+    const index = LANDMARKS.findIndex(l => l.id === id);
+    if (open && index < 0) {
+      LANDMARKS.push({ id, name: name + ' sledding', short: name + ' sledding', x, z, art: 'sled', district: districtLabel(districtAt(x, z)) });
+      TELEPORT_LOCATIONS[id] = { x, z, heading, lookUp: 0, foot: true, hill };
+    } else if (!open && index >= 0) {
+      LANDMARKS.splice(index, 1);
+      delete TELEPORT_LOCATIONS[id];
+    }
+  }
 }
 
 // Authored arrivals: [x, z] where you land, the heading facing the landmark (heading 0 faces south, +z), and how far

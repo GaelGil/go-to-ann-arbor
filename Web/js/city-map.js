@@ -465,7 +465,7 @@ class MapView {
 // Lamp: how big the big map's markers are drawn at a zoom (s pixels a metre): full size zoomed in to the streets,
 // down to a little over half zoomed out over the town, so they don't crowd it
 const iconScale = (s) => Math.max(0.55, Math.min(1, 0.5 + s * 0.8));
-// zoomed out over the whole town (under this many pixels a metre) every marker is only a small dot in its color
+// At city scale keep the activity icons and reduce ordinary landmarks to coloured dots.
 const DOTS_UNDER = 0.22;
 function drawDot(ctx, x, y, color, r = 2.6) {
   ctx.fillStyle = MAP.halo;
@@ -561,6 +561,28 @@ function drawHookSign(ctx, x, y, r) {
   ctx.lineWidth = Math.max(1, r * 0.13);
   ctx.beginPath(); ctx.arc(x + r * 0.04, y + r * 0.24, r * 0.34, 0, Math.PI * 2); ctx.stroke();
   ctx.lineCap = 'butt';
+}
+
+function drawSledSign(ctx, x, y, r) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(r, r);
+  ctx.fillStyle = '#14668e';
+  ctx.strokeStyle = MAP.halo;
+  ctx.lineWidth = .23;
+  ctx.beginPath(); ctx.arc(0, 0, 1, 0, Math.PI * 2); ctx.stroke(); ctx.fill();
+  ctx.strokeStyle = 'white';
+  ctx.lineCap = 'round';
+  ctx.lineWidth = .15;
+  ctx.rotate(.36);
+  ctx.beginPath();
+  ctx.moveTo(-.67, .24); ctx.lineTo(.4, .24);
+  ctx.quadraticCurveTo(.8, .22, .64, -.18);
+  ctx.moveTo(-.56, -.23); ctx.lineTo(.32, -.23);
+  ctx.moveTo(-.32, .19); ctx.lineTo(-.32, -.2);
+  ctx.moveTo(.16, .19); ctx.lineTo(.16, -.2);
+  ctx.stroke();
+  ctx.restore();
 }
 
 // a hike's trailhead (city-config.js HIKES): a forest-green disc with a white pine of three tiers on its trunk
@@ -1082,7 +1104,15 @@ class CityMapSystem {
     this.renderFullMap();
   }
 
-  // The places the search knows: the landmarks and the Teleport menu's places (its buttons' names), made once
+  refreshPlaces() {
+    this.placeList = null;
+    this.miniCache = this.fullStaticView = null;
+    this.fullStaticKey = '';
+    if (this.searchHighlight) this.search(this.searchHighlight);
+    if (this.isFullMapOpen) this.renderFullMap();
+  }
+
+  // The places the search knows: the landmarks and the Teleport menu's places (its buttons' names)
   searchPlaceList() {
     if (!this.placeList) {
       const menu = [...document.querySelectorAll('[data-teleport]')].map((b) => ({ key: b.getAttribute('data-teleport'), name: b.querySelector('.pop-name')?.textContent?.trim() }));
@@ -1117,23 +1147,20 @@ class CityMapSystem {
   // Teleports to a point on the full map, clearing any GPS route (you're there)
   teleportAt(mx, my, w, h) {
     let wPos = this.clampToTown(this.screenToWorld(mx, my, w, h));
-    // a fishing spot's sign tapped: right onto the spot (main.js stands you there on foot, facing the water); the hook
-    // game's, beside its post
-    const r = 12 / this.viewZoom;
-    let spot = null, best = r;
+    // Resolve overlapping pins by distance. Hikes and sled rides have
+    // special arrival actions, shared with their Teleport menu buttons.
+    const mxW = this.viewCenterX + (mx - w * .5) / this.viewZoom, mzW = this.viewCenterZ + (my - h * .5) / this.viewZoom;
+    let spot = null, best = 12 / this.viewZoom;
     for (const l of LANDMARKS) {
-      if (l.art !== 'fish' && l.art !== 'hook') continue;
-      const d = Math.hypot(l.x - (this.viewCenterX + (mx - w * 0.5) / this.viewZoom), l.z - (this.viewCenterZ + (my - h * 0.5) / this.viewZoom));
+      if (l.art !== 'fish' && l.art !== 'hook' && l.art !== 'hike' && l.art !== 'sled') continue;
+      const d = Math.hypot(l.x - mxW, l.z - mzW);
       if (d < best) { best = d; spot = l; }
     }
     if (spot) wPos = { x: spot.x, z: spot.z };
-    // a hike's sign: its trailhead, on foot facing along the trail, as its Teleport button arrives
-    const mxW = this.viewCenterX + (mx - w * 0.5) / this.viewZoom, mzW = this.viewCenterZ + (my - h * 0.5) / this.viewZoom;
-    const hike = !spot && LANDMARKS.find((l) => l.art === 'hike' && Math.hypot(l.x - mxW, l.z - mzW) < r);
-    const hikeBtn = hike && document.querySelector(`[data-teleport="${hike.id}"]`);
-    if (hikeBtn) {
+    const launch = (spot?.art === 'hike' || spot?.art === 'sled') && document.querySelector(`[data-teleport="${spot.id}"]`);
+    if (launch) {
       this.waypoint = null;
-      hikeBtn.click();
+      launch.click();
       this.renderFullMap();
       return;
     }
@@ -1749,7 +1776,8 @@ class CityMapSystem {
         if (lm.art === 'golf') { drawGolfSign(ctx, lx, ly, 6); continue; }
         if (lm.art === 'fish') { drawFishSign(ctx, lx, ly, 5); continue; }
         if (lm.art === 'hook') { drawHookSign(ctx, lx, ly, 5); continue; }
-        if (lm.art === 'hike') { drawHikeSign(ctx, lx, ly, 5); continue; }
+        if (lm.art === 'sled') { drawSledSign(ctx, lx, ly, 6); continue; }
+        if (lm.art === 'hike') { drawHikeSign(ctx, lx, ly, 6); continue; }
         const r = lm.art ? 0.7 : 1;
         ctx.fillStyle = MAP.halo;
         ctx.beginPath();
@@ -2041,16 +2069,17 @@ class CityMapSystem {
     const pins = [];
     // the big landmarks first, then the murals and sculptures, whose names show only once zoomed in
     // (the champion trees' badges show at every zoom, their names only zoomed in)
-    const ordered = [...LANDMARKS.filter((l) => !l.art), ...LANDMARKS.filter((l) => l.art && (s >= 0.6 || l.art === 'tree' || l.art === 'golf' || l.art === 'fish' || l.art === 'hook' || l.art === 'hike'))];
+    const ordered = [...LANDMARKS.filter((l) => !l.art), ...LANDMARKS.filter((l) => l.art && (s >= 0.6 || l.art === 'tree' || l.art === 'golf' || l.art === 'fish' || l.art === 'hook' || l.art === 'hike' || l.art === 'sled'))];
     for (const lm of ordered) {
       const lx = toX(lm.x);
       const ly = toY(lm.z);
       if (Math.abs(lx) > w * 0.48 || Math.abs(ly) > h * 0.48) continue;
       const labelW = this.textWidth(ctx, lm.short) + 6;
-      const box = [lx + 6, ly - 8, lx + 8 + labelW, ly + 7];
-      // (a hike's named once its sign shows, zoomed in past the dots)
-      const showLabel = (s >= 0.6 || !lm.art || lm.art === 'golf' || (lm.art === 'hike' && s >= DOTS_UNDER)) && !overlaps(placed, box);
-      placed.push([lx - 6, ly - 6, lx + 6, ly + 6]);
+      const pad = lm.art === 'sled' || lm.art === 'hike' ? 10 : 6;
+      const box = [lx + pad, ly - 8, lx + pad + 2 + labelW, ly + 7];
+      // Name the outdoor activities as the player zooms in.
+      const showLabel = (s >= 0.6 || !lm.art || lm.art === 'golf' || ((lm.art === 'hike' || lm.art === 'sled') && s >= DOTS_UNDER)) && !overlaps(placed, box);
+      placed.push([lx - pad, ly - pad, lx + pad, ly + pad]);
       if (showLabel) placed.push(box);
       pins.push({ lm, lx, ly, showLabel });
     }
@@ -2164,8 +2193,9 @@ class CityMapSystem {
       if (lm.art === 'golf') drawGolfSign(ctx, lx, ly, 8 * ik); // at every zoom
       else if (lm.art === 'fish') drawFishSign(ctx, lx, ly, 7 * ik); // at every zoom, named once zoomed in
       else if (lm.art === 'hook') drawHookSign(ctx, lx, ly, 7 * ik); // the same
-      else if (s < DOTS_UNDER) drawDot(ctx, lx, ly, lm.art === 'tree' || lm.art === 'hike' ? '#43d17f' : ART_PIN[lm.art] || '#ffffff', lm.art ? 2.2 : 3);
-      else if (lm.art === 'hike') drawHikeSign(ctx, lx, ly, 7.5 * ik);
+      else if (lm.art === 'sled') drawSledSign(ctx, lx, ly, Math.max(7.5, 9 * ik));
+      else if (lm.art === 'hike') drawHikeSign(ctx, lx, ly, Math.max(7.5, 9 * ik));
+      else if (s < DOTS_UNDER) drawDot(ctx, lx, ly, lm.art === 'tree' ? '#43d17f' : ART_PIN[lm.art] || '#ffffff', lm.art ? 2.2 : 3);
       else if (lm.art === 'tree') drawTreeSign(ctx, lx, ly, 7 * ik);
       else {
         ctx.fillStyle = MAP.halo;
@@ -2178,7 +2208,7 @@ class CityMapSystem {
         ctx.fill();
       }
       if (showLabel) {
-        const tx = lx + 3 + 6 * ik;
+        const tx = lx + (lm.art === 'hike' || lm.art === 'sled' ? 12 : 3 + 6 * ik);
         ctx.lineWidth = 3;
         ctx.strokeStyle = MAP.halo;
         ctx.strokeText(lm.short, tx, ly + 4);

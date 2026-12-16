@@ -93,7 +93,7 @@ export function createShoeContacts(scene) {
   }
   function player(cm) {
     const p = cm.entities.person;
-    if (p._charHidden || p.fallen || p.swimming || p.chute || p.jumping || p.riding || p.onBus) return;
+    if (p._charHidden || p.sled || p.fallen || p.swimming || p.chute || p.jumping || p.riding || p.onBus) return;
     if (!p.sitting) add(p.rig, .88);
     else if (p.sitting.footOffsets) add(p.rig, .88, true);
   }

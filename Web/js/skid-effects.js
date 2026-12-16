@@ -267,7 +267,35 @@ function createSkidEffects(scene) {
     if (n) { smoke.instanceMatrix.needsUpdate = true; fade.needsUpdate = true; }
   }
 
-  return { update, plow };
+  // A low fan of loose snow off the runners, thrown wider and higher
+  // when the rider drags a boot. Share the existing puff batch.
+  let snowCarry = 0;
+  function powder(dt, pos, run) {
+    if (run.speed < 1) return;
+    const spray = Math.min(1, run.brake + Math.abs(run.slide) * .42);
+    const sn = Math.sin(run.heading), cs = Math.cos(run.heading);
+    snowCarry += dt * run.speed * (4 + 8 * spray);
+    while (snowCarry >= 1) {
+      snowCarry--;
+      const p = S[smokeCursor];
+      smokeCursor = (smokeCursor + 1) % MAX_SMOKE;
+      const side = random() < .5 ? -1 : 1;
+      const out = side * (.17 + random() * (.6 + 1.8 * spray));
+      const back = .49 + random() * .21;
+      p.x = pos.x - sn * back + cs * side * .22;
+      p.z = pos.z - cs * back - sn * side * .22;
+      p.y = pos.y + Math.sin(run.pitch) * back + .024;
+      p.vx = cs * out - sn * .34;
+      p.vz = -sn * out - cs * .34;
+      p.vy = .16 + random() * (.36 + spray * .84);
+      p.r = .072 + random() * (.19 + .2 * spray);
+      p.life = .26 + random() * .32;
+      p.age = 0; p.k = .65 + .3 * spray; p.grow = 2.4;
+      puffing = true;
+    }
+  }
+
+  return { update, plow, powder };
 }
 
 export { createSkidEffects };

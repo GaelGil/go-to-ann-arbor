@@ -3460,6 +3460,7 @@ class ThirdPersonControllerManager {
         const jumpAir = p.jumping ? Math.max(0.006, air) : p.jumpPrep > 0 ? -(1 - p.jumpPrep / 0.085) : air > 0.3 ? air : 0;
         if (p.golf || p.fishing || p.hookGame) p.rig.perch(this._sitRoot(p), (p.golf || p.fishing || p.hookGame).pose);
         else if (p.sitting) p.rig.perch(this._sitRoot(p), this._sitPose(p.sitting));
+        else if (p.sled) p.rig.perch(p.sled.root, p.sled.pose);
         else if (p.swing) p.rig.perch(p.swing.root, p.swing.pose);
         else if (p.chute) p.rig.skydive(dt, p.position.x, p.position.y + 0.5 + 0.45 * p.chute.open, p.position.z, p.heading, p.chute.flat || 0, p.chute.bank || 0, p.chute.track || 0, p.chute.open);
         else if (p.fallen?.getUp >= 0) p.rig.update(dt, p.position.x, p.position.z, p.heading, personGround, this, 0, true, DIVE_GET_UP + p.fallen.getUp);
@@ -3588,7 +3589,7 @@ class ThirdPersonControllerManager {
     if (this.activeMode === 'person') {
       this.updatePerson(dt, elapsed);
       const p = this.entities.person;
-      if (!p.riding && !p.sitting && !p.swing && !p.golf && !p.fishing && !p.hookGame && !p.onBus) this.trainStrike(p, 0.4);
+      if (!p.riding && !p.sitting && !p.swing && !p.sled && !p.golf && !p.fishing && !p.hookGame && !p.onBus) this.trainStrike(p, 0.4);
     } else if (this.entities.person.riding) {
       // In something: carried along with it, out of sight
       const p = this.entities.person;
@@ -4303,6 +4304,7 @@ class ThirdPersonControllerManager {
   updatePerson(dt) {
     if (dt <= 0) return;
     const p = this.entities.person;
+    if (p.sled) return; // sledding.js moves the rider and the runners together
     // lined up over a golf ball (golf-play.js places and poses them)
     if (p.golf || p.fishing || p.hookGame) { p.speed = p.verticalVel = 0; p.grounded = true; return; }
     if (p.sitting) {

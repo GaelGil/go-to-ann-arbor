@@ -16,7 +16,7 @@ import { wetStreetReflection } from './wet-reflections.js';
 import { ClusteredLighting } from 'three/addons/lighting/ClusteredLighting.js';
 import { CarRadio } from './radio.js';
 import { instrumentCluster } from './gearbox.js';
-import { getLocationLabel, isTypingInField, blockAt, ROADS, LANDMARKS, TELEPORT_LOCATIONS } from './city-config.js';
+import { getLocationLabel, isTypingInField, blockAt, ROADS, LANDMARKS, TELEPORT_LOCATIONS, setSledHills } from './city-config.js';
 import { buildKayakLaunches } from './kayak-launches.js';
 import { buildLivery } from './gallup-livery.js';
 import { buildCityGrid, restoreCityGrid } from './city-grid.js';
@@ -58,6 +58,7 @@ import { FILLS, fillWindow, stageSize, RENDER_SCALE } from './stage.js';
 import { GolfPlay } from './golf-play.js';
 import { FishingPlay } from './fishing-play.js';
 import { HookGame } from './hook-game.js';
+import { Sledding } from './sledding.js';
 import { GamepadControls } from './gamepad-controls.js';
 import { CameraSystem, nextFollowCamera } from './cameras.js';
 import { LightingSystem, sunTimes } from './lighting.js';
@@ -1126,8 +1127,11 @@ async function initApp() {
   // (a pool's coping, deck and chairs too, but not what's under its water or floats on it: the water's left open, as
   // nothing says which pools are covered)
   // (asked again when Ann Arbor's date turns over while it's played: watchDate below; a material's dressed once)
+  let snowCover = 0, refreshSledding;
   const coverWithSnow = () => loadSnowCover().then((cover) => {
+    snowCover = cover;
     snowBanks.show(cover);
+    refreshSledding?.();
     if (cover <= 0) return;
     poolsPart.group.traverse((o) => { if (o.isMesh && /^(Pool floor|Pool walls|Lane ropes)/.test(o.name)) for (const m of [o.material].flat()) m.userData.snow = 0; });
     const ground = streamedMaterials();
@@ -1428,6 +1432,13 @@ async function initApp() {
   const hookGame = new HookGame({ scene, cm: controllerManager, cameraSystem, notice: (t, secs) => showNotice(t, secs),
     soundOn: () => audioSystem.enabled, onChange: () => { getInWords = getInNow(); renderControlHints(controllerManager.activeMode); touchControls.setGetOutWords(getInWords || 'Get in'); } });
   addColliders(hookGame.colliders);
+  const sledding = new Sledding({ scene, cm: controllerManager, cameraSystem, skids: skidEffects,
+    onChange() {
+      getInWords = getInNow();
+      renderControlHints(controllerManager.activeMode);
+      touchControls.setMode(controllerManager.activeMode);
+      touchControls.setGetOutWords(getInWords || 'Get in');
+    } });
   // on the maps as a red sign with a ring on a hook, found by the map's search; gone to from the map, beside its post
   if (hookGame.stand && !LANDMARKS.some((l) => l.id === 'hook-game')) LANDMARKS.push({ id: 'hook-game', name: 'Hook Game', short: 'Hook Game', x: hookGame.arrive.x, z: hookGame.arrive.z, art: 'hook' });
   // the fishing spots on the maps, each a blue fish sign, and found by the map's search (city-map.js); one gone to from
@@ -1862,6 +1873,9 @@ async function initApp() {
   controlHints.fishing = [{ keys: ['KeyA', 'KeyD'], pad: [STICK.LEFT], does: 'Aim' }, { keys: ['Space'], pad: [BUTTON.A], does: 'Cast · Reel' }, { keys: ['KeyW', 'KeyS'], pad: [STICK.LEFT], does: 'Bait' }, { keys: ['KeyF'], pad: [BUTTON.X], does: 'Stop fishing' }];
   // Hook Game (hook-game.js): hold to draw the ring back, let go to swing it; the turn keys move the hand aside
   controlHints.hookgame = [{ keys: ['Space'], pad: [BUTTON.A], does: 'Swing' }, { keys: ['KeyA', 'KeyD'], pad: [STICK.LEFT], does: 'Aim' }, { keys: ['Drag'], does: 'Pull back' }, { keys: ['KeyF'], pad: [BUTTON.X], does: 'Stop playing' }];
+  controlHints.sled = [{ keys: ['KeyW'], does: 'Push / tuck' }, { keys: ['KeyA', 'KeyD'], does: 'Steer' },
+    { keys: ['KeyS'], does: 'Brake' }, { pad: [STICK.LEFT], does: 'Push / steer / brake' },
+    { keys: ['Space'], pad: [BUTTON.A], does: 'Back to top' }, { keys: ['KeyF'], pad: [BUTTON.X], does: 'Get off' }];
   // On a playground swing: forward and back pump it, F jumps off
   controlHints.swing = [{ keys: ['KeyW', 'KeyS'], pad: [STICK.LEFT], does: 'Pump' }, { keys: ['KeyF'], pad: [BUTTON.X], does: 'Jump off' }];
   // Getting out of a car on the move or the helicopter in the air is a jump, and its hint says so
@@ -1895,6 +1909,7 @@ async function initApp() {
     const cm = controllerManager, p = cm.entities.person;
     if (cm.activeMode !== 'person' || p.fallen || p.chute) return '';
     if (p.onBus) return 'Get off';
+    if (sledding.active) return 'Get off sled';
     if (golf.active) return 'Stop golfing';
     if (fishing.active) return 'Stop fishing';
     if (hookGame.active) return 'Stop playing';
@@ -1903,6 +1918,7 @@ async function initApp() {
       const m = p.sitting.motion;
       return m?.leaving ? 'Sit' : m && m.t < m.walk ? 'Cancel' : 'Stand up';
     }
+    if (sledding.launchAt(p.position)) return sledding.hill ? 'Sled again' : 'Sled';
     if (teeToPlay(p) >= 0) return 'Play golf';
     if (spotToFish(p) >= 0) return 'Fish';
     if (hookGameNear(p)) return 'Play Hook Game';
@@ -1957,6 +1973,7 @@ async function initApp() {
   const dialScale = { max: 0 };
   function buildDial(mode, drive = null) {
     // a car whose top speed is past the usual scale (the sports car, the performance EV) gets a bar that reaches it
+    if (sledding.active) { dialScale.max = 35; return; }
     dialScale.max = Math.max((mode === 'kayak' && controllerManager.entities.kayak.boat === 'motorboat' ? 50 : topSpeedMph[mode]) || 80, mode === 'car' && drive?.speed ? drive.speed * 2.237 : 0);
   }
 
@@ -1966,6 +1983,7 @@ async function initApp() {
     if (mode === 'helicopter' && controllerManager.entities.helicopter.craft === 'plane') mode = 'plane';
     if (mode === 'kayak' && controllerManager.entities.kayak.boat === 'motorboat') mode = 'motorboat';
     if (mode === 'car' && controllerManager.entities.car.train) mode = 'train';
+    if (mode === 'person' && sledding.active) mode = 'sled';
     if (mode === 'person' && golf.active) mode = 'golf';
     if (mode === 'person' && fishing.active) mode = 'fishing';
     if (mode === 'person' && hookGame.active) mode = 'hookgame';
@@ -2027,6 +2045,7 @@ async function initApp() {
   }
 
   function selectMode(mode, exit = null) {
+    if (sledding.active) sledding.quit(mode === 'person');
     // (a landmark's flyover doesn't follow the player into another vehicle)
     endChampionFlyover();
     selectingMode = true;
@@ -2096,6 +2115,7 @@ async function initApp() {
     if (golf.active) golf.quit();
     if (fishing.active) fishing.quit();
     if (hookGame.active) hookGame.quit();
+    sledding.quit();
     p.fallen = null;
     // (and the computer judged afresh: see watchWork)
     save('slowWork', null);
@@ -2420,10 +2440,13 @@ async function initApp() {
     // a bus: on at a stop, where its driver waits for the player, and off at the next one
     const p = cm.entities.person;
     // golf: from a tee, a round; while playing, stopped
+    if (was === 'person' && sledding.active) { sledding.quit(true); return; }
     if (was === 'person' && golf.active) { golf.quit(); return; }
     if (was === 'person' && fishing.active) { fishing.quit(); return; }
     if (was === 'person' && hookGame.active) { hookGame.quit(); return; }
     if (was === 'person' && !p.sitting && !p.swing && !p.fallen && !p.chute && !p.onBus) {
+      const hill = sledding.launchAt(p.position);
+      if (hill) { toSledHill(hill); return; }
       const tee = teeToPlay(p);
       if (tee >= 0) { golf.start(tee); return; }
       const spot = spotToFish(p);
@@ -3160,6 +3183,7 @@ async function initApp() {
   // the landmark last teleported to, and where the player landed for it (the teleport buttons, below)
   let arrival = null;
   function teleportTo(x, z, heading = Math.PI, lookUp) {
+    sledding.quit();
     arrival = null;
     endChampionFlyover();
     const destination = controllerManager.teleportActiveTo(x, z, heading);
@@ -3195,6 +3219,19 @@ async function initApp() {
     },
     onTeleport: (x, z) => toFishingSpot(x, z) || teleportTo(x, z)
   });
+  // Snow can arrive before the UI is built, or change with the date.
+  // Use the same visible cover threshold as footprints.
+  refreshSledding = () => {
+    const open = snowCover >= .06;
+    if (sledding.open === open) return;
+    setSledHills(open);
+    sledding.setOpen(open);
+    document.getElementById('sled-destinations').hidden = !open;
+    document.getElementById('sled-legend').hidden = !open;
+    mapSystem.refreshPlaces();
+  };
+  refreshSledding();
+
   // the road work on the maps: the middle of each closed block
   // bike racks and bus stops, as small dots once zoomed in (city-map.js drawSpots)
   mapSystem.workSites = (roadWork?.closures || []).map((e) => ({ x: e.sx + e.dx * e.len / 2, z: e.sz + e.dz * e.len / 2 }));
@@ -3207,11 +3244,24 @@ async function initApp() {
     return teleportTo(s.x, s.z, Math.atan2(Math.cos(s.faceA), Math.sin(s.faceA)), 0);
   }
 
+  function toSledHill(hill) {
+    const cm = controllerManager;
+    if (golf.active) golf.quit();
+    if (fishing.active) fishing.quit();
+    if (hookGame.active) hookGame.quit();
+    if (cm.activeMode !== 'person') selectMode('person');
+    if (cm.entities.person.swing) cm.leaveSwing(false);
+    teleportTo(hill.x, hill.z, hill.heading, 0);
+    sledding.start(hill);
+    if (touchControls.available) showNotice('Push up to go · Pull back to brake · ↺ for the top', 4);
+  }
+
   teleportButtons.forEach((btn) => {
     btn.addEventListener('click', () => {
       const key = btn.getAttribute('data-teleport');
       const loc = TELEPORT_LOCATIONS[key];
-      if (loc) {
+      if (loc?.hill) toSledHill(loc.hill);
+      else if (loc) {
         // a place to arrive at on foot (the Cube, to push it)
         if (loc.foot && controllerManager.activeMode !== 'person') selectMode('person');
         // a trail to ride (the Border to Border Trail): on the bike
@@ -3769,6 +3819,7 @@ async function initApp() {
     golf.update(dt);
     fishing.update(dt);
     hookGame.update(dt, cameraSystem.camera);
+    if (!mapSystem.isFullMapOpen) sledding.update(dt);
     // the playground swings: those ridden or still swinging, and the empty ones near a player swaying in the wind
     if (controllerManager.swings) controllerManager.swings.update(dt, controllerManager.entities.person.position, swingCreak);
     controllerManager.update(dt, elapsed, cameraSystem.initialized ? cameraSystem.currentPos : null);
@@ -3892,7 +3943,7 @@ async function initApp() {
     if (!NO_ANIMALS) animalsPart.made.update(dt, elapsed, animalCtx);
     mark('animals');
     // the dial's name follows whatever the player is in, however they got into it
-    const dialLabel = controllerManager.getActiveEntity()?.label;
+    const dialLabel = sledding.active ? 'Toboggan' : controllerManager.getActiveEntity()?.label;
     if (elMode && dialLabel && dialLabel !== elMode.dataset.label) setDialName(dialLabel);
     const kayak = controllerManager.entities.kayak;
     if (kayak.strokes !== heardStrokes) {
@@ -4213,7 +4264,7 @@ async function initApp() {
   // start value.
   function snapshot() {
     const entities = Object.fromEntries(Object.entries(controllerManager.entities).map(([mode, entity]) => [mode, {
-      x: entity.position.x, y: entity.position.y, z: entity.position.z, heading: entity.heading, speed: entity.speed || 0
+      x: entity.position.x, y: entity.position.y, z: entity.position.z, heading: entity.heading, speed: entity.sled ? 0 : entity.speed || 0
     }]));
     return { version: 2, activeMode: controllerManager.activeMode, entities, camera: cameraSystem.activePresetId,
              zoom: cameraSystem.zoomMultiplier, time: lightingSystem.activePresetId,
@@ -4282,7 +4333,8 @@ async function initApp() {
     // more each run, until the browser runs out and the sound cuts out)
     dispose() {
       opening?.draws.dispose();
-      stopFilling?.(); shoeContacts?.dispose(); blades?.dispose(); gardens?.dispose(); audioSystem.dispose(); golf.dispose(); fishing.dispose(); hookGame.dispose(); groundShade.group.removeFromParent(); groundShade.dispose();
+      refreshSledding = null;
+      stopFilling?.(); shoeContacts?.dispose(); blades?.dispose(); gardens?.dispose(); audioSystem.dispose(); golf.dispose(); fishing.dispose(); hookGame.dispose(); sledding.dispose(); groundShade.group.removeFromParent(); groundShade.dispose();
       cameraSystem.release(); mapSystem.release(); renderPipeline.dispose(); colorGrade.dispose(); ssrPass?.dispose(); aoPass?.dispose(); scenePass.dispose(); } });
   container.appendChild(renderer.domElement);
 }

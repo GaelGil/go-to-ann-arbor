@@ -104,7 +104,8 @@ function searchPlaces(landmarks, menu = [], locations = {}) {
     const loc = locations[key];
     if (!loc || !name) continue;
     const p = byKey.get(key);
-    if (p) { if (!p.names.includes(name)) p.names.push(name); continue; }
+    // The sled menu repeats park names. Leave a plain park search at its regular entrance.
+    if (p) { if (p.art !== 'sled' && !p.names.includes(name)) p.names.push(name); continue; }
     const added = { names: [name], x: loc.x, z: loc.z, key };
     byKey.set(key, added);
     places.push(added);

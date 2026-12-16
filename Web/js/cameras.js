@@ -869,6 +869,19 @@ class CameraSystem {
 
     switch (this.activePresetId) {
       case 'chase': {
+        if (entity.sled) {
+          // Follow the grade from a low angle and keep the rider
+          // in frame when the camera orbits the sled.
+          const p = entity.position, s = Math.sin(totalYaw), c = Math.cos(totalYaw);
+          const dist = (3.25 + this.smoothedSpeed * .044) * this.zoomMultiplier;
+          const d = Math.cos(this.orbitPitchOffset) * dist;
+          const x = p.x - s * d, z = p.z - c * d;
+          const rise = groundHeight(x, z) - groundHeight(p.x, p.z);
+          const y = p.y + rise + 1.71 * this.zoomMultiplier + Math.sin(this.orbitPitchOffset) * dist;
+          desiredPos.set(x, Math.max(y, p.y + rise + .57), z);
+          desiredLook.set(p.x + s * 3.2, p.y + .39 - rise * 3.2 / dist, p.z + c * 3.2);
+          break;
+        }
         // Lamp: a semi or a pickup towing (trailers.js): the view is of the whole rig, from behind its trailer, and
         // backing up it rises and pulls back over the trailer's end to show where it's going (rigChase)
         if (entity.trailer?.placed) { this.rigChase(entity, dt, back); break; }
@@ -922,6 +935,17 @@ class CameraSystem {
         }
         let fwdOffset = 0.35;
         let eyeY = 1.68;
+        if (entity.sled) {
+          const p = entity.position;
+          const s = Math.sin(totalYaw), c = Math.cos(totalYaw);
+          const drop = groundHeight(p.x, p.z) - groundHeight(p.x + 6 * s, p.z + 6 * c);
+          // Follow the rider's tuck and side lean. Look along the next
+          // few metres of slope to keep little bumps out of the horizon.
+          const head = entity.rig.headPosition;
+          desiredPos.set(head.x + s * .074, head.y + .102, head.z + c * .074);
+          desiredLook.set(desiredPos.x + 6 * s, desiredPos.y - .97 - drop - Math.sin(this.orbitPitchOffset) * 4, desiredPos.z + 6 * c);
+          break;
+        }
         if (entity.type === 'person' && entity.sitting) {
           const t = entity.sitting.motion?.seated ?? 1;
           fwdOffset -= .214 * t;

@@ -672,7 +672,8 @@ body.hud-minimized .icon-show {
   color: var(--text-3);
 }
 
-.pop-title:not(:first-child) {
+.pop-title:not(:first-child),
+#sled-destinations .pop-title {
   margin-top: 5px;
   padding-top: 12px;
   border-top: 1px solid var(--divider);
@@ -1468,6 +1469,11 @@ body[data-mode='helicopter'] .gauge-alt {
   gap: 7px;
 }
 
+#sled-legend[hidden] { display: none; }
+.legend-item .icon { width: 17px; height: 17px; border-radius: 50%; padding: 2px; color: #fff; stroke-width: 2.5; }
+.hike-swatch { background: #1f7a4d; fill: white; }
+.sled-swatch { background: #14668e; }
+
 .legend-swatch {
   flex: none;
   display: inline-block;
@@ -1509,6 +1515,11 @@ body[data-mode='helicopter'] .gauge-alt {
    ------------------------------------------------------------------------------------------------------------------ */
 @media (max-width: 1800px) {
   .legend-counts { display: none; }
+}
+
+@media (min-width: 1361px) and (max-width: 1530px) {
+  .fullmap-legend { gap: 9px; padding: 10px; }
+  .fullmap-footer { max-width: calc(100% - 920px); }
 }
 
 @media (max-width: 1360px) {

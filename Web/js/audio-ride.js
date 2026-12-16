@@ -52,13 +52,14 @@ export function createRideVoice(ctx, noiseBuffer, out) {
   let quiet = false;
 
   // kind: road-feel.js SURFACE (1 brick, 2 gravel, 3 dirt, 4 boards), speed m/s, wet 0 to 1, bike: a bicycle's or a
-  // motorbike's thin tires (higher, lighter)
+  // motorbike's thin tires (higher, lighter). For 'sled', wet measures the scrape of the boots and runners.
   function update(kind, speed, wet, bike, now) {
     const s = Math.min(1, speed / (bike ? 10 : 20));
     const rolling = speed > 0.8 ? 1 : 0;
     const d = rolling * (kind === 1 ? 0.05 : kind === 4 ? 0.07 : 0) * Math.sqrt(s);
-    const c = rolling * (kind === 2 || kind === 3 ? (kind === 2 ? 0.07 : 0.045) : 0) * Math.sqrt(s);
-    const h = rolling * wet * 0.045 * s * (bike ? 0.6 : 1);
+    const snow = kind === 'sled';
+    const c = rolling * (snow ? .027 + wet * .12 : kind === 2 || kind === 3 ? (kind === 2 ? 0.07 : 0.045) : 0) * Math.sqrt(s);
+    const h = rolling * (snow ? .10 + .07 * wet : wet * .045) * s * (bike ? 0.6 : 1);
     const silent = d < 0.002 && c < 0.002 && h < 0.002;
     if (silent && quiet) return;
     quiet = silent;
@@ -69,9 +70,9 @@ export function createRideVoice(ctx, noiseBuffer, out) {
     smooth(drumBand.Q, kind === 4 ? 3 : 1.3, now);
     smooth(drum.gain, d, now);
     smooth(grain.frequency, 17 + speed * 1.7, now);
-    smooth(crunchBand.frequency, (kind === 3 ? 1100 : 1900) + s * 600, now);
+    smooth(crunchBand.frequency, (snow ? 570 : kind === 3 ? 1100 : 1900) + s * 600, now);
     smooth(crunch.gain, c, now);
-    smooth(hissBand.frequency, 2600 + s * 1800, now);
+    smooth(hissBand.frequency, snow ? 1200 + s * 1950 : 2600 + s * 1800, now);
     smooth(hiss.gain, h, now);
   }
 

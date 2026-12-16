@@ -2920,6 +2920,7 @@ class PersonRig {
     const bend = p.standing ? lean * .5 : lean * .4 + .05;
     const reach = p.grip ? this.reachBars(pitch, bend, p.hand[0], p.hand[1] - pelvisY, p.hand[2] - pelvisZ) : 0;
     qX(_qPelvis, pitch + reach).premultiply(_qRoot);
+    if (p.lean) _qPelvis.multiply(qZ(_q, p.lean)); // weight over the inside runner on a sled
     toWorld(_pelvis.set(0, pelvisY, pelvisZ));
     this.writeBone(BONE.PELVIS, _qPelvis, _pelvis);
     _qChest.copy(_qPelvis).multiply(qX(_q, bend));
@@ -2967,6 +2968,7 @@ class PersonRig {
       const ankle = this.solveLeg(i, _hip, _target, this.yaw, knee?.applyQuaternion(_qRoot));
       _qa.copy(_qRoot);
       if (p.footTurns) _qa.multiply(qY(_q, p.footTurns[i]));
+      if (p.footPitch) _qa.multiply(qX(_q, p.footPitch));
       this.writeFoot(i, ankle, _qa, 0);
       // Save the solved soles for the nearby contact pass. A person
       // sitting at a fixed bench has no walking-foot trajectory.

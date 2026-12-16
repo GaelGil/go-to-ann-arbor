@@ -138,6 +138,7 @@
       <symbol id="i-siren" viewBox="0 0 24 24"><path d="M7 17v-5a5 5 0 0 1 10 0v5"/><path d="M5 17h14v3H5z"/><path d="M12 2.5v2.2M4.2 5.7l1.6 1.6M19.8 5.7l-1.6 1.6M2.5 12h1.8M19.7 12h1.8"/></symbol>
       <symbol id="i-reset" viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9"/><path d="M4.5 4.5V9H9"/></symbol>
       <symbol id="i-record" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.2"/><circle cx="12" cy="12" r="4.4" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-sled" viewBox="0 0 24 24"><path d="m2 13 14.5 6.2a3.7 3.7 0 0 0 4-6M4 9l12.5 5.3M8 11l-1.7 3.8M14 13.5l-1.7 3.8M15 13.5 19.4 8"/></symbol>
       <symbol id="i-hike" viewBox="0 0 24 24"><path d="M12 2.5 6.2 10.4h3.3L4.8 17.2h14.4l-4.7-6.8h3.3L12 2.5zM12 17.2v4.3"/></symbol>
       <symbol id="i-close" viewBox="0 0 24 24"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/></symbol>
     </defs>
@@ -403,6 +404,16 @@
     <button id="tp-buhr" class="pop-item tp-btn" data-teleport="buhr" type="button"><span class="pop-name">Buhr Park</span><span class="pop-sub">Packard St · Southeast</span></button>
     <button id="tp-countyfarm" class="pop-item tp-btn" data-teleport="countyfarm" type="button"><span class="pop-name">County Farm Park</span><span class="pop-sub">Platt Rd · Southeast</span></button>
     <button id="tp-leslie" class="pop-item tp-btn" data-teleport="leslie" type="button"><span class="pop-name">Leslie Park</span><span class="pop-sub">Traver Rd · North side</span></button>
+    <div id="sled-destinations" hidden>
+      <div class="pop-title pop-title-icon"><svg class="icon" aria-hidden="true"><use href="#i-sled"/></svg>Sledding</div>
+      <button id="tp-sled-hunt" class="pop-item tp-btn" data-teleport="sled-hunt" type="button"><span class="pop-name">Hunt Park</span><span class="pop-sub">Skyline view</span></button>
+      <button id="tp-sled-wurster" class="pop-item tp-btn" data-teleport="sled-wurster" type="button"><span class="pop-name">Wurster Park</span><span class="pop-sub">Old West Side</span></button>
+      <button id="tp-sled-sugarbush" class="pop-item tp-btn" data-teleport="sled-sugarbush" type="button"><span class="pop-name">Sugarbush Park</span><span class="pop-sub">Bunny hill</span></button>
+      <button id="tp-sled-buhr" class="pop-item tp-btn" data-teleport="sled-buhr" type="button"><span class="pop-name">Buhr Park</span><span class="pop-sub">Gentle slope</span></button>
+      <button id="tp-sled-vets" class="pop-item tp-btn" data-teleport="sled-vets" type="button"><span class="pop-name">Veterans Memorial Park</span><span class="pop-sub">Steeper hill</span></button>
+      <button id="tp-sled-leslie" class="pop-item tp-btn" data-teleport="sled-leslie" type="button"><span class="pop-name">Leslie Park</span><span class="pop-sub">Rolling hills</span></button>
+      <button id="tp-sled-huron" class="pop-item tp-btn" data-teleport="sled-huron" type="button"><span class="pop-name">Huron Hills</span><span class="pop-sub">Long downhill</span></button>
+    </div>
     <div class="pop-title">Golf</div>
     <button id="tp-golf-huron-hills-golf-course" class="pop-item tp-btn" data-teleport="golf-huron-hills-golf-course" type="button"><span class="pop-name">Huron Hills</span><span class="pop-sub">E Huron River Dr · 18 holes</span></button>
     <button id="tp-golf-leslie-park-golf-course" class="pop-item tp-btn" data-teleport="golf-leslie-park-golf-course" type="button"><span class="pop-name">Leslie Park</span><span class="pop-sub">Traver Rd · 18 holes</span></button>
@@ -628,6 +639,8 @@
     <div class="panel fullmap-legend">
       <span class="legend-item"><span class="legend-swatch player-swatch"></span>You</span>
       <span class="legend-item"><span class="legend-swatch landmark-swatch"></span>Landmark</span>
+      <span class="legend-item"><svg class="icon hike-swatch" aria-hidden="true"><use href="#i-hike"/></svg>Hikes</span>
+      <span id="sled-legend" class="legend-item" hidden><svg class="icon sled-swatch" aria-hidden="true"><use href="#i-sled"/></svg>Sledding</span>
       <span class="legend-item"><span class="legend-swatch gps-swatch"></span>GPS route</span>
       <span class="legend-item"><span class="legend-swatch bridge-swatch"></span>Freeway</span>
       <span id="fullmap-counts" class="legend-counts"></span>

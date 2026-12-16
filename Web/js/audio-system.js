@@ -724,9 +724,11 @@ class CityAudioSystem {
     const now = this.context.currentTime;
     const on = this.enabled && this.context.state === 'running' && !document.hidden;
     const rolling = on && entity && (mode === 'car' || mode === 'cyclist') && !entity.airborne && !entity.machine;
-    const surface = rolling ? entity.surface || 0 : 0, wet = rolling ? entity.roadWet || 0 : 0;
+    const sled = on && entity?.sled?.run;
+    const surface = sled ? 'sled' : rolling ? entity.surface || 0 : 0;
+    const wet = sled ? Math.min(1, sled.brake + Math.abs(sled.slide) * .46) : rolling ? entity.roadWet || 0 : 0;
     if (!this.rideVoice && (surface || wet > 0)) this.rideVoice = createRideVoice(this.context, this.resources.noise, this.mix);
-    this.rideVoice?.update(surface, rolling ? Math.abs(entity.speed) : 0, wet, mode === 'cyclist' || Boolean(entity?.bike), now);
+    this.rideVoice?.update(surface, rolling || sled ? Math.abs(entity.speed) : 0, wet, mode === 'cyclist' || Boolean(entity?.bike), now);
     const shifts = mode === 'cyclist' ? entity.shifts || 0 : null;
     if (shifts !== null && this.lastShifts != null && shifts !== this.lastShifts && on) {
       (this.rideVoice ??= createRideVoice(this.context, this.resources.noise, this.mix)).click(now);
