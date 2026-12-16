@@ -924,36 +924,22 @@ async function buildCityBlocks(scene, landmarkColliders = [], addresses = null, 
   const updateRoofs = roofDetail ? roofFittings(group, cityUniforms.uInteriorGlow, flagRange) : null;
   const updateTrim = roofDetail ? facadeTrim(group, materials, flagRange, TIER.name === 'light') : null;
 
-  // (focus2X, focus2Z: the second player's, in split screen, whose half shows the details round them too)
-  let lastStream2X = NaN;
-  let lastStream2Z = NaN;
-  function update(focusX, focusZ, force = false, focus2X = NaN, focus2Z = NaN) {
-    const two = Number.isFinite(focus2X) && Number.isFinite(focus2Z);
+  function update(focusX, focusZ, force = false) {
     const dx = focusX - lastStreamX;
     const dz = focusZ - lastStreamZ;
-    const moved2 = two ? !((focus2X - lastStream2X) ** 2 + (focus2Z - lastStream2Z) ** 2 < 324) : Number.isFinite(lastStream2X);
-    if (!force && (dx * dx + dz * dz) < 324 && !moved2) {
+    if (!force && (dx * dx + dz * dz) < 324) {
       // Player moved less than 18m since last Quadtree stream update
       return;
     }
     lastStreamX = focusX;
     lastStreamZ = focusZ;
-    lastStream2X = two ? focus2X : NaN;
-    lastStream2Z = two ? focus2Z : NaN;
 
     const nearbyBlocks = quadtree.queryRange(focusX, focusZ, STREAM_RADIUS);
-    if (two) {
-      const seen = new Set(nearbyBlocks);
-      for (const blk of quadtree.queryRange(focus2X, focus2Z, STREAM_RADIUS)) if (!seen.has(blk)) nearbyBlocks.push(blk);
-    }
-    // Sort closest blocks first so if any pool hits capacity, closest blocks around the player (either player) always win
-    const away = (blk) => {
-      const d = (blk.cx - focusX) * (blk.cx - focusX) + (blk.cz - focusZ) * (blk.cz - focusZ);
-      return two ? Math.min(d, (blk.cx - focus2X) * (blk.cx - focus2X) + (blk.cz - focus2Z) * (blk.cz - focus2Z)) : d;
-    };
+    // Sort closest blocks first so if any pool hits capacity, closest blocks around the player always win
+    const away = (blk) => (blk.cx - focusX) * (blk.cx - focusX) + (blk.cz - focusZ) * (blk.cz - focusZ);
     nearbyBlocks.sort((a, b) => away(a) - away(b));
     updateRoofs?.(nearbyBlocks, away);
-    updateTrim?.(nearbyBlocks, focusX, focusZ, focus2X, focus2Z);
+    updateTrim?.(nearbyBlocks, focusX, focusZ);
 
     let corniceCount = 0;
     let wtCount = 0;

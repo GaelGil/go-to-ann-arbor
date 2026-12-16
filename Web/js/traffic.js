@@ -623,19 +623,15 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // =========================================================================
   // 3. PEDESTRIAN SYSTEM
   // =========================================================================
-  const playerTrailer = { active: false, entity: null, x: 0, z: 0, vx: 0, vz: 0, fx: 0, fz: 1, halfW: 1, halfL: 4, mode: 'car', who: 0 };
+  const playerTrailer = { active: false, entity: null, x: 0, z: 0, vx: 0, vz: 0, fx: 0, fz: 1, halfW: 1, halfL: 4, mode: 'car' };
   const player = { active: false, entity: null, x: 0, z: 0, vx: 0, vz: 0, fx: 0, fz: 1,
-    halfW: 0.86, halfL: 2.18, who: 0 };
-  // Lamp: in split screen, player 2 (split-screen.js) the same way: run into by traffic and knocking people down. Drivers
-  // brake for them as for a still body (gatherStill); only player 1 is dodged (react)
-  const player2 = { active: false, entity: null, x: 0, z: 0, vx: 0, vz: 0, fx: 0, fz: 1,
-    halfW: 0.86, halfL: 2.18, who: 1 };
+    halfW: 0.86, halfL: 2.18 };
   const nearEdges = [];
   const nearHangoutEdges = []; // Lamp: the streets past a hangout among them (bikes and scooters: spawnVehicle)
   const nearFreeways = []; // Lamp: the freeway's links among them, where new cars go more often (see spawnVehicle)
   const nearSignals = [];
   const pedestrianSystem = createPedestrianSystem(network, {
-    player, player2, nearEdges, nearSignals, mayCross, mayJaywalk, walkOn, walkPhase,
+    player, nearEdges, nearSignals, mayCross, mayJaywalk, walkOn, walkPhase,
     jayCrossingAt: (e, x, z) => jayCrossing(e, x, z, clock), visible, nearView
   });
   group.add(...pedestrianSystem.meshes);
@@ -809,19 +805,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   let camZ = 140;
   let camFwdX = 0;
   let camFwdZ = 1;
-  // Lamp: in split screen, player 2's camera too: what either player could see is drawn and protected the same
-  const frustum2 = new THREE.Frustum();
-  let hasView2 = false;
-  let cam2X = 0, cam2Y = 10, cam2Z = 140;
-  function updateView(camera, camera2 = null) {
-    hasView2 = !!(camera && camera2);
-    if (hasView2) {
-      camera2.updateMatrixWorld();
-      cam2X = camera2.position.x;
-      cam2Y = camera2.position.y;
-      cam2Z = camera2.position.z;
-      frustum2.setFromProjectionMatrix(viewProjection.multiplyMatrices(camera2.projectionMatrix, camera2.matrixWorldInverse));
-    }
+  function updateView(camera) {
     hasView = !!camera;
     if (!camera) return;
     camera.updateMatrixWorld();
@@ -848,15 +832,14 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     if (!hasView) return false;
     lastGround = groundHeight(x, z);
     const y = lastGround + 1; // Lamp: on the ground
-    return inFrustum(frustum, x, y, z, r) || (hasView2 && inFrustum(frustum2, x, y, z, r));
+    return inFrustum(frustum, x, y, z, r);
   }
 
   function nearView(x, z, radius, distance) {
     if (!hasView) return false;
     const y = groundHeight(x, z) + 1;
     // (out along the ground by `distance` plus the camera's height: from high up everything below is in plain view)
-    return (Math.hypot(x - camX, z - camZ) < distance + Math.max(0, camY - y) && inFrustum(frustum, x, y, z, radius))
-      || (hasView2 && Math.hypot(x - cam2X, z - cam2Z) < distance + Math.max(0, cam2Y - y) && inFrustum(frustum2, x, y, z, radius));
+    return Math.hypot(x - camX, z - camZ) < distance + Math.max(0, camY - y) && inFrustum(frustum, x, y, z, radius);
   }
 
   // Edges and signalized intersections around the focus, to place vehicles and pedestrians on
@@ -911,8 +894,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   }
 
   // Lamp: other things standing in the road that traffic must not drive through (main.js, setStillBodies, each frame):
-  // the vehicle the player got out of, a car left in the street after taking another, player 2's vehicle in split
-  // screen: entities with a position, heading and box (boxW, boxL)
+  // the vehicle the player got out of, a car left in the street after taking another: entities with a position,
+  // heading and box (boxW, boxL)
   const still = [];
   let stillSource = [];
   function setStillBodies(list) { stillSource = list || []; }
@@ -920,15 +903,10 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     still.length = 0;
     for (const b of stillSource) {
       const pos = b?.position;
-      if (!pos || b === playerEntity || b === player2.entity || Math.abs(pos.y - groundHeight(pos.x, pos.z)) > 2.6) continue;
+      if (!pos || b === playerEntity || Math.abs(pos.y - groundHeight(pos.x, pos.z)) > 2.6) continue;
       if (Math.abs(pos.x - focusX) > VEHICLE_RADIUS || Math.abs(pos.z - focusZ) > VEHICLE_RADIUS) continue;
       const h = b.heading || 0;
       still.push({ x: pos.x, z: pos.z, fx: Math.sin(h), fz: Math.cos(h), halfW: b.boxW ?? 0.86, halfL: b.boxL ?? 2.18 });
-    }
-    // player 2, on foot, on the bike or in their car: braked for, and nobody is brought in on top of them
-    const p = player2;
-    if (p.active && Math.abs(p.x - focusX) <= VEHICLE_RADIUS && Math.abs(p.z - focusZ) <= VEHICLE_RADIUS) {
-      still.push({ x: p.x, z: p.z, fx: p.fx, fz: p.fz, halfW: p.halfW, halfL: p.halfL });
     }
   }
   const nearStill = (x, z, r) => still.some((b) => Math.hypot(b.x - x, b.z - z) < r + b.halfL);
@@ -1438,8 +1416,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     const stoppable = canStopBefore(v, d) || (phase !== 'green' && v.speed * v.speed < 2 * v.driver.b * d);
     if (stoppable) v.commit = null; // could stop after all: decide afresh
     if (v.commit === n) return true;
-    // Lamp: a player's siren coming up to the junction: hold at the line rather than pull out in front of it
-    if (stoppable && playerSirenCount && !v.isPolice && sirenAhead(n)) return false;
+    // Lamp: the player's siren coming up to the junction: hold at the line rather than pull out in front of it
+    if (stoppable && playerSirenOn && !v.isPolice && sirenAhead(n)) return false;
     if (v.move.out[v.lane] < 0) {
       // missed the lane for the planned move: go wherever this lane goes instead (Lamp: at once if it's come to a stop
       // short of the last 12 m, behind a queue or its stop line, or it would wait there for ever)
@@ -2324,7 +2302,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       if (pe.type !== 'person') reportCollision(pe, v, hit.x, 0.58, hit.z, hit.nx, hit.nz, speed);
       // (not someone already lying in the road: knocked on again every half second, they convulsed; and a trail rider
       // never knocks the player down: b2b-riders.js brakes for them, and a touch is a bump)
-      if ((pe.type === 'person' || (pe.type === 'cyclist' && speed > CYCLIST_STRUCK)) && !pe.fallen && v.edge !== TRAIL_EDGE && speed > 3.5 && carComing > 3) playerStruck?.(hit.nx * speed, hit.nz * speed, speed, pe.type, player.who);
+      if ((pe.type === 'person' || (pe.type === 'cyclist' && speed > CYCLIST_STRUCK)) && !pe.fallen && v.edge !== TRAIL_EDGE && speed > 3.5 && carComing > 3) playerStruck?.(hit.nx * speed, hit.nz * speed, speed, pe.type);
       if (speed > 2.2) spawnCollisionSparks(hit.x, 0.58, hit.z, hit.nx, hit.nz, speed);
       return;
     }
@@ -2356,9 +2334,9 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     // the player on foot or on the bike, hit hard enough to go down: flung the way the car pushed them
     // (not someone already lying in the road: knocked on again every half second, they convulsed; and a trail rider
     // never knocks the player down: b2b-riders.js brakes for them, and a touch is a bump)
-    if ((pe.type === 'person' || (pe.type === 'cyclist' && speed > CYCLIST_STRUCK)) && !pe.fallen && v.edge !== TRAIL_EDGE && speed > 3.5 && carComing > 3) playerStruck?.(hit.nx * speed, hit.nz * speed, speed, pe.type, player.who);
+    if ((pe.type === 'person' || (pe.type === 'cyclist' && speed > CYCLIST_STRUCK)) && !pe.fallen && v.edge !== TRAIL_EDGE && speed > 3.5 && carComing > 3) playerStruck?.(hit.nx * speed, hit.nz * speed, speed, pe.type);
     // a motorbike into a car (or a car into it) hard: its rider goes flying
-    else if (pe.bike && speed > 7) playerStruck?.(hit.nx * speed, hit.nz * speed, speed, 'motorbike', player.who);
+    else if (pe.bike && speed > 7) playerStruck?.(hit.nx * speed, hit.nz * speed, speed, 'motorbike');
     if (speed > 2.2) spawnCollisionSparks(hit.x, 0.58, hit.z, hit.nx, hit.nz, speed);
     // a bike, scooter or board hit hard by the player's car or motorbike: its rider goes flying
     if (v.riderRig && !v.riderOff && pe.type === 'car' && speed > 4.5) throwRider(v, a.vx, a.vz, hit, speed);
@@ -2408,8 +2386,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       pe.angularVel = a.angularVel;
     }
     if (pe.type !== 'person') reportCollision(pe, v, hit.x, 0.58, hit.z, hit.nx, hit.nz, speed);
-    if ((pe.type === 'person' || (pe.type === 'cyclist' && speed > CYCLIST_STRUCK)) && !pe.fallen && speed > 3.5 && carComing > 3) playerStruck?.(hit.nx * speed, hit.nz * speed, speed, pe.type, player.who);
-    else if (pe.bike && speed > 7) playerStruck?.(hit.nx * speed, hit.nz * speed, speed, 'motorbike', player.who);
+    if ((pe.type === 'person' || (pe.type === 'cyclist' && speed > CYCLIST_STRUCK)) && !pe.fallen && speed > 3.5 && carComing > 3) playerStruck?.(hit.nx * speed, hit.nz * speed, speed, pe.type);
+    else if (pe.bike && speed > 7) playerStruck?.(hit.nx * speed, hit.nz * speed, speed, 'motorbike');
     if (speed > 2.2) spawnCollisionSparks(hit.x, 0.58, hit.z, hit.nx, hit.nz, speed);
     // Lamp: a boat trailer hit hard enough (about 11 mph) loses its boat, left on the road sliding the way it was
     // shoved (main.js, trailers.js dropBoat); the rig goes on with the trailer empty
@@ -2494,27 +2472,28 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     } else {
       // Lamp: up again or walking back to the ride, they're in the way like anyone on foot: the player's car or bike
       // into them knocks them down again (hard enough), or shoulders them aside
-      for (const pl of [player, player2]) {
-        if (!pl.active || (pl.mode !== 'car' && pl.mode !== 'cyclist')) continue;
+      const pl = player;
+      if (pl.active && (pl.mode === 'car' || pl.mode === 'cyclist')) {
         const dx = r.x - pl.x, dz = r.z - pl.z;
         const along = dx * pl.fx + dz * pl.fz, across = dx * pl.fz - dz * pl.fx;
         const hl = (pl.halfL || 2.2) + 0.3, hw = (pl.halfW || 0.9) + 0.3;
-        if (Math.abs(along) > hl || Math.abs(across) > hw) continue;
-        const speed = Math.hypot(pl.vx, pl.vz);
-        if (speed > 2.5) {
-          const nx = dx / (Math.hypot(dx, dz) || 1), nz = dz / (Math.hypot(dx, dz) || 1);
-          rig.startRagdoll(pl.vx * 0.9 + nx * 1.5, Math.min(6, 1.5 + speed * 0.25), pl.vz * 0.9 + nz * 1.5, (Math.random() - 0.5) * 4, Math.min(3, speed * 0.15));
-          rig.rag.done = false;
-          r.phase = 'fly';
-          r.start = clock;
-          pedestrianSystem.onRiderHit?.(r.x, r.z, speed);
-          log(`[traffic] a ${v.bodyType} rider walking back knocked down again at ${Math.round(speed * 2.237)} mph`);
-          if (draw) riderCrowd.add(rig, Math.hypot(rig.x - camX, rig.z - camZ));
-          return;
+        if (Math.abs(along) <= hl && Math.abs(across) <= hw) {
+          const speed = Math.hypot(pl.vx, pl.vz);
+          if (speed > 2.5) {
+            const nx = dx / (Math.hypot(dx, dz) || 1), nz = dz / (Math.hypot(dx, dz) || 1);
+            rig.startRagdoll(pl.vx * 0.9 + nx * 1.5, Math.min(6, 1.5 + speed * 0.25), pl.vz * 0.9 + nz * 1.5, (Math.random() - 0.5) * 4, Math.min(3, speed * 0.15));
+            rig.rag.done = false;
+            r.phase = 'fly';
+            r.start = clock;
+            pedestrianSystem.onRiderHit?.(r.x, r.z, speed);
+            log(`[traffic] a ${v.bodyType} rider walking back knocked down again at ${Math.round(speed * 2.237)} mph`);
+            if (draw) riderCrowd.add(rig, Math.hypot(rig.x - camX, rig.z - camZ));
+            return;
+          }
+          // (slow: eased out of the way, to the side they're on)
+          const s = Math.sign(across) || 1, out = hw - Math.abs(across);
+          r.x += pl.fz * s * out; r.z -= pl.fx * s * out;
         }
-        // (slow: eased out of the way, to the side they're on)
-        const s = Math.sign(across) || 1, out = hw - Math.abs(across);
-        r.x += pl.fz * s * out; r.z -= pl.fx * s * out;
       }
       // to the ride's side, then on
       const yaw = v.yaw + v.yawOffset, px = Math.cos(yaw) * r.side, pz = -Math.sin(yaw) * r.side;
@@ -2667,9 +2646,9 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   const tripsDone = new Set();
   // every bus stop, TheRide's and the U's, for the map (city-map.js)
   const busStops = [];
-  // both timetables' stop signs, one mesh holding those near the players (refilled in scheduleBuses)
+  // both timetables' stop signs, one mesh holding those near the player (refilled in scheduleBuses)
   const stopSigns = createStopSigns(group);
-  const signPoints = [{ x: 0, z: 0 }, { x: 0, z: 0 }, { x: 0, z: 0 }];
+  const signPoints = [{ x: 0, z: 0 }, { x: 0, z: 0 }];
   // Read the local feeds once, before parking and paint. Network
   // updates are independent of this and never hold up city creation.
   let liveSched = null, liveWait = 0, liveBusy = false, liveLogged = false;
@@ -2723,7 +2702,6 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     scheduleTimer = 0.5;
     signPoints[0].x = focusX; signPoints[0].z = focusZ;
     signPoints[1].x = camX; signPoints[1].z = camZ;
-    signPoints[2].x = hasView2 ? cam2X : camX; signPoints[2].z = hasView2 ? cam2Z : camZ;
     const stopReach = Math.max(120, 320 * TIER.farCut);
     stopSigns.near(signPoints, stopReach);
     drawShelters?.(signPoints, stopReach);
@@ -3110,8 +3088,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     cabins.glass.setMatrixAt(i, dummy.matrix);
     const turn = -b.steer * 4.7;
     cabins.state.setXYZW(i, b.doors, turn, b.speed * 2.237, fleetNumber(b.um, b.unit));
-    const range = Math.hypot(b.x - camX, b.z - camZ, b._gy - camY);
-    crew(b, dummy.matrix, hasView2 ? Math.min(range, Math.hypot(b.x - cam2X, b.z - cam2Z, b._gy - cam2Y)) : range, clock, turn);
+    crew(b, dummy.matrix, Math.hypot(b.x - camX, b.z - camZ, b._gy - camY), clock, turn);
     writeLampState(b, busStates.array, i * 4);
     busStates.array[i * 4 + 3] = (b.variant ?? i) + 1 + (b.um ? 256 : 0); // past 256: a Blue Bus's colors (bus.js)
 
@@ -3214,10 +3191,9 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       pt.intensity = 42.0 * tailScale * fade * pulse;
     }
     // (and the player's own cruiser or ambulance with its siren on)
-    for (const rec of [player, player2]) {
-      const bar = rec.lights && rec.entity?.lightbar;
-      if (!bar || policeLightsUsed >= POLICE_LIGHT_POOL_SIZE) continue;
-      const e = rec.entity, wave = Math.sin(clock * Math.PI * 6.0), redPhase = wave >= 0;
+    const bar = player.lights && player.entity?.lightbar;
+    if (bar && policeLightsUsed < POLICE_LIGHT_POOL_SIZE) {
+      const e = player.entity, wave = Math.sin(clock * Math.PI * 6.0), redPhase = wave >= 0;
       const side = redPhase ? -0.36 : 0.36, s = Math.sin(e.heading || 0), c = Math.cos(e.heading || 0);
       const pt = policeLightPool[policeLightsUsed++];
       pt.color.setHex(e.sirenKind === 'beacon' ? 0xffa018 : redPhase ? 0xff1828 : e.sirenKind === 'ambulance' ? 0xffeedd : 0x1868ff);
@@ -3279,37 +3255,33 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // cruiser after a speeder: `isPolice`) closing from behind, at most the two nearest, has the cars ahead in its way
   // ease over to the curb (the curb lane as far as the road's edge allows, swerveRoom) and stop till it has gone by
   // (`pullUntil`, `pullOff`); it passes those well over (ahead).
-  // The player's own cruiser or ambulance with its siren on (`player.siren`, either player in split screen), going
-  // over 3 m/s, is one too, besides those two (playerSirens: where it is and its heading, as a car's x, z and yaw);
-  // and cross traffic short of a junction it's coming up to holds at the line (sirenAhead in mayEnter)
+  // The player's own cruiser or ambulance with its siren on (`player.siren`), going over 3 m/s, is one too, besides
+  // those two (playerSiren: where it is and its heading, as a car's x, z and yaw); and cross traffic short of a
+  // junction it's coming up to holds at the line (sirenAhead in mayEnter)
   const sirens = [];
-  const playerSirens = [{ x: 0, z: 0, yaw: 0, vx: 0, vz: 0, player: true }, { x: 0, z: 0, yaw: 0, vx: 0, vz: 0, player: true }];
-  let playerSirenCount = 0;
+  const playerSiren = { x: 0, z: 0, yaw: 0, vx: 0, vz: 0, player: true };
+  let playerSirenOn = false;
   function gatherSirens() {
     sirens.length = 0;
-    playerSirenCount = 0;
     for (const c of cars) {
       if (!c.isPolice || !c.edge || c.speed < 3) continue;
       if (Math.abs(c.x - focusX) > 320 || Math.abs(c.z - focusZ) > 320) continue;
       sirens.push(c);
       if (sirens.length >= 2) break;
     }
-    for (const rec of [player, player2]) {
-      if (!rec.siren || Math.hypot(rec.vx, rec.vz) < 3) continue;
-      const ps = playerSirens[playerSirenCount++];
-      ps.x = rec.x; ps.z = rec.z; ps.vx = rec.vx; ps.vz = rec.vz;
-      ps.yaw = Math.atan2(rec.fx, rec.fz);
+    playerSirenOn = player.siren && Math.hypot(player.vx, player.vz) >= 3;
+    if (playerSirenOn) {
+      const ps = playerSiren;
+      ps.x = player.x; ps.z = player.z; ps.vx = player.vx; ps.vz = player.vz;
+      ps.yaw = Math.atan2(player.fx, player.fz);
       sirens.push(ps);
     }
   }
-  // a player's siren coming up to junction n (within 70 m and closing on it, or already in it): cross traffic waits
+  // the player's siren coming up to junction n (within 70 m and closing on it, or already in it): cross traffic waits
   function sirenAhead(n) {
-    for (let i = 0; i < playerSirenCount; i++) {
-      const ps = playerSirens[i];
-      const dx = n.x - ps.x, dz = n.z - ps.z, d = Math.hypot(dx, dz);
-      if (d < 18 || (d < 70 && dx * ps.vx + dz * ps.vz > 0.5 * d * Math.hypot(ps.vx, ps.vz))) return true;
-    }
-    return false;
+    const ps = playerSiren;
+    const dx = n.x - ps.x, dz = n.z - ps.z, d = Math.hypot(dx, dz);
+    return d < 18 || (d < 70 && dx * ps.vx + dz * ps.vz > 0.5 * d * Math.hypot(ps.vx, ps.vz));
   }
   function yieldToSiren(v) {
     if (v.conn || v.curb || v.parked) return;
@@ -4289,8 +4261,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     rec.halfL = mode === 'cyclist' ? 0.85 : mode === 'person' ? 0.32 : entity?.boxL ?? 2.18;
   }
 
-  function update(dt, elapsed, focusPos = null, playerEntity = null, activeMode = 'car', camera = null, camera2 = null,
-    playerEntity2 = null, activeMode2 = null) {
+  function update(dt, elapsed, focusPos = null, playerEntity = null, activeMode = 'car', camera = null) {
     lastClock = clock; // (the frame before's: what a vehicle checked then was seen then)
     clock = elapsed;
     // (the jaywalkers' crossings, done with)
@@ -4334,10 +4305,9 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     lastFocusX = focusX;
     lastFocusZ = focusZ;
     refreshNear();
-    updateView(camera, camera2);
+    updateView(camera);
 
     sensePlayer(player, playerEntity, activeMode, ridden);
-    sensePlayer(player2, playerEntity2, activeMode2, false);
     gatherStill(playerEntity);
     releaseTaken();
 
@@ -4453,9 +4423,6 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       for (const v of vehicles) if (v.edge && v.tr) collideTrailer(v, player);
       sensePlayer(playerTrailer, player.mode === 'car' ? playerEntity?.trailer?.body : null, 'car', ridden);
       if (playerTrailer.active) for (const v of vehicles) if (v.edge) collideWithPlayer(v, playerTrailer);
-    }
-    if (player2.active) {
-      for (const v of vehicles) if (v.edge) collideWithPlayer(v, player2);
     }
     collideTraffic();
     riderCrowd.begin();
@@ -4814,7 +4781,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     comingAt,
     leaveToPark,
     joinFromPark,
-    // whether (x, z) is in either player's view, `r` metres round it
+    // whether (x, z) is in the player's view, `r` metres round it
     inView: (x, z, r) => hasView && visible(x, z, r),
     // Lamp: the rollbacks out on the road this frame, { x, z, yaw, y } (trailers.js rollbackTop)
     rollbacks: () => rollbacksOut,
@@ -4864,9 +4831,9 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     get clock() { return clock; },
     offence: (kind, detail = null) => offence(kind, detail, 0, null, kind === 'fixture' ? 0 : 2),
     crowdStats: pedestrianSystem.stats,
-    setPedestrianHitListener: (fn) => pedestrianSystem.setHitListener((x, z, speed, who = 0, ...rest) => {
-      if (!who && player.mode === 'car' && speed > 3) offence('pedestrian');
-      fn?.(x, z, speed, who, ...rest);
+    setPedestrianHitListener: (fn) => pedestrianSystem.setHitListener((x, z, speed) => {
+      if (player.mode === 'car' && speed > 3) offence('pedestrian');
+      fn?.(x, z, speed);
     }),
     knockBy: (x, y, z, r, vx, vz) => pedestrianSystem.knockBy(x, y, z, r, vx, vz) | knockRiders(x, y, z, r, vx, vz),
     setPlayerStruckListener,

@@ -135,7 +135,7 @@ function rootLevel(x, z) {
   return y + LIFT.lawn;
 }
 
-// Ten-metre patches live just around the feet of either player. Only
+// Ten-metre patches live just around the player's feet. Only
 // their roots change when travelling. Reuse the buffers, build closest
 // first and cap the work per frame after a teleport.
 export function createLawnBlades(scene, yards, courts, onAirfield, pavilions) {
@@ -205,14 +205,13 @@ export function createLawnBlades(scene, yards, courts, onAirfield, pavilions) {
       }
     }
   }
-  let a, b;
-  function update(first, second) {
-    const f = focus(first), s = focus(second);
-    if (f !== a || s !== b) {
-      a = f; b = s;
+  let a;
+  function update(at) {
+    const f = focus(at);
+    if (f !== a) {
+      a = f;
       const wanted = new Set();
-      if (f !== null) want(wanted, first);
-      if (s !== null) want(wanted, second);
+      if (f !== null) want(wanted, at);
       for (const [key, t] of tiles) if (!wanted.has(key)) {
         if (t.mesh) { t.mesh.visible = false; spare.push(t.mesh); }
         t.dropped = true;

@@ -2,7 +2,7 @@
 // live with the streamed houses, the lawn outlines with the grass. No
 // city-wide instance arrays or extra requests for model assets.
 import * as THREE from 'three/webgpu';
-import { attribute, color, dot, length, max, min, mix, normalViewGeometry, positionLocal,
+import { attribute, color, dot, length, max, mix, normalViewGeometry, positionLocal,
   positionWorld, sin, smoothstep, texture, time, uniform, uv, varying, vec3 } from 'three/tsl';
 import { bedPlan, gardenSite, habit, withinYard } from './garden-plan.js';
 import { perennial, veins } from './perennials.js';
@@ -19,16 +19,16 @@ const FAR = 1e5;
 const LIMIT = 512;
 const KINDS = ['Hostas', 'Grasses', 'Salvia', 'Daisies', 'SeedHeads', 'Stubble'];
 
-// Keep the whole clump together in the wind. Use the viewers, including
+// Keep the whole clump together in the wind. Use the viewer, including
 // in the shadow pass, so the leaves and their shadows fade in unison.
-function gardenFinish(eyes, reach) {
+function gardenFinish(eye, reach) {
   const mat = new THREE.MeshStandardNodeMaterial({ side: THREE.DoubleSide, roughness: .76 });
   mat.userData.snow = 0;
   const detail = veins();
   mat.addEventListener('dispose', () => detail.dispose());
   const site = attribute('plantSite', 'vec4'), ink = attribute('plantInk', 'vec4');
   const tone = attribute('plantTone', 'vec4'), p = positionLocal.sub(site.xyz);
-  const range = min(length(site.xyz.sub(eyes.first)), length(site.xyz.sub(eyes.other)));
+  const range = length(site.xyz.sub(eye));
   const show = smoothstep(reach * .59, reach, range).oneMinus();
   const gust = sin(dot(site.xz, treeWind.dir).mul(1.32).sub(time.mul(2.3)));
   const flutter = sin(p.x.mul(9).add(p.z.mul(13)).add(time.mul(3.8)));
@@ -82,8 +82,8 @@ export function createGardens(scene, near, yards, blocked, invalidate) {
   if (TIER.name !== 'full' && TIER.name !== 'light') return null;
   const full = TIER.name === 'full', reach = full ? 34 : 26;
   const group = new THREE.Group(), meshes = new Map();
-  const eyes = { first: uniform(new THREE.Vector3()), other: uniform(new THREE.Vector3(FAR, FAR, FAR)) };
-  const mat = gardenFinish(eyes, reach);
+  const eye = uniform(new THREE.Vector3());
+  const mat = gardenFinish(eye, reach);
   group.name = 'ResidentialGardens';
   for (const kind of KINDS) for (const fine of [true, false]) {
     const name = fine ? kind : kind + 'Far';
@@ -101,7 +101,7 @@ export function createGardens(scene, near, yards, blocked, invalidate) {
   scene.add(group);
 
   const cache = new WeakMap(), beds = [], seen = new Set();
-  const last = new THREE.Vector4(), centers = new THREE.Vector4();
+  const last = new THREE.Vector2(), center = new THREE.Vector2();
   const accent = new THREE.Color(), m = new THREE.Matrix4(), size = new THREE.Vector3();
   let stale = true, when = -1;
   const changed = () => { stale = true; invalidate(); };
@@ -139,8 +139,7 @@ export function createGardens(scene, near, yards, blocked, invalidate) {
       }
       for (const site of cache.get(entry)) {
         if (seen.has(site)) continue;
-        const e = centers;
-        const d2 = Math.min((site.x - e.x) ** 2 + (site.z - e.y) ** 2, (site.x - e.z) ** 2 + (site.z - e.w) ** 2);
+        const d2 = (site.x - center.x) ** 2 + (site.z - center.y) ** 2;
         if (d2 > (reach + 8) ** 2) continue;
         seen.add(site);
         beds.push(site);
@@ -148,25 +147,19 @@ export function createGardens(scene, near, yards, blocked, invalidate) {
       }
     }
   }
-  function update(first, second) {
-    eyes.first.value.copy(first);
-    if (second) eyes.other.value.copy(second);
-    else eyes.other.value.setScalar(FAR);
-    const e = centers.set(first.x, first.z, second?.x ?? FAR, second?.z ?? FAR);
-    const high = first.y - groundHeight(first.x, first.z) > 48;
-    const high2 = second && second.y - groundHeight(second.x, second.z) > 48;
+  function update(at) {
+    eye.value.copy(at);
+    const e = center.set(at.x, at.z);
+    const high = at.y - groundHeight(at.x, at.z) > 48;
     if (high) e.x = e.y = FAR;
-    if (high2) e.z = e.w = FAR;
-    if (!stale && when === day && Math.max(Math.abs(e.x - last.x), Math.abs(e.y - last.y),
-      Math.abs(e.z - last.z), Math.abs(e.w - last.w)) < 5) return;
+    if (!stale && when === day && Math.max(Math.abs(e.x - last.x), Math.abs(e.y - last.y)) < 5) return;
     stale = false;
     when = day;
     last.copy(e);
     beds.length = 0;
     seen.clear();
     for (const mesh of meshes.values()) mesh.count = 0;
-    if (!high) collect(first);
-    if (second && !high2) collect(second);
+    if (!high) collect(at);
     for (const mesh of meshes.values()) {
       mesh.visible = mesh.count > 0;
       if (!mesh.visible) continue;

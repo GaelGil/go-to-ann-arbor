@@ -120,12 +120,11 @@ function mealHour(h) {
 const SIT_POSE = (hipY, footOffsets) => ({ hip: [0, hipY, -0.04], shoulder: [0, hipY + 0.52, -0.1], hand: [0.16, hipY + 0.13, 0.3],
   foot: [0.13, 0.07, Math.min(0.5, 0.2 + hipY * 0.62)], footOffsets, standing: false });
 
-function createPedestrianSystem(network, { player, player2 = null, nearEdges, nearSignals, mayCross, mayJaywalk, walkOn, walkPhase, jayCrossingAt, visible, nearView }) {
+function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCross, mayJaywalk, walkOn, walkPhase, jayCrossingAt, visible, nearView }) {
   let clock = 0;
   let focusX = 0, focusZ = 140;
   let hasView = false;
   let pedRange = 0;
-  let strikes2 = false; // player 2 (split screen) in their car or on the bike, on the ground: knocks people down too
   let pedCursor = 0;
   let mode = ''; // the player's way of getting about (update's activeMode)
   let frame = 0;
@@ -890,12 +889,9 @@ function createPedestrianSystem(network, { player, player2 = null, nearEdges, ne
         }
       }
     }
-    // The players (either in split screen): on foot like anyone else; a standing or creeping vehicle as its footprint
-    for (let n = 0; n < 2; n++) {
-      const pl = n ? player2 : player;
-      if (!pl?.active || nearCount >= MAX_NEAR) continue;
-      const plMode = n ? pl.mode : mode;
-      if (plMode !== 'person' && pl.vx * pl.vx + pl.vz * pl.vz >= SLOW_PLAYER * SLOW_PLAYER) continue;
+    // The player: on foot like anyone else; a standing or creeping vehicle as its footprint
+    const pl = player;
+    if (pl.active && nearCount < MAX_NEAR && (mode === 'person' || pl.vx * pl.vx + pl.vz * pl.vz < SLOW_PLAYER * SLOW_PLAYER)) {
       const ox = pl.x - p.x, oz = pl.z - p.z;
       const f = ox * fx + oz * fz, l = ox * rx + oz * rz;
       // the footprint's half extents in the walker's frame (its forward and right half vectors projected), plus the
@@ -911,7 +907,7 @@ function createPedestrianSystem(network, { player, player2 = null, nearEdges, ne
         if (f + ef > 0 && l > -el && l < el && face < blockF) {
           block = i; blockF = Math.max(0.3, face); blockKind = 2; blockFacing = false;
           blockV = pl.vx * fx + pl.vz * fz;
-          blockWide = plMode !== 'person';
+          blockWide = mode !== 'person';
         }
       }
     }
@@ -1032,7 +1028,7 @@ function createPedestrianSystem(network, { player, player2 = null, nearEdges, ne
     const along = (ox * vz - vx * oz) / denom; // where along the track it crosses it
     return time > -0.5 && time < 4 && along > -pl.halfL - 1 && along < p.len + pl.halfL + 1;
   }
-  const playerComing = (p) => (pedRange > 0 && vehicleComing(p, player)) || (strikes2 && vehicleComing(p, player2));
+  const playerComing = (p) => pedRange > 0 && vehicleComing(p, player);
 
   // Lamp: level crossings (railways.js, handed on by traffic.js). A sidewalk alongside a street over the tracks passes
   // each crossing at `t` along it; while its lamps flash, walkers wait at its gate (c.D short of the tracks) and anyone
@@ -1235,7 +1231,7 @@ function createPedestrianSystem(network, { player, player2 = null, nearEdges, ne
     }
     if (!p.node && rails.length) room = Math.min(room, railRoom(p));
     if (avoiding) room = Math.min(room, Math.max(0, (p.avoidT - p.t) * p.dir));
-    // Keep out of other people's way (and the players'), except escaping a vehicle or queuing at the curb (the queue
+    // Keep out of other people's way (and the player's), except escaping a vehicle or queuing at the curb (the queue
     // keeps its own spacing)
     if (!avoiding && !dodging && !diving && vMax > 0 && !(p.node && curbProgress(p) <= KERB + 0.5)) {
       // (beyond 70 m, a third of them a frame, holding the room they found, less the ground covered since)
@@ -1407,8 +1403,7 @@ function createPedestrianSystem(network, { player, player2 = null, nearEdges, ne
   }
 
   // Struck by the player: anyone inside the car's or bike's outline while it moves faster than a walk goes limp,
-  // flung along with it, up and a little aside, spinning; a body already down is knocked on again. Player 2's car or
-  // bike in split screen too (`player` is then player2)
+  // flung along with it, up and a little aside, spinning; a body already down is knocked on again
   const HIT_SPEED = 2.5;
   let onHit = null;
   function strike(p, player) {
@@ -1431,7 +1426,7 @@ function createPedestrianSystem(network, { player, player2 = null, nearEdges, ne
       p.ragdoll = true;
       p.shout = -1;
     }
-    onHit?.(p.x, p.z, speed, player.who || 0);
+    onHit?.(p.x, p.z, speed);
   }
 
   // Hit by something the player's car sent flying (a curb cart, a trash can...: knockdowns.js) at (x, y, z) going
@@ -1577,14 +1572,13 @@ function createPedestrianSystem(network, { player, player2 = null, nearEdges, ne
     // the walker already has an umbrella in it.
     const right = p.trail && p.route?.b2b && !(LIFE.rain && p.umbrella);
     p.rig.leash = p.dog && !diving ? (right ? -1 : 1) : 0;
-    p.nearFeet = distSq < 32 * 32 || (player2?.active && (p.x - player2.x) ** 2 + (p.z - player2.z) ** 2 < 32 * 32);
+    p.nearFeet = distSq < 32 * 32;
     p.rig.update(dt, p.x, p.z, heading, pedGround, p, 0, draw, diving ? diveTime : -1);
     if (p.dog) {
       dogOwner = p;
-      const d2 = player2?.active ? Math.min(distSq, (p.x - player2.x) ** 2 + (p.z - player2.z) ** 2) : distSq;
-      const near = draw && d2 < DOG_RANGE * DOG_RANGE;
+      const near = draw && distSq < DOG_RANGE * DOG_RANGE;
       dogs.step(p.dog, dt, p.x, p.z, p.ux * p.dir, p.uz * p.dir, dogGround, near,
-        near ? p.rig.handAt(right ? 1 : 0, leashHand) : null, right ? -1 : 1, Math.sqrt(d2));
+        near ? p.rig.handAt(right ? 1 : 0, leashHand) : null, right ? -1 : 1, Math.sqrt(distSq));
     }
     if (!draw) return;
     if (p.hold > 0.6) umbrellas.add(p.rig.handAt(1, handPos), p.x, p.z, hash(p.rig.seed, 14));
@@ -1601,7 +1595,6 @@ function createPedestrianSystem(network, { player, player2 = null, nearEdges, ne
     // (anywhere on the town's ground: it runs well below the old street level at 0 by the river)
     pedRange = player.active && (activeMode === 'car' || activeMode === 'cyclist')
       ? Math.sqrt(player.vx * player.vx + player.vz * player.vz) * PED_LOOKAHEAD + player.halfL + 6 : 0;
-    strikes2 = Boolean(player2?.active && (player2.mode === 'car' || player2.mode === 'cyclist'));
     rebuildGrid();
 
     for (const n of walkedNodes) n.walkers.length = 0;
@@ -1704,7 +1697,6 @@ function createPedestrianSystem(network, { player, player2 = null, nearEdges, ne
       const p = peds[i];
       if (!p.placed) continue;
       if (pedRange) strike(p, player);
-      if (strikes2) strike(p, player2);
       if (!p.ragdoll && !p.seat) { react(p); avoidPlayer(p); }
     }
     meet(dt);

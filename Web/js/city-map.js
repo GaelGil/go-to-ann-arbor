@@ -1578,88 +1578,77 @@ class CityMapSystem {
       this.renderFullMap();
     } else {
       this.renderMinimap();
-      for (const r of this.radars || []) this.renderMinimap(r);
     }
   }
 
-  // The GPS route along the streets for a player at (x, z) (`r`: this map, or another player's radar): found again
-  // when the waypoint changes or the player has gone 15 m from where it was last found, from the player otherwise
-  routeFor(r, x, z) {
-    const c = r.route;
+  // The GPS route along the streets for the player at (x, z): found again when the waypoint changes or the player has
+  // gone 15 m from where it was last found, from the player otherwise
+  routeFor(x, z) {
+    const c = this.route;
     if (c && c.waypoint === this.waypoint && Math.hypot(x - c.x, z - c.z) < 15) {
       c.pts[0].x = x;
       c.pts[0].z = z;
       return c.pts;
     }
-    r.route = { waypoint: this.waypoint, x, z, pts: findRoute(x, z, this.waypoint.x, this.waypoint.z) };
-    return r.route.pts;
-  }
-
-  // Lamp: another player's radar (split screen, split-screen.js): its own canvas and street label, centred on their
-  // player and turned with their camera. Answers a function that takes it away.
-  addRadar(canvas, streetEl, controllerManager, cameraSystem) {
-    const r = { miniCanvas: canvas, miniCtx: canvas.getContext('2d'), elMiniStreet: streetEl, miniStreetText: '',
-      miniScale: RADAR_SCALE, miniCache: null, controllerManager, cameraSystem };
-    (this.radars ||= []).push(r);
-    return () => { this.radars = this.radars.filter((x) => x !== r); };
+    this.route = { waypoint: this.waypoint, x, z, pts: findRoute(x, z, this.waypoint.x, this.waypoint.z) };
+    return this.route.pts;
   }
 
   // =========================================================================
   // 1. LIVE MINIMAP (BOTTOM-LEFT HUD)
   // =========================================================================
-  // `r` is the radar: this map's own, or another player's (addRadar)
-  renderMinimap(r = this) {
-    if (!r.miniCtx || !r.miniCanvas) return;
+  renderMinimap() {
+    if (!this.miniCtx || !this.miniCanvas) return;
     // Nothing to draw while the radar is hidden (narrow screens, clean view)
     // (its size kept by a ResizeObserver where there is one, rather than read from the layout each frame, which made
     // the page lay itself out again mid-frame; a hidden radar is 0 by 0)
-    if (!r.miniSize) {
-      r.miniSize = { w: r.miniCanvas.clientWidth, h: r.miniCanvas.clientHeight, watched: typeof ResizeObserver === 'function' };
-      if (r.miniSize.watched) {
+    if (!this.miniSize) {
+      this.miniSize = { w: this.miniCanvas.clientWidth, h: this.miniCanvas.clientHeight, watched: typeof ResizeObserver === 'function' };
+      if (this.miniSize.watched) {
         new ResizeObserver(() => {
-          r.miniSize.w = r.miniCanvas.clientWidth;
-          r.miniSize.h = r.miniCanvas.clientHeight;
-        }).observe(r.miniCanvas);
+          this.miniSize.w = this.miniCanvas.clientWidth;
+          this.miniSize.h = this.miniCanvas.clientHeight;
+        }).observe(this.miniCanvas);
       }
     }
-    if (!r.miniSize.watched) {
-      r.miniSize.w = r.miniCanvas.offsetParent ? r.miniCanvas.clientWidth : 0;
-      r.miniSize.h = r.miniCanvas.clientHeight;
+    if (!this.miniSize.watched) {
+      this.miniSize.w = this.miniCanvas.offsetParent ? this.miniCanvas.clientWidth : 0;
+      this.miniSize.h = this.miniCanvas.clientHeight;
     }
-    const ent = r.controllerManager.getActiveEntity();
-    const cockpit = r.controllerManager.viewInside && ent.cockpit;
-    if (!r.miniSize.w || !r.miniSize.h || document.body.classList.contains('hud-minimized')) {
+    const ent = this.controllerManager.getActiveEntity();
+    const cockpit = this.controllerManager.viewInside && ent.cockpit;
+    if (!this.miniSize.w || !this.miniSize.h || document.body.classList.contains('hud-minimized')) {
       if (cockpit) cockpit.radar(null);
       return;
     }
-    const ctx = r.miniCtx;
+    const ctx = this.miniCtx;
     // Radar size in CSS pixels, backed at the device pixel ratio (crisp street names on HiDPI screens)
-    const w = r.miniSize.w;
-    const h = r.miniSize.h;
+    const w = this.miniSize.w;
+    const h = this.miniSize.h;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const bw = Math.round(w * dpr);
     const bh = Math.round(h * dpr);
-    if (r.miniCanvas.width !== bw || r.miniCanvas.height !== bh) {
-      r.miniCanvas.width = bw;
-      r.miniCanvas.height = bh;
-      r.miniCache = null;
+    if (this.miniCanvas.width !== bw || this.miniCanvas.height !== bh) {
+      this.miniCanvas.width = bw;
+      this.miniCanvas.height = bh;
+      this.miniCache = null;
     }
 
     const px = ent.position.x;
     const pz = ent.position.z;
     // Ground-level radar shows ~800 m of the city; it zooms out as the camera climbs (helicopter)
     const target = Math.max(0.05, RADAR_SCALE / (1 + Math.max(0, ent.position.y - groundHeight(ent.position.x, ent.position.z) - 25) / 180));
-    r.miniScale += (target - r.miniScale) * 0.08;
-    const scale = r.miniScale;
+    this.miniScale += (target - this.miniScale) * 0.08;
+    const scale = this.miniScale;
 
     // the street under the player, looked up four times a second
     const now = performance.now();
-    if (r.elMiniStreet && !(now < r.miniLabelAt)) {
-      r.miniLabelAt = now + 250;
+    if (this.elMiniStreet && !(now < this.miniLabelAt)) {
+      this.miniLabelAt = now + 250;
       const label = getLocationLabel(px, pz);
-      if (label !== r.miniStreetText) {
-        r.miniStreetText = label;
-        r.elMiniStreet.textContent = label;
+      if (label !== this.miniStreetText) {
+        this.miniStreetText = label;
+        this.elMiniStreet.textContent = label;
       }
     }
 
@@ -1667,13 +1656,13 @@ class CityMapSystem {
     // edge or the zoom drifts (or the buildings arrive)
     const fp = footprintLayers(this.allBlocks);
     const version = fp ? fp.version : 0;
-    const bikeView = r.controllerManager.activeMode === 'cyclist';
-    let c = r.miniCache;
+    const bikeView = this.controllerManager.activeMode === 'cyclist';
+    let c = this.miniCache;
     if (!c || c.version !== version || c.bike !== bikeView || Math.abs(scale / c.s - 1) > 0.12 ||
       Math.abs(px - c.cx) > w / c.s - w / (2 * scale) - 8 / scale ||
       Math.abs(pz - c.cz) > h / c.s - h / (2 * scale) - 8 / scale) {
       if (!c) {
-        c = r.miniCache = { canvas: document.createElement('canvas') };
+        c = this.miniCache = { canvas: document.createElement('canvas') };
         c.canvas.width = bw * 2;
         c.canvas.height = bh * 2;
         c.ctx = c.canvas.getContext('2d');
@@ -1722,7 +1711,7 @@ class CityMapSystem {
     if (this.waypoint) {
       const wx = toX(this.waypoint.x);
       const wy = toY(this.waypoint.z);
-      drawRoute(ctx, this.routeFor(r, px, pz), toX, toY, 3);
+      drawRoute(ctx, this.routeFor(px, pz), toX, toY, 3);
       drawWaypoint(ctx, wx, wy, 4.5);
     }
 
@@ -1767,17 +1756,17 @@ class CityMapSystem {
 
 
     // Camera FOV Cone & Player Arrow at center (0, 0)
-    const look = r.cameraSystem.currentLookAt, from = r.cameraSystem.currentPos;
+    const look = this.cameraSystem.currentLookAt, from = this.cameraSystem.currentPos;
     const camAngle = Math.atan2(look.x - from.x, look.z - from.z);
 
     ctx.save();
     ctx.rotate(-camAngle + Math.PI);
-    if (!r.miniGrad) {
-      r.miniGrad = ctx.createRadialGradient(0, 0, 2, 0, 0, 58);
-      r.miniGrad.addColorStop(0, 'rgba(255, 255, 255, 0.3)');
-      r.miniGrad.addColorStop(1, 'rgba(255, 255, 255, 0.0)');
+    if (!this.miniGrad) {
+      this.miniGrad = ctx.createRadialGradient(0, 0, 2, 0, 0, 58);
+      this.miniGrad.addColorStop(0, 'rgba(255, 255, 255, 0.3)');
+      this.miniGrad.addColorStop(1, 'rgba(255, 255, 255, 0.0)');
     }
-    ctx.fillStyle = r.miniGrad;
+    ctx.fillStyle = this.miniGrad;
     ctx.beginPath();
     ctx.moveTo(0, 0);
     ctx.arc(0, 0, 58, -Math.PI * 0.72, -Math.PI * 0.28);
@@ -1792,7 +1781,7 @@ class CityMapSystem {
     ctx.restore();
 
     ctx.restore();
-    if (cockpit) cockpit.radar(r.miniCanvas, now);
+    if (cockpit) cockpit.radar(this.miniCanvas, now);
   }
 
   // =========================================================================
@@ -1875,7 +1864,7 @@ class CityMapSystem {
     if (this.waypoint) {
       const wx = toX(this.waypoint.x);
       const wy = toY(this.waypoint.z);
-      drawRoute(ctx, this.routeFor(this, ent.position.x, ent.position.z), toX, toY, 4);
+      drawRoute(ctx, this.routeFor(ent.position.x, ent.position.z), toX, toY, 4);
       drawWaypoint(ctx, wx, wy, 7);
     }
 

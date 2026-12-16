@@ -1,4 +1,4 @@
-// Where the sun's shadows aren't drawn (an Xbox, split screen), what keeps the city from looking flat: a soft dark
+// Where the sun's shadows aren't drawn (an Xbox), what keeps the city from looking flat: a soft dark
 // blob under each tree, bench, lamp post, bin, hydrant and person near the view (one instanced mesh),
 // and a darker band on the ground along the foot of each building. Two draws in
 // all, laid out again when the view has moved REFRESH m, the people every frame. The cars (parked too) and the player
@@ -59,7 +59,7 @@ function createGroundShade(group, { colliders, peds, near = null }) {
   const lift = (x, z) => groundHeight(x, z) + (blockAt(x, z) ? 0.185 : 0.02);
 
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
-  let still = 0, cx = Infinity, cz = Infinity, c2x = Infinity, c2z = Infinity, seenLength = -1, laid = false;
+  let still = 0, cx = Infinity, cz = Infinity, seenLength = -1, laid = false;
   // a building's band quads (12 floats of corners each), made once: the walls and the ground by them don't move
   const bands = new Map();
   function bandOf(col) {
@@ -89,9 +89,9 @@ function createGroundShade(group, { colliders, peds, near = null }) {
     mesh.setMatrixAt(i, m.compose(p, q, s));
   }
 
-  // the still things and the buildings, near (x, z) and, in split screen, near the second view's (x2, z2)
-  function layOut(x, z, x2, z2) {
-    cx = x; cz = z; c2x = x2; c2z = z2; seenLength = colliders.length;
+  // the still things and the buildings near (x, z)
+  function layOut(x, z) {
+    cx = x; cz = z; seenLength = colliders.length;
     let n = 0, quads = 0;
     const r2 = REACH * REACH;
     const visit = (col) => {
@@ -118,9 +118,8 @@ function createGroundShade(group, { colliders, peds, near = null }) {
     };
     if (near) {
       for (const col of near(x, z, REACH)) if (within(col, x, z)) visit(col);
-      if (Number.isFinite(x2)) for (const col of near(x2, z2, REACH)) if (within(col, x2, z2) && !within(col, x, z)) visit(col);
     } else {
-      for (const col of colliders) if (within(col, x, z) || within(col, x2, z2)) visit(col);
+      for (const col of colliders) if (within(col, x, z)) visit(col);
     }
     still = n;
     laid = true;
@@ -136,19 +135,17 @@ function createGroundShade(group, { colliders, peds, near = null }) {
     band.material.side = THREE.DoubleSide;
   }
 
-  function update(camera, on, camera2 = null) {
+  function update(camera, on) {
     group.visible = on;
     if (!on) { cx = Infinity; return; }
     const { x, z } = camera.position;
-    const x2 = camera2 ? camera2.position.x : Infinity, z2 = camera2 ? camera2.position.z : Infinity;
-    const moved = (x - cx) ** 2 + (z - cz) ** 2 > REFRESH * REFRESH
-      || (camera2 ? !((x2 - c2x) ** 2 + (z2 - c2z) ** 2 <= REFRESH * REFRESH) : c2x !== Infinity);
-    if (moved || Math.abs(colliders.length - seenLength) > 20) layOut(x, z, x2, z2);
+    const moved = (x - cx) ** 2 + (z - cz) ** 2 > REFRESH * REFRESH;
+    if (moved || Math.abs(colliders.length - seenLength) > 20) layOut(x, z);
     // the people, where they are now
     let n = still;
     if (peds) for (const pd of peds) {
       if (!pd.placed || n >= MAX_ROUND) continue;
-      if ((pd.x - x) ** 2 + (pd.z - z) ** 2 > 70 * 70 && !((pd.x - x2) ** 2 + (pd.z - z2) ** 2 <= 70 * 70)) continue;
+      if ((pd.x - x) ** 2 + (pd.z - z) ** 2 > 70 * 70) continue;
       blob(round, n++, pd.x, lift(pd.x, pd.z), pd.z, 0.9, 0.9, 0);
     }
     round.count = n;

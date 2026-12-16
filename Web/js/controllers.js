@@ -233,7 +233,7 @@ const CAR_HANDLING = {
 // the electric kinds (audio-sources.js gives them a motor's whine, not an engine)
 const ELECTRIC_CARS = new Set(['evsedan', 'evhatch', 'evsuv', 'evpickup', 'wedgetruck']);
 const MACHINE_BOX = { dumptruck: [1.3, 4.6], excavator: [1.45, 2.4], stairtruck: [1.25, 5.3], fueltruck: GROUND.fueltruck.box, tug: GROUND.tug.box };
-let paintSlots = 0; // each player's car materials their own (createCarEntity)
+let paintSlots = 0; // each controller manager's car materials its own (createCarEntity)
 const MACHINES = { dumptruck: 'Dump Truck', excavator: 'Excavator', stairtruck: 'Airstairs', fueltruck: 'Fuel Truck', tug: 'Baggage Tug' };
 // How fast each kind goes backwards (m/s), where that isn't a car's reverse gear (CAR_DRIVE): a motorbike has none and
 // is walked back astride it, a bicycle or a scooter is pushed back on foot, a hoverboard tilts back gently, the trucks
@@ -291,7 +291,7 @@ const EARBUD_GEO = (() => {
   }
   return mergeGeometries(parts.map((g) => g.toNonIndexed()));
 })();
-// (this run of the code: a second player's manager made in it leaves the first one's pairs alone)
+// (this run of the code: a pair made in it is left alone, only a run before's taken away)
 const EARBUD_RUN = Math.random();
 function makeEarbuds(scene, who) {
   // the scene outlives a change to the code: take away the pair a previous run left in it
@@ -320,10 +320,9 @@ function placeOnHead(cap, rig, on) {
   // the world's matrices update only for its listed moving parts, so this updates its own
   cap.updateMatrixWorld(true);
 }
-// How far (m) from every player's view a way of getting around the player isn't in is still drawn: past that it's a
-// few pixels at most, and drawing it costs as much as drawing it close (update); and every player's view, for that
+// How far (m) from the player's view a way of getting around the player isn't in is still drawn: past that it's a
+// few pixels at most, and drawing it costs as much as drawing it close (update)
 const FAR_HIDDEN = { car: 400, cyclist: 250, helicopter: 700, kayak: 300 };
-const VIEWS = new Set();
 // The player's two-wheelers' shapes, by kind (createBikeEntity)
 const BIKE_SHAPES = new Map();
 // The walking camera, which the fall and the bus change for a while and give back
@@ -445,8 +444,8 @@ const HULL_LINE = [[1.08, -3.2], [1.08, 1.2], [0.72, 2.3], [0.12, 3.05], [-0.12,
 // Where the car's wheels touch, [across, along] in metres from its middle
 const CAR_CORNERS = [[0, 0], [-0.8, 1.35], [0.8, 1.35], [-0.8, -1.35], [0.8, -1.35]];
 
-// Both players and the streamed city use the same collider objects.
-// A per-player counter could mark a pole seen for the other player,
+// Every controller manager and the streamed city use the same collider
+// objects. A per-manager counter could mark a pole seen for another one,
 // or skip it on the first query after rebuilding the cells.
 let colliderQuery = 0;
 
@@ -1855,7 +1854,7 @@ class ThirdPersonControllerManager {
     });
     for (const x of gone) x.dispose();
     // The old chassis comes off with its lamps. The next chassis reparents the pair
-    // only if they were attached (lower tiers and the second player remove them).
+    // only if they were attached (lower tiers remove them).
     for (const spot of car.headLights || []) if (!spot.parent) spot.target.removeFromParent();
     for (const child of [...root.children]) root.remove(child);
     // what only a bike has goes with it, so a car after a bike neither leans like one nor throws its driver
@@ -3626,23 +3625,13 @@ class ThirdPersonControllerManager {
     this.coastEmpty(dt);
     this.driftBoats(dt, elapsed);
 
-    // what the player isn't in, far from every player's view, isn't drawn (the map's marker still says where it is);
-    // in split screen the other player may be near it
+    // what the player isn't in, far from their view, isn't drawn (the map's marker still says where it is)
     const focus = focusPos || this.getActiveEntity().position;
-    const view = (this._view ??= { x: 0, z: 0, at: 0 });
-    view.x = focus.x; view.z = focus.z; view.at = elapsed;
-    VIEWS.add(this);
     for (const key in FAR_HIDDEN) {
       const e = this.entities[key];
       if (!e?.mesh) continue;
-      let far = key !== this.activeMode;
-      for (const m of VIEWS) {
-        if (!far) break;
-        const v = m._view;
-        if (!v || Math.abs(v.at - elapsed) > 1) continue;
-        const r = FAR_HIDDEN[key], dx = e.position.x - v.x, dz = e.position.z - v.z;
-        if (dx * dx + dz * dz < r * r) far = false;
-      }
+      const r = FAR_HIDDEN[key], dx = e.position.x - focus.x, dz = e.position.z - focus.z;
+      const far = key !== this.activeMode && dx * dx + dz * dz >= r * r;
       if (far && e.mesh.visible) { e.mesh.visible = false; e._farHidden = true; }
       else if (!far && e._farHidden) { e.mesh.visible = true; e._farHidden = false; }
     }
@@ -4783,7 +4772,7 @@ class ThirdPersonControllerManager {
         c.pitchVel += 1.4 * s;
         c.thumps = (c.thumps || 0) + 1;
         if (this.activeMode === 'car') {
-          rumble(this.padIndex ?? 0, Math.min(1, 0.3 + 0.5 * s), Math.min(1, 0.35 + 0.45 * s), 0.12);
+          rumble(0, Math.min(1, 0.3 + 0.5 * s), Math.min(1, 0.35 + 0.45 * s), 0.12);
           this.jolt = Math.max(this.jolt || 0, 0.15 * s);
         }
       }
@@ -4821,7 +4810,7 @@ class ThirdPersonControllerManager {
         c.nosFlames.userData.pop(kind.size * (0.75 + Math.random() * 0.45));
         c.pops = (c.pops || 0) + 1;
         c.popRowdy = kind.rowdy;
-        if (c === this.entities.car && this.activeMode === 'car') rumble(this.padIndex ?? 0, kind.rowdy ? 0.22 : 0.12, kind.rowdy ? 0.35 : 0.22, 0.05);
+        if (c === this.entities.car && this.activeMode === 'car') rumble(0, kind.rowdy ? 0.22 : 0.12, kind.rowdy ? 0.35 : 0.22, 0.05);
       }
       c.sinceHard = throttle > 0.6 ? 0 : (c.sinceHard ?? 9) + dt;
       c.popHeld = throttle > 0.6 ? (c.popHeld || 0) + dt : c.sinceHard < 0.25 ? c.popHeld || 0 : 0;

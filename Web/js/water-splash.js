@@ -214,18 +214,18 @@ function createWaterSplash(scene) {
   // Sample both blade tips in world space. With a little hysteresis,
   // each crossing sheds a fan, then a rapidly dwindling line of drops
   // leaving the lifted blade. Use the same pool as the rapids.
-  const tips = Array.from({ length: 4 }, () => ({
+  const tips = Array.from({ length: 2 }, () => ({
     last: new THREE.Vector3(), ready: false, wet: false, film: 0, carry: 0
   }));
   const tip = new THREE.Vector3(), speed = new THREE.Vector3();
   let seed = 7948;
   const toss = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
-  function paddle(k, dt, slot) {
+  function paddle(k, dt) {
     if (dt <= 0) return;
     const pole = k?.boat === 'kayak' && !k.beached && k.strokeAmp > .02 ? k.paddle : null;
     if (pole) pole.updateWorldMatrix(true, false);
     for (let i = 0; i < 2; i++) {
-      const a = tips[slot * 2 + i];
+      const a = tips[i];
       if (!pole) { a.ready = false; continue; }
       tip.set(i ? 1.24 : -1.24, 0, .01).applyMatrix4(pole.matrixWorld);
       speed.subVectors(tip, a.last).multiplyScalar(1 / dt);

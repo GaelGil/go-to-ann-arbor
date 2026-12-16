@@ -199,16 +199,14 @@ for (const forceWebGL of [true, false]) {
   const near = new THREE.Vector3(30, 1, 22), far = new THREE.Vector3(120, 1, 20);
   const plants = scene.getObjectByName('ResidentialGardens').children;
   common('Perennials', plants);
-  garden.update(near, null);
+  garden.update(near);
   await new Promise(resolve => setImmediate(resolve));
-  garden.update(near, null);
+  garden.update(near);
   const total = garden.beds.length;
   assert.ok(total > 0);
-  garden.update(near, near);
+  garden.update(near);
   assert.equal(garden.beds.length, total);
-  garden.update(far, near);
-  assert.equal(garden.beds.length, total);
-  garden.update(far, null);
+  garden.update(far);
   assert.equal(garden.beds.length, 0);
   garden.dispose();
 

@@ -26,7 +26,7 @@ const TIERS = {
   // drawn at 1536x864, under half the cars and people, and less drawn far off
   slow: { name: 'slow', stream: 750, keepBeyond: 200, ground: 0.2, shadows: false, groundShade: true, spreadLoads: true, warmReach: 600, landmarkReach: 1400, bloom: false, antialias: false, scale: 0.8, traffic: 0.4, people: 0.3, farCut: 0.45, outskirts: true },
   // the Xbox's web view: the phone's city, drawn nearer still (its GPU takes about a twentieth of what a Mac draws of
-  // the whole city, and split screen draws it twice), the hills' ground cut to follow them within 35 cm rather than
+  // the whole city), the hills' ground cut to follow them within 35 cm rather than
   // 10 (terrain.js: the ground was most of what's drawn), drawn at the full 1920x1080 (the frame isn't held up by its size, and 1440x810 stretched up looked soft); no sun shadows
   // (their two cascades drew the scene twice more, ~40% of a frame): soft blobs and bands on the ground instead
   // (ground-shade.js), and the countryside kept for the coarse ground under the city it brings
@@ -39,7 +39,7 @@ const TIERS = {
 // A phone or a tablet: an iPad says it's a Mac, but has a touch screen
 export const TOUCH_DEVICE = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent)
   || (/Mac/.test(navigator.platform) && navigator.maxTouchPoints > 1);
-// An Xbox: its browser is given far less memory than a Mac's, and split screen draws the city twice
+// An Xbox: its browser is given far less memory than a Mac's
 export const XBOX = /Xbox/i.test(navigator.userAgent) || device?.layout === 'xbox' || device?.controller === 'xbox';
 export const FIREFOX = /Firefox\//i.test(navigator.userAgent);
 

@@ -13,7 +13,6 @@ export function createLaneWear(network) {
 }
 
 // Mirror paint only moves in a car with the driver's camera selected.
-// One map even in split screen. Each half picks the nearer sample.
 const lines = hot(import.meta).keep('mirrorPaint', () => localSurface('Reflected road paint', SIDE));
 export const paintAt = xz => sampleSurface(lines, xz, SPAN, 19, 28);
 export function createMirrorPaint(road) {
@@ -21,8 +20,8 @@ export function createMirrorPaint(road) {
   const surface = moveSurface(lines, 12, road.userData.reflectedPaint);
   const at = cm => cm?.viewInside && cm.activeMode === 'car' && cm.entities.car.cockpit
     ? cm.entities.car.position : null;
-  return (first, second) => {
-    const a = at(first), b = at(second);
-    if (a || b) surface.update(a || b, a && b);
+  return (cm) => {
+    const a = at(cm);
+    if (a) surface.update(a);
   };
 }

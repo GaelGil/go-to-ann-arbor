@@ -1,6 +1,6 @@
 // Local contact under the weight-bearing part of each shoe. The gait
 // solver already knows when the heel comes up, when the toe leaves the
-// floor and where the next step lands. One draw for both players and
+// floor and where the next step lands. One draw for the player and
 // all the walkers around the camera, plus nearby seats on the same surface.
 import * as THREE from 'three/webgpu';
 import { attribute } from 'three/tsl';
@@ -98,14 +98,14 @@ export function createShoeContacts(scene) {
   const near = (p, eye) => (p.x - eye.x) ** 2 + (p.z - eye.z) ** 2;
   // The chase camera can sit several metres behind the walker.
   // Include their next footfall and the trail back towards the lens.
-  const focus = new THREE.Vector3(), focus2 = new THREE.Vector3();
+  const focus = new THREE.Vector3();
   function center(cm, eye, out) {
     const p = cm.entities.person.position;
     return cm.activeMode === 'person' && near(p, eye) < 256 ? out.copy(eye).lerp(p, .68) : eye;
   }
   // Reuse the collider grid only when the camera passes into new
-  // territory. Both views share the same knockdown records.
-  const seats = new Set(), last = { x: Infinity, z: 0 }, last2 = { x: Infinity, z: 0 };
+  // territory.
+  const seats = new Set(), last = { x: Infinity, z: 0 };
   function gather(cm, eye, pos) {
     pos.x = eye.x; pos.z = eye.z;
     for (const c of cm.nearColliders(pos.x, pos.z, 26)) {
@@ -113,29 +113,26 @@ export function createShoeContacts(scene) {
       if (k?.feet && (k.kind === 'bench' || k.kind === 'picnic')) seats.add(k);
     }
   }
-  function update(cm, two, people, eye, other, now) {
-    snow.begin(now, cityUniforms.uSnow.value, center(cm, eye, focus), two ? center(two, other, focus2) : null);
+  function update(cm, people, eye, now) {
+    snow.begin(now, cityUniforms.uSnow.value, center(cm, eye, focus));
     mesh.count = 0;
     player(cm);
-    if (two) player(two);
     for (const p of people) {
       if (!p.placed || p.ragdoll || (p.seat && (!p.posed || p.seat.baseY == null))) continue;
-      const r = Math.min(near(p, eye), other ? near(p, other) : Infinity);
+      const r = near(p, eye);
       if (r < REACH * REACH) {
         const fade = Math.min(1, (REACH * REACH - r) / 295);
         add(p.rig, fade, !!p.seat);
         if (p.dog?.active) paws(p.dog, fade);
       }
     }
-    if (near(eye, last) >= 16 || (other ? near(other, last2) >= 16 : last2.x !== Infinity)) {
+    if (near(eye, last) >= 16) {
       seats.clear();
       gather(cm, eye, last);
-      if (other) gather(cm, other, last2);
-      else last2.x = Infinity;
     }
     for (const item of seats) {
       if (item.down || item.loose) continue;
-      const r = Math.min(near(item, eye), other ? near(item, other) : Infinity);
+      const r = near(item, eye);
       if (r < 441) seatContacts(item, Math.min(1, (441 - r) / 272), stamp);
     }
     snow.end(now);

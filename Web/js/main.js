@@ -59,7 +59,6 @@ import { GolfPlay } from './golf-play.js';
 import { FishingPlay } from './fishing-play.js';
 import { HookGame } from './hook-game.js';
 import { GamepadControls } from './gamepad-controls.js';
-import { createSecondPlayer, createSplitView } from './split-screen.js';
 import { CameraSystem, nextFollowCamera } from './cameras.js';
 import { LightingSystem, sunTimes } from './lighting.js';
 import { createKnockdowns } from './knockdowns.js';
@@ -667,12 +666,12 @@ async function initApp() {
   const liveryPart = live.keep('gallupLivery', () => cityPart((g) => buildLivery(g)), { inputs: [heights], from: ['js/gallup-livery.js', 'js/gallup-docks.js', 'js/touring-kayak.js', 'js/watercraft.js', 'js/timber.js'] });
   for (const c of parkedCars.colliders) allColliders.push(c);
   // The boxes that come and go as the city streams (parked cars, trees) and the cars the player leaves, patched into
-  // each player's 48 m cells in place (controllers.js nearColliders): dropping the cells rebuilt them over every collider
+  // the player's 48 m cells in place (controllers.js nearColliders): dropping the cells rebuilt them over every collider
   // in the city on the next step, 5-9 ms on a Mac and tens on the Xbox, every few seconds of driving downtown. A box
   // taken out swaps places with the last in the list (the cells keep each box's order in `_order`, not its place),
   // and leaves the cells around it too (a parked car shoved since it was put in them). A box may come back later
   // (a parked car drawn again), so it's left as it is.
-  const colliderManagers = []; // the first player's, and the second's once split screen has started
+  const colliderManagers = []; // the player's (controllerManager, below)
   let colliderOrder = 1e9; // after every place in the list, which a full rebuild of the cells numbers from 0
   function addColliders(list) {
     for (const c of list) {
@@ -706,7 +705,7 @@ async function initApp() {
     }
   }
   // what moved in a way only its own code knows (a road work machine taken or left, everything put back by a reset):
-  // every player's cells built again on their next step
+  // the player's cells built again on their next step
   function dropColliderCells() {
     for (const cm of colliderManagers) cm._colliderCells = null;
   }
@@ -839,7 +838,7 @@ async function initApp() {
       addColliders(boxes(added));
     };
   }
-  // where the sun's shadows aren't drawn (an Xbox, split screen), soft shade on the ground under what stands there
+  // where the sun's shadows aren't drawn (an Xbox), soft shade on the ground under what stands there
   // and along the foot of the buildings (ground-shade.js)
   // (it looks round the view from the first player's collision cells, made below, rather than through every box in town)
   const groundShade = createGroundShade(new THREE.Group(), { colliders: allColliders, peds: trafficSystem.peds,
@@ -1529,11 +1528,10 @@ async function initApp() {
   controllerManager.onFelled = (kind) => trafficSystem.offence?.('fixture', kind);
   // someone knocked down by the player's car or bike: a thump there and a jolt in the hands
   const _thudAt = { x: 0, y: 0, z: 0 };
-  // (who: 0 the first player, 1 the second in split screen)
-  trafficSystem.setPedestrianHitListener?.((x, z, speed, who = 0) => {
+  trafficSystem.setPedestrianHitListener?.((x, z, speed) => {
     _thudAt.x = x; _thudAt.z = z; _thudAt.y = groundHeight(x, z) + 0.6;
     audioSystem.cue('thud', _thudAt, Math.min(1, 0.4 + speed / 20));
-    rumble(who, Math.min(1, 0.3 + speed / 25), Math.min(1, 0.2 + speed / 30), 0.25);
+    rumble(0, Math.min(1, 0.3 + speed / 25), Math.min(1, 0.2 + speed / 30), 0.25);
     log(`Knocked someone down at ${speed.toFixed(1)} m/s`);
   });
   // the player hit by a car, on foot or on the bike
@@ -1590,15 +1588,15 @@ async function initApp() {
     wrecks.push(p);
     log(`[crash] a ${taken.kind} in traffic wrecked at ${Math.round(dvCar * 2.237)} mph`);
   });
-  trafficSystem.setPlayerStruckListener?.((vx, vz, speed, type, who = 0) => {
-    const cm = who && split.second ? split.second.cm : controllerManager;
+  trafficSystem.setPlayerStruckListener?.((vx, vz, speed, type) => {
+    const cm = controllerManager;
     const at = cm.getActiveEntity().position;
     audioSystem.cue('thud', at, Math.min(1, 0.5 + speed / 20));
-    rumble(who, Math.min(1, 0.5 + speed / 20), Math.min(1, 0.4 + speed / 25), 0.35);
+    rumble(0, Math.min(1, 0.5 + speed / 20), Math.min(1, 0.4 + speed / 25), 0.35);
     if (type === 'cyclist') cm.throwRider(speed, vx, vz);
     else if (type === 'motorbike') cm.throwMotoRider(speed, vx * 0.6, vz * 0.6);
     else cm.knockDown(vx * 1.1, 1.5 + speed * 0.2, vz * 1.1, 0, 0.6);
-    log(`${who ? 'Player 2 hit' : 'Hit'} by a car at ${speed.toFixed(1)} m/s`);
+    log(`Hit by a car at ${speed.toFixed(1)} m/s`);
   });
   // pagehide also covers navigation away on mobile; preserve the context across back-forward cache restores.
   window.addEventListener('pagehide', (event) => {
@@ -1805,16 +1803,11 @@ async function initApp() {
     }
   });
   const carRadio = new CarRadio();
-  // split screen's state (see showSplit), here before anything that reads it
-  const split = { on: false, second: null, view: null, offered: false, kept: null, drawn: false };
-  const swingFoci = [null, null];
   // a swing's chain creaking on its hook at the end of its arc (audio-events.js creak)
   const swingCreak = (at, loud) => audioSystem?.cue('creak', at, loud);
-  // each camera as wide as what it draws into: the whole drawing, or a half of it side by side
+  // the camera as wide as what it draws into
   function fitCameras() {
-    const two = split.drawn;
-    cameraSystem.onResize(two ? stage.w / 2 : stage.w, stage.h, FILLS && !two);
-    split.second?.cs.onResize(stage.w / 2, stage.h);
+    cameraSystem.onResize(stage.w, stage.h, FILLS);
   }
 
   // The guide to each mode's controls, written once: the keys the city reads (by their codes, as controllers.js and the
@@ -2200,7 +2193,7 @@ async function initApp() {
   // A short line in the middle of the screen that fades by itself (CSS .notice)
   let noticeEl = null, noticeTimer = 0;
   // a green-brown wash over the view while the camera is under the river, darker toward the edges
-  let lastUnder = '0';
+  let lastUnder = 0;
   // the camera under the river's surface (the river's level runs on over the land beside it, so only where the river
   // really is: not in the stadium's bowl)
   const underAt = (cp) => {
@@ -2749,33 +2742,25 @@ async function initApp() {
   }
 
   // What stands in the road that traffic stops for rather than drives through (traffic.js setStillBodies): the vehicles
-  // the players aren't in (the car stepped out of, the bike or bicycle left, the helicopter set down), the second
-  // player's, and the cars the player left or a crash set rolling (parked-cars.js loose). Each with its position,
-  // heading and half sizes; traffic.js passes over the one the first player is in and those off the ground or far off.
+  // the player isn't in (the car stepped out of, the bike or bicycle left, the helicopter set down), and the cars the
+  // player left or a crash set rolling (parked-cars.js loose). Each with its position, heading and half sizes;
+  // traffic.js passes over the one the player is in and those off the ground or far off.
   const stillList = [], looseList = [];
   const bicycleBody = { position: null, heading: 0, boxW: 0.35, boxL: 0.95 };
   const heliBody = { position: null, heading: 0, boxW: 1.3, boxL: 4.2 };
-  const bicycle2 = { ...bicycleBody }, heli2 = { ...heliBody };
   const bodyOf = (e, box) => { box.position = e.position; box.heading = e.heading; return box; };
   function stillBodies() {
     stillList.length = 0;
-    const add = (cm, bike, heli) => {
-      const active = cm.getActiveEntity();
-      for (const [mode, e] of Object.entries(cm.entities)) {
-        if (e === active || mode === 'person' || mode === 'kayak' || !e?.position) continue;
-        stillList.push(mode === 'cyclist' ? bodyOf(e, bike) : mode === 'helicopter' ? bodyOf(e, heli) : e);
-      }
-    };
-    add(controllerManager, bicycleBody, heliBody);
+    const active = controllerManager.getActiveEntity();
+    for (const [mode, e] of Object.entries(controllerManager.entities)) {
+      if (e === active || mode === 'person' || mode === 'kayak' || !e?.position) continue;
+      stillList.push(mode === 'cyclist' ? bodyOf(e, bicycleBody) : mode === 'helicopter' ? bodyOf(e, heliBody) : e);
+    }
     // the trailer behind the player's semi or pickup, driven or left (controllers.js makeTrailer)
     if (controllerManager.entities.car.trailer?.placed) stillList.push(controllerManager.entities.car.trailer.body);
     // and the car on the tow truck's lift (special-vehicles.js)
     if (controllerManager.entities.car.lifted) stillList.push(controllerManager.entities.car.lifted.body);
     for (const l of truckRigs.loose) stillList.push(truckRigs.bodyOf(l));
-    if (split.drawn) {
-      // (what the second player is in or on now traffic sees as it does the first player: trafficSystem.update)
-      add(split.second.cm, bicycle2, heli2);
-    }
     // what's been knocked down and lies there (layDown)
     for (const b of lying) stillList.push(b);
     for (const c of parkedCars.loose?.(looseList) || []) {
@@ -2811,7 +2796,6 @@ async function initApp() {
     setRoadWeather(timeId === 'now' ? lightingSystem.weather : null);
     fallingLeaves.set(timeId === 'now' ? lightingSystem.weather : null);
     colorGrade.applyPreset(lightingSystem.lookId, lightingSystem.lookBlend, seconds);
-    split.view?.grade.applyPreset(lightingSystem.lookId, lightingSystem.lookBlend, seconds);
     timeButtons.forEach((btn) => {
       btn.classList.toggle('active', btn.getAttribute('data-time') === timeId);
     });
@@ -3502,8 +3486,7 @@ async function initApp() {
   // The shaders left for later, one at a time between frames: each takes the scene pass's target and every object
   // drawn unculled only while it's taken (compileAsync reads them at once, then waits for the GPU's compile)
   // (`detached`: objects made only to compile, in no scene: the cars a player might take, controllers.js)
-  // (`unshadowed`: the shaders as split screen draws them, without the sun's shadows: see warmSplit)
-  async function compileLater(jobs, { detached = false, what = 'far parts', unshadowed = false } = {}) {
+  async function compileLater(jobs, { detached = false, what = 'far parts' } = {}) {
     const began = performance.now();
     let count = 0;
     // one of each material and geometry layout (as warmAhead does): the objects that share one share its shader
@@ -3512,13 +3495,13 @@ async function initApp() {
       if (!object.parent && !detached) continue;
       if (object.isMesh && object.geometry?.attributes) {
         const key = object.userData.warmKey ??= warmKey(object);
-        if (seen.has(key) || (!detached && !unshadowed && warmSeen.has(key))) continue;
+        if (seen.has(key) || (!detached && warmSeen.has(key))) continue;
         seen.add(key);
-        if (!detached && !unshadowed) warmSeen.add(key);
+        if (!detached) warmSeen.add(key);
       }
       await nextTask();
       if (!object.parent && !detached) continue;
-      await warmObject(object, false, detached, unshadowed);
+      await warmObject(object, false, detached);
       if (detached) object.traverse((o) => o.geometry?.dispose());
       count++;
     }
@@ -3550,12 +3533,11 @@ async function initApp() {
   // the other build is still awaiting its nodes. Start each in a
   // separate task, like precompileShaders. Never hold temporary
   // visibility, material or target settings across a frame.
-  async function warmObject(object, reveal, detached = false, unshadowed = false) {
+  async function warmObject(object, reveal, detached = false) {
     const wasCulled = [];
     let casts = false;
     function submit(pass) {
       const visible = object.visible, override = scene.overrideMaterial;
-      const shadows = renderer.shadowMap.enabled;
       const target = renderer.getRenderTarget(), mrt = renderer.getMRT();
       try {
         if (reveal) object.visible = true;
@@ -3563,14 +3545,12 @@ async function initApp() {
           if (o.frustumCulled) { o.frustumCulled = false; wasCulled.push(o); }
           casts ||= o.castShadow;
         });
-        if (unshadowed) renderer.shadowMap.enabled = false;
         renderer.setRenderTarget(pass ? pass.target : scenePass.renderTarget);
         renderer.setMRT(pass ? null : sceneMRT);
         if (pass) scene.overrideMaterial = pass.material;
         return compileWhole(object, scene, pass?.camera);
       } finally {
         scene.overrideMaterial = override;
-        renderer.shadowMap.enabled = shadows;
         renderer.setMRT(mrt);
         renderer.setRenderTarget(target);
         object.visible = visible;
@@ -3579,9 +3559,9 @@ async function initApp() {
       }
     }
     try {
-      const shadowOnly = !detached && !unshadowed && !object.children.length && preparedColor.has(object.userData.warmKey);
+      const shadowOnly = !detached && !object.children.length && preparedColor.has(object.userData.warmKey);
       if (!shadowOnly) await submit(null);
-      if (!unshadowed && (shadowOnly || casts) && renderer.shadowMap.enabled) {
+      if ((shadowOnly || casts) && renderer.shadowMap.enabled) {
         if (!shadowOnly) await nextTask();
         const pass = sunShadowPass();
         if (pass && (detached || object.parent) && renderer.shadowMap.enabled) await submit(pass);
@@ -3647,7 +3627,7 @@ async function initApp() {
   // the police's record and pursuit, the cruisers' calls — is kept from the run before and times itself by it)
   let elapsed = trafficSystem.clock ?? 0;
   let frameCount = 0;
-  let checkTick = 0, wasSplit = false;
+  let checkTick = 0;
   const lastChecked = new THREE.Vector3(1e9, 0, 1e9);
   let fpsTimer = 0;
   let nextPlayerSave = 0;
@@ -3674,7 +3654,7 @@ async function initApp() {
   // logic and the drawing it hands the graphics (the profile above) over 50 ms, so it couldn't make 20 frames a second
   // however fast the screen. Judged by that work, never by frames a second, which a screen that refreshes 30 times a
   // second holds at 30 however little each frame takes. Only when it holds: most frames of two half-minutes running,
-  // once the city's in, with one view drawn and no map over it or recording. A phone, an Xbox and the slow city
+  // once the city's in, with no map over it or recording. A phone, an Xbox and the slow city
   // itself are left as they are.
   // The mark is a measurement, not a verdict: it lapses after a week (device-tier.js), Reset game clears it, it steps
   // down one tier at a time (full to light, then light to slow), and a lighter city started by it that runs with
@@ -3684,7 +3664,7 @@ async function initApp() {
   const slowWatch = { t: 0, n: 0, over: 0, easy: 0, work: 0, windows: 0, easyWindows: 0, told: false, marked: !!load('slowWork') };
   function watchWork(ms, rawDt) {
     if (slowWatch.told || qualityChoice() !== 'auto' || (TIER.name !== 'full' && TIER.name !== 'light' && !(TIER.name === 'slow' && slowWatch.marked))) return;
-    if (liveRuns.n > 1 || elapsed < 45 || rawDt > 0.5 || document.hidden || split.drawn || mapSystem.isFullMapOpen || videoRecorder.recording) return;
+    if (liveRuns.n > 1 || elapsed < 45 || rawDt > 0.5 || document.hidden || mapSystem.isFullMapOpen || videoRecorder.recording) return;
     slowWatch.t += rawDt; slowWatch.n++; slowWatch.work += ms;
     if (ms > SLOW_WORK_MS) slowWatch.over++;
     if (ms < EASY_WORK_MS) slowWatch.easy++;
@@ -3703,56 +3683,6 @@ async function initApp() {
       log(`[tier] ${average.toFixed(1)} ms of work a frame on ${TIER.name}: the fuller city again from the next start`);
     }
     slowWatch.t = slowWatch.n = slowWatch.over = slowWatch.easy = slowWatch.work = 0;
-  }
-
-  // Split screen (split-screen.js): with a second controller connected, View on either controller puts that player in
-  // the right half and the first in the left, and back to one view again. It steps aside while only one controller is
-  // connected and comes back with the second. Kept through a change of the code (snapshot below).
-  const asController = () => { const on = input(); return on.kind === 'controller' ? on : { ...on, kind: 'controller' }; };
-  function splitNotice(lead) {
-    const key = label(BUTTON.VIEW, asController());
-    if (key) showNotice(`${lead}: press ${key} for split screen`, 3.5);
-  }
-  function joinSecondPlayer() {
-    if (split.second) return;
-    const cm = controllerManager;
-    split.second = createSecondPlayer({ scene, colliders: allColliders, beside: cm, map: mapSystem, kept: split.kept,
-      share: { knockdowns: cm.knockdowns, wireSparks: cm.wireSparks, parkedCars: cm.parkedCars, railways: cm.railways, potholes: cm.potholes, parking: cm.parking,
-        paved: cm.paved, pavilionTop: cm.pavilionTop, houseSteps: cm.houseSteps, onHouseStair: cm.onHouseStair, stairAt: cm.stairAt,
-        playTop: cm.playTop, swings: cm.swings, skatePark: cm.skatePark, bleachers: cm.bleachers, mtbTrails: cm.mtbTrails, bikeRoutes: cm.bikeRoutes, pools: cm.pools, riverScale: cm.riverScale,
-        // the humps' jolts and the road work's dirt pile to drive up (its machines are the first player's to take)
-        speedHumps: cm.speedHumps, roadWork: { pileTop: (x, z) => roadWork.pileTop(x, z), nearestMachine: () => null },
-        // the trailers' ramps and the rollbacks' beds to drive up (the rigs themselves are the first player's to take)
-        truckRigs: { rampTop: (x, z, y, wide) => truckRigs.rampTop(x, z, y, wide), nearest: () => null, emptyTrailer: () => null },
-        // (and the pieces a wall they hit throws, and its sound: wall-debris.js)
-        wallDebris: cm.wallDebris, onWallSmash: cm.onWallSmash } });
-    // the boxes that come and go as the city streams are patched into their cells too (addColliders)
-    colliderManagers.push(split.second.cm);
-    split.kept = null;
-    dynamicRoots.push(...Object.values(split.second.cm.entities).flatMap((e) => [e.mesh, e.helmet]).filter(Boolean));
-  }
-  // Split screen draws without the sun's shadows, which makes every shader in view anew: made in the background once a
-  // second controller connects, one of each between frames, so pressing View doesn't hold the game still while they
-  // compile in its first frame
-  function warmSplit() {
-    const meshes = [];
-    scene.traverseVisible((o) => { if (o.isMesh && o.geometry?.attributes.position && !o.userData.shadowProxy) meshes.push(o); });
-    compileLater([meshes], { what: 'split screen', unshadowed: true });
-  }
-  // Each half's camera as wide as its half; one view again, the first camera as wide as the screen
-  function showSplit(on) {
-    if (on === split.drawn) return;
-    split.drawn = on;
-    if (on) {
-      joinSecondPlayer();
-      split.view ??= createSplitView(renderer, { samples: QUALITY.antialias ? 4 : 0 });
-      split.view.grade.applyPreset(lightingSystem.lookId, lightingSystem.lookBlend);
-    }
-    fitCameras();
-    // each half draws everything again: no sun shadows while there are two (soft shade on the ground instead)
-    renderer.shadowMap.enabled = QUALITY.shadows && !on;
-    document.body.classList.toggle('split', on);
-    log(`[split] ${on ? 'two views side by side' : 'one view'}`);
   }
 
   let frameAt = 0; // (when the last frame began, by the clock: see rawDt)
@@ -3825,11 +3755,7 @@ async function initApp() {
     fishing.update(dt);
     hookGame.update(dt, cameraSystem.camera);
     // the playground swings: those ridden or still swinging, and the empty ones near a player swaying in the wind
-    if (controllerManager.swings) {
-      swingFoci[0] = controllerManager.entities.person.position;
-      swingFoci[1] = split.drawn ? split.second?.cm.entities.person.position : null;
-      controllerManager.swings.update(dt, swingFoci, swingCreak);
-    }
+    if (controllerManager.swings) controllerManager.swings.update(dt, controllerManager.entities.person.position, swingCreak);
     controllerManager.update(dt, elapsed, cameraSystem.initialized ? cameraSystem.currentPos : null);
     {
       const cm = controllerManager, look = cm.carLook;
@@ -3879,23 +3805,8 @@ async function initApp() {
     }
     cameraSystem.update(dt, elapsed);
     {
-      // a second controller: offered split screen once, and View on either controller turns it on and off
-      const two = Boolean(f.pads[1]?.connected);
-      // (View is split screen's while a second controller's in, not the toolbar's too: gamepad-controls.js)
-      gamepadControls.viewIsSplit = two;
-      if (two && !split.offered && !split.on) { split.offered = true; splitNotice('Second controller'); }
-      if (two && QUALITY.shadows && !split.warmed) { split.warmed = true; warmSplit(); }
-      if (two && ((f.pads[0].pressed | f.pads[1].pressed) & BUTTON.VIEW)) {
-        split.on = !split.on;
-        if (!split.on) splitNotice('One view');
-      }
-      showSplit(split.on && two);
-      if (split.drawn) split.second.update(dt, elapsed, f.pads[1], !mapSystem.isFullMapOpen);
-    }
-    {
-      const cm = controllerManager, other = split.drawn ? split.second.cm : null;
-      waterSplash.paddle(cm.activeMode === 'kayak' ? cm.entities.kayak : null, dt, 0);
-      waterSplash.paddle(other?.activeMode === 'kayak' ? other.entities.kayak : null, dt, 1);
+      const cm = controllerManager;
+      waterSplash.paddle(cm.activeMode === 'kayak' ? cm.entities.kayak : null, dt);
       waterSplash.update(dt, cameraSystem.camera);
     }
     tickRecording(rawDt);
@@ -3903,14 +3814,10 @@ async function initApp() {
     {
       const under = underAt(cameraSystem.camera.position);
       if (lightingSystem.uUnder) lightingSystem.uUnder.value = under;
-      // in split screen the tint over the half whose camera is under (each half's fog is set as it's drawn, below)
-      const under2 = split.drawn ? underAt(split.second.camera.position) : 0;
-      const shown = split.drawn ? `${under}${under2}` : `${under}`;
-      if (shown !== lastUnder) {
-        if (under !== +String(lastUnder)[0]) log(under ? '[underwater] the camera went under the river' : '[underwater] the camera came up');
-        lastUnder = shown;
-        underwaterEl.style.opacity = under || under2 ? '1' : '0';
-        underwaterEl.style.clipPath = !split.drawn || (under && under2) ? '' : under ? 'inset(0 50% 0 0)' : 'inset(0 0 0 50%)';
+      if (under !== lastUnder) {
+        log(under ? '[underwater] the camera went under the river' : '[underwater] the camera came up');
+        lastUnder = under;
+        underwaterEl.style.opacity = under ? '1' : '0';
       }
     }
     streetDetails.signalClock.value = elapsed;
@@ -3925,38 +3832,28 @@ async function initApp() {
       cameraSystem.currentPos,
       controllerManager.getActiveEntity(),
       controllerManager.activeMode,
-      cameraSystem.camera,
-      split.drawn ? split.second.camera : null,
-      split.drawn ? split.second.cm.getActiveEntity() : null,
-      split.drawn ? split.second.cm.activeMode : null
+      cameraSystem.camera
     );
-    const second = split.drawn ? split.second.cm : null;
-    mirrorPaint?.(controllerManager, second);
-    controllerManager.entities.car.cockpit?.mirrors.update(controllerManager, trafficSystem, second);
-    second?.entities.car.cockpit?.mirrors.update(second, trafficSystem, controllerManager);
+    mirrorPaint?.(controllerManager);
+    controllerManager.entities.car.cockpit?.mirrors.update(controllerManager, trafficSystem);
     if (cameraSystem.busFrame) cameraSystem.followBus();
-    if (split.drawn && split.second.cs.busFrame) split.second.cs.followBus();
-    shoeContacts?.update(controllerManager, split.drawn ? split.second.cm : null, trafficSystem.peds,
-      cameraSystem.currentPos, split.drawn ? split.second.camera.position : null, elapsed);
+    shoeContacts?.update(controllerManager, trafficSystem.peds, cameraSystem.currentPos, elapsed);
     mark('player & traffic');
     highwayTraffic.update(dt, cameraSystem.camera, controllerManager.getActiveEntity(), controllerManager.activeMode);
     arterialTraffic.update(dt, cameraSystem.camera, controllerManager.getActiveEntity());
     mark('highway');
     railways.update(dt, (at, hold, kind) => audioSystem.trainHorn(at, hold, kind), (crossings) => audioSystem.crossingBells(crossings),
       controllerManager.getActiveEntity().position);
-    // (in split screen the second player's camera too: parked-cars.js keeps the cells near either)
-    parkedCars.update(cameraSystem.camera, split.drawn ? split.second.camera : null);
-    truckRigs.showNear(cameraSystem.camera, split.drawn ? split.second.camera : null);
-    // (the cameras, so the work zones' town-wide meshes are hidden while no player is near one: road-work.js cull)
+    parkedCars.update(cameraSystem.camera);
+    truckRigs.showNear(cameraSystem.camera);
+    // (the camera, so the work zones' town-wide meshes are hidden while the player isn't near one: road-work.js cull)
     roadWork.update(dt, controllerManager.getActiveEntity(), controllerManager.activeMode, trafficSystem.cars, trafficSystem.buses,
-      [cameraSystem.camera, split.drawn ? split.second.camera : null]);
-    // the second player knocks the cones and drums over too (no time passes in this call: the first moved them on)
-    if (split.drawn) roadWork.update(0, split.second.cm.getActiveEntity(), split.second.cm.activeMode, [], []);
-    riverPeoplePart.made.update(dt, elapsed, cameraSystem.currentPos, split.drawn ? split.second.camera.position : null);
+      cameraSystem.camera);
+    riverPeoplePart.made.update(dt, elapsed, cameraSystem.currentPos);
     liveryPart.made.update(dt, elapsed, cameraSystem.currentPos,
       controllerManager.activeMode === 'person' ? controllerManager.entities.person.position : null);
     planesPart.made.update(dt, lightingSystem.lookId);
-    shopRoomsPart.made.update(dt, cameraSystem.currentPos, split.drawn ? split.second.camera.position : null, controllerManager, trafficSystem);
+    shopRoomsPart.made.update(dt, cameraSystem.currentPos, controllerManager, trafficSystem);
     { const pp = controllerManager.getActiveEntity().position; walkInsPart.made.update(dt, pp.x, pp.y, pp.z, controllerManager.activeMode === 'person'); }
     scootersPart.made.update(dt, cameraSystem.currentPos, controllerManager.getActiveEntity(), controllerManager.activeMode, rackCue);
     racksPart.made.update(dt, cameraSystem.currentPos, controllerManager.getActiveEntity(), controllerManager.activeMode, rackCue);
@@ -3974,8 +3871,6 @@ async function initApp() {
     mark('trains & parked');
     animalCtx.player = controllerManager.getActiveEntity();
     animalCtx.mode = controllerManager.activeMode;
-    animalCtx.player2 = split.drawn ? split.second.cm.getActiveEntity() : null;
-    animalCtx.mode2 = split.drawn ? split.second.cm.activeMode : null;
     animalCtx.look = lightingSystem.lookId;
     animalCtx.paddlers = riverPeoplePart.made.people || animalCtx.paddlers;
     // Lamp: no animals on the Xbox (their tree lookups stalled frames there by 100-170 ms; the person chose to do without)
@@ -4005,28 +3900,22 @@ async function initApp() {
     }
     if (outskirts.update) outskirts.update(elapsed);
     mark('misc');
-    {
-      // (in split screen round the second player's view too)
-      const two = split.drawn ? split.second.camera.position : null;
-      cityBlocks.update(cameraSystem.currentPos.x, cameraSystem.currentPos.z, false, two?.x, two?.z);
-    }
+    cityBlocks.update(cameraSystem.currentPos.x, cameraSystem.currentPos.z, false);
     // (the shops' pooled lights only with the clustered lighting: without it they were taken out of the scene)
     if (cityBlocks.updateLights && QUALITY.streetLights) cityBlocks.updateLights(cameraSystem.camera);
     mark('blocks');
-    // (the trees near the second player's camera too in split screen, each at the level of the nearer: trees.js)
-    if (streetDetails.update) streetDetails.update(cameraSystem.camera, split.drawn ? split.second.camera : null, dt);
-    groundShade.update(cameraSystem.camera, !renderer.shadowMap.enabled, split.drawn ? split.second.camera : null);
-    cartsPart.made.shade?.update(controllerManager, cameraSystem.camera.position, split.drawn ? split.second.camera.position : null);
+    if (streetDetails.update) streetDetails.update(cameraSystem.camera, dt);
+    groundShade.update(cameraSystem.camera, !renderer.shadowMap.enabled);
+    cartsPart.made.shade?.update(controllerManager, cameraSystem.camera.position);
     streetField?.update(cameraSystem.camera.position);
-    gardens?.update(cameraSystem.camera.position, split.drawn ? split.second.camera.position : null);
-    roots?.update(cameraSystem.camera.position, split.drawn ? split.second.camera.position : null);
-    laneWear?.update(cameraSystem.camera.position, split.drawn ? split.second.camera.position : null);
-    blades?.update(cameraSystem.camera.position, split.drawn ? split.second.camera.position : null);
+    gardens?.update(cameraSystem.camera.position);
+    roots?.update(cameraSystem.camera.position);
+    laneWear?.update(cameraSystem.camera.position);
+    blades?.update(cameraSystem.camera.position);
     parkedCars.shade(!renderer.shadowMap.enabled);
     mark('street details');
     lightingSystem.update(cameraSystem.currentPos);
     colorGrade.update();
-    split.view?.grade.update();
     // (the radar every other frame on the Xbox, where each redraw of it costs a few tenths of a millisecond)
     radarTick = !radarTick;
     mapSystem.setPursuer?.(trafficSystem.pursuer?.());
@@ -4058,18 +3947,15 @@ async function initApp() {
       const car = controllerManager.entities.car;
       const driving = controllerManager.activeMode === 'car' && car;
       audioSystem.tireSkid(driving ? car.skid || 0 : 0, driving ? Math.max(Math.abs(car.speed), car.spinSpeed || 0) : 0);
-      // a car's nitrous and its exhaust's pops, and either player's bottle filled under a gas station's canopy (controllers.js)
+      // a car's nitrous and its exhaust's pops, and its bottle filled under a gas station's canopy (controllers.js)
       audioSystem.ownCar(driving ? car : null);
-      for (const cm of [controllerManager, split.drawn ? split.second.cm : null]) {
-        const c = cm?.entities.car;
-        if (c?.nos) c.nos.pump = cm.activeMode === 'car' && insideCanopy(gasCanopies, c.position.x, c.position.z);
-      }
+      if (car?.nos) car.nos.pump = controllerManager.activeMode === 'car' && insideCanopy(gasCanopies, car.position.x, car.position.z);
       // the road under the wheels: brick, gravel, planks, wet roads' hiss, and the bicycle's gear changes
       audioSystem.ride(controllerManager.getActiveEntity(), controllerManager.activeMode);
     }
     mark('light, map, weather, sound');
     // on the Xbox, short of processor, the culling runs every third frame and the ground's streaming every fourth (each
-    // at once after a jump of the camera, and the culling every frame of a split screen, which culls twice a frame)
+    // at once after a jump of the camera)
     const camAt = cameraSystem.camera.position;
     const leapt = Math.abs(camAt.x - lastChecked.x) + Math.abs(camAt.z - lastChecked.z) > 40;
     checkTick++;
@@ -4078,19 +3964,17 @@ async function initApp() {
     const mapCovers = warmedUp && mapSystem.isFullMapOpen && mapOpenedAt != null && performance.now() - mapOpenedAt > 300 && !videoRecorder.recording;
     // the warm-up frame draws every chunk (below); a first frame without one culls as every later frame does
     const warmupFrame = !warmedUp && !warmStart && QUALITY.shadows && !XBOX;
-    if (!warmupFrame && !mapCovers && (!warmedUp || !XBOX || split.drawn || wasSplit || leapt || checkTick % 3 === 0)) {
+    if (!warmupFrame && !mapCovers && (!warmedUp || !XBOX || leapt || checkTick % 3 === 0)) {
       updateSceneCulling(camAt);
       lastChecked.copy(camAt);
     }
-    wasSplit = split.drawn;
     if (warmedUp && TIER.warmReach) warmAhead(elapsed);
-    // (the tiles wanted looked for every fourth frame on every device and in split screen: a player covers a few metres
-    // in four frames against 500 m tiles, and each look walks every tile of the town; at once after a leap)
+    // (the tiles wanted looked for every fourth frame on every device: a player covers a few metres in four frames
+    // against 500 m tiles, and each look walks every tile of the town; at once after a leap)
     if (TIER.stream && (!warmedUp || leapt || checkTick % 4 === 1)) {
       const { x, z } = cameraSystem.camera.position;
-      const two = split.drawn ? split.second.camera.position : null;
-      updateGroundStreaming(x, z, two?.x, two?.z);
-      houseStream?.update(x, z, two?.x, two?.z);
+      updateGroundStreaming(x, z);
+      houseStream?.update(x, z);
     } else if (TIER.stream) putStreamedGround(); // (the tiles waiting go in one a frame, between the Xbox's scans)
     // the far city's blocks give way to the detailed buildings and houses now drawn (far-city.js)
     farCityPart.made.update(rawDt, camAt, leapt && !warmupFrame);
@@ -4150,24 +4034,6 @@ async function initApp() {
     gpuTime.begin();
     if (mapCovers) {
       // (nothing drawn: see mapCovers)
-    } else if (split.drawn && warmedUp) {
-      // each half with what's near its own camera shown, the far chunks hidden from it (scene-culling.js), and its own
-      // rain or snow, murk under the river, airport and livery; the first player's come back with the next frame
-      const cam2 = split.second.camera;
-      split.view.render([
-        { scene, camera: cameraSystem.camera },
-        { scene, camera: cam2, before: () => {
-          updateSceneCulling(cam2.position);
-          moonPart.made.update(cam2);
-          starsPart.made.update(cam2, starsAt(cam2));
-          precipitation.update(cam2, elapsed);
-          if (lightingSystem.uUnder) lightingSystem.uUnder.value = underAt(cam2.position);
-          airportPart.made.update?.(0, cam2.position);
-          liveryPart.made.update(0, elapsed, cam2.position, null);
-        } }
-      ]);
-      moonPart.made.update(cameraSystem.camera);
-      starsPart.made.update(cameraSystem.camera, starsAt(cameraSystem.camera));
     } else renderPipeline.render();
     gpuTime.end();
     mark('render');
@@ -4271,7 +4137,6 @@ async function initApp() {
         }
         elLimit.classList.toggle('over', !!limit && mphExact > limit + 10);
       }
-      if (split.drawn) split.second.drawHud(topSpeedMph[split.second.cm.activeMode]);
       // a car's nitrous: what's left in its bottle, lit while it's open
       if (elNos) {
         const nos = dialMode === 'car' ? ent.nos : null;
@@ -4338,7 +4203,7 @@ async function initApp() {
     return { version: 2, activeMode: controllerManager.activeMode, entities, camera: cameraSystem.activePresetId,
              zoom: cameraSystem.zoomMultiplier, time: lightingSystem.activePresetId,
              map: mapSystem.isFullMapOpen, hudHidden: document.body.classList.contains('hud-minimized'),
-             split: { on: split.on, offered: split.offered, second: split.second?.snapshot() ?? null }, golf: golf.snapshot(), fishing: fishing.snapshot(),
+             golf: golf.snapshot(), fishing: fishing.snapshot(),
              // (a train the player has: where on its line, and how fast it's going)
              train: controllerManager.entities.car.train ? { ...controllerManager.carLook, v: controllerManager.entities.car.train.v } : null };
   }
@@ -4358,10 +4223,8 @@ async function initApp() {
     if (typeof state.hudHidden === 'boolean') hudChosen = true;
     if (typeof state.hudHidden === 'boolean' && hudToggleBtn && state.hudHidden !== document.body.classList.contains('hud-minimized')) hudToggleBtn.click();
     if (state.map === true) mapSystem.toggleFullMap(true);
-    // split screen as it was: the second player where they were, drawn again once the frame sees both controllers
     if (state.golf && controllerManager.activeMode === 'person') golf.restore(state.golf);
     if (state.fishing && controllerManager.activeMode === 'person') fishing.restore(state.fishing);
-    if (state.split) { split.on = state.split.on === true; split.offered = state.split.offered === true; split.kept = state.split.second; }
   }
 
   // sharp: drawing smaller never made frames faster here (the log showed it undone every time), it only blurred the city
@@ -4404,7 +4267,7 @@ async function initApp() {
     // more each run, until the browser runs out and the sound cuts out)
     dispose() {
       opening?.draws.dispose();
-      stopFilling?.(); shoeContacts?.dispose(); blades?.dispose(); gardens?.dispose(); audioSystem.dispose(); golf.dispose(); fishing.dispose(); hookGame.dispose(); groundShade.group.removeFromParent(); groundShade.dispose(); split.second?.dispose(); split.view?.dispose(); document.body.classList.remove('split');
+      stopFilling?.(); shoeContacts?.dispose(); blades?.dispose(); gardens?.dispose(); audioSystem.dispose(); golf.dispose(); fishing.dispose(); hookGame.dispose(); groundShade.group.removeFromParent(); groundShade.dispose();
       cameraSystem.release(); mapSystem.release(); renderPipeline.dispose(); colorGrade.dispose(); ssrPass?.dispose(); aoPass?.dispose(); scenePass.dispose(); } });
   container.appendChild(renderer.domElement);
 }

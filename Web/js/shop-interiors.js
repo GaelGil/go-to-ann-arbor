@@ -630,23 +630,21 @@ export function createShopInteriors(group) {
     return chosen.slice(0, Math.min(allow, BUDGET.each));
   }
 
-  function refresh(cx, cz, cx2, cz2) {
+  function refresh(px, pz) {
     const hour = shopHour(), shares = shopOpenShares(hour);
     const weekend = LIFE.weekday === 0 || LIFE.weekday === 6;
     near.length = 0;
     const seen = new Set();
-    for (const [px, pz] of cx2 == null ? [[cx, cz]] : [[cx, cz], [cx2, cz2]]) {
-      const gx = Math.floor(px / REACH), gz = Math.floor(pz / REACH);
-      for (let ix = gx - 1; ix <= gx + 1; ix++) for (let iz = gz - 1; iz <= gz + 1; iz++) {
-        for (const r of grid.get(ix + ',' + iz) || []) {
-          if (seen.has(r)) continue;
-          const dx = px - r.x, dz = pz - r.z, d = Math.hypot(dx, dz);
-          // (in reach, and seen from the street side of its wall)
-          if (d > REACH || dx * r.nx + dz * r.nz > 1.5) continue;
-          seen.add(r);
-          r.dist = d;
-          near.push(r);
-        }
+    const gx = Math.floor(px / REACH), gz = Math.floor(pz / REACH);
+    for (let ix = gx - 1; ix <= gx + 1; ix++) for (let iz = gz - 1; iz <= gz + 1; iz++) {
+      for (const r of grid.get(ix + ',' + iz) || []) {
+        if (seen.has(r)) continue;
+        const dx = px - r.x, dz = pz - r.z, d = Math.hypot(dx, dz);
+        // (in reach, and seen from the street side of its wall)
+        if (d > REACH || dx * r.nx + dz * r.nz > 1.5) continue;
+        seen.add(r);
+        r.dist = d;
+        near.push(r);
       }
     }
     near.sort((a, b) => a.dist - b.dist);
@@ -719,7 +717,7 @@ export function createShopInteriors(group) {
     shownCount = nPanes;
   }
 
-  function update(dt, cam, cam2 = null, cm, traffic) {
+  function update(dt, cam, cm, traffic) {
     if (!on) return;
     clock += dt;
     frame++;
@@ -730,19 +728,17 @@ export function createShopInteriors(group) {
     const moved = Math.hypot(cam.x - lastX, cam.z - lastZ);
     if (moved > 2.5 || hour !== lastHour || clock - lastAt > 2) {
       lastX = cam.x; lastZ = cam.z; lastHour = hour; lastAt = clock;
-      refresh(cam.x, cam.z, cam2 ? cam2.x : null, cam2 ? cam2.z : null);
+      refresh(cam.x, cam.z);
     }
     // A single shared world-space list covers all the displayed bays.
-    // Two distant cameras cannot share that short list.
     if (glassTraffic) {
-      glassTraffic.rows.count.value = shownCount && !cam2 && cm && traffic
-        ? glassTraffic.gather(cm, traffic, null, cam) : 0;
+      glassTraffic.rows.count.value = shownCount && cm && traffic
+        ? glassTraffic.gather(cm, traffic, cam) : 0;
     }
     crowd.begin();
     for (let i = 0; i < active.length; i++) {
       const p = active[i], r = p.room;
-      let d = Math.hypot(p.x - cam.x, p.z - cam.z);
-      if (cam2) d = Math.min(d, Math.hypot(p.x - cam2.x, p.z - cam2.z));
+      const d = Math.hypot(p.x - cam.x, p.z - cam.z);
       // (the far ones move a few times a second)
       if (d < 26 || (frame + i) % 5 === 0 || p.posed < 0) {
         const sp = p.spot;

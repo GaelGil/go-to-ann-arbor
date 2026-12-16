@@ -1,4 +1,4 @@
-// Coverage of traffic wear (R) and the gutter (G) near each player.
+// Coverage of traffic wear (R) and the gutter (G) near the player.
 // The paint network includes streets the traffic simulation can't use,
 // already accounting for opposing lanes, parking and bike lanes.
 // Eight fixed tiles in each direction, recycled at opposite edges.

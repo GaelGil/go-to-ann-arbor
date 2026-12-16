@@ -79,7 +79,7 @@ function screens(fine) {
 }
 
 // Two draws shared across all the nearby stops. The traffic system
-// already maintains a split-screen-aware list of views twice a second.
+// already maintains a list of views twice a second.
 export function shelterDraw(group, sites) {
   if (!sites.length) return null;
   const fine = TIER.name === 'full', display = shelterDisplay();

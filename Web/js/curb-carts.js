@@ -60,7 +60,7 @@ const hash = (x, z, k) => {
 };
 
 // Use the same short, soft footprint as the parked vehicles. One draw
-// for both routes and both players. A cart has no contact while airborne.
+// for both routes. A cart has no contact while airborne.
 function collectionShade(group) {
   const mat = drawOver(createContactShadowMaterial(), ROAD_LAYER_PULL.shade);
   const mesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), mat, 512);
@@ -71,15 +71,13 @@ function collectionShade(group) {
   group.add(mesh);
   const up = new THREE.Vector3(0, 1, 0), p = new THREE.Vector3(), scale = new THREE.Vector3();
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), tilt = new THREE.Quaternion();
-  const first = new THREE.Vector3(Infinity, 0, 0), other = new THREE.Vector3();
-  let split = false;
-  function collect(cm, eye, skip) {
+  const first = new THREE.Vector3(Infinity, 0, 0);
+  function collect(cm, eye) {
     for (const c of cm.nearColliders(eye.x, eye.z, 74)) {
       const k = c.knock;
       if (k?.kind !== 'cart' || k.down || mesh.count === mesh.instanceMatrix.count) continue;
       const { x, z, loose, last } = k, bag = k.r < .3;
-      if ((x - eye.x) ** 2 + (z - eye.z) ** 2 > 70 ** 2 ||
-        (skip && (x - skip.x) ** 2 + (z - skip.z) ** 2 <= 70 ** 2)) continue;
+      if ((x - eye.x) ** 2 + (z - eye.z) ** 2 > 70 ** 2) continue;
       const [dx, dz] = groundSlope(x, z, k.r);
       const yaw = loose ? Math.atan2(last[4], last[6]) : k.yaw;
       tilt.setFromUnitVectors(up, p.set(-dx, 1, -dz).normalize());
@@ -92,13 +90,11 @@ function collectionShade(group) {
   }
   return {
     invalidate() { first.x = Infinity; },
-    update(cm, eye, eye2) {
-      if (first.distanceToSquared(eye) < 36 && split === !!eye2 && (!eye2 || other.distanceToSquared(eye2) < 36)) return;
+    update(cm, eye) {
+      if (first.distanceToSquared(eye) < 36) return;
       first.copy(eye);
-      split = !!eye2;
       mesh.count = 0;
       collect(cm, first);
-      if (eye2) collect(cm, other.copy(eye2), first);
       mesh.visible = mesh.count > 0;
       if (mesh.visible) {
         mesh.instanceMatrix.clearUpdateRanges();

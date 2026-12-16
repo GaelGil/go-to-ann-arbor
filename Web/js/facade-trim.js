@@ -158,7 +158,7 @@ function tube() {
 export function facadeTrim(group, materials, flagRange, light) {
   const finish = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: .78 });
   // The surveyed walls are one-sided. Hide their fittings from the
-  // inside too, including in a cutaway or from the other split camera.
+  // inside too, including in a cutaway.
   // Recess the detail continuously before the 18 m stream margin.
   const plane = attribute('wallPlane', 'vec3');
   const range = light ? 95 : 135;
@@ -307,19 +307,17 @@ export function facadeTrim(group, materials, flagRange, light) {
     }
   }
   const walks = [];
-  function stream(nearby, x, z, x2, z2) {
+  function stream(nearby, x, z) {
     for (const mesh of pools) mesh.count = 0;
     walks.length = 0;
-    const two = Number.isFinite(x2) && Number.isFinite(z2);
     for (const b of nearby) {
       if (!b.frontages) continue;
       for (const f of b.frontages) {
-        let dist = distance(f, x, z);
-        if (two) dist = Math.min(dist, distance(f, x2, z2));
+        const dist = distance(f, x, z);
         if (dist >= range) continue;
         trimWall(f, materials[b.facade], b.facade);
         // Twice the refresh distance. Keep the walkable set small
-        // and available on either screen through a stream update.
+        // and available through a stream update.
         if (f.doors?.length && dist < 36) walks.push(f);
       }
     }

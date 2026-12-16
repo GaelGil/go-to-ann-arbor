@@ -123,7 +123,7 @@ let material, lengths, drops;
 const place = new THREE.Matrix4(), paint = new THREE.Color();
 
 // Keep only two batches per streamed neighbourhood. Cull individual
-// sections by either player's position. A house just across a cell
+// sections by the player's position. A house just across a cell
 // boundary keeps its detailing as the player walks round a corner.
 export function installGutters(group, rows, instanced, streamed) {
   if (!rows.length) return;
@@ -167,7 +167,7 @@ function pack({ values: v, flags, run, pipe }) {
   }
 }
 
-export function selectGutters(group, d, x, z, x2, z2) {
+export function selectGutters(group, d, x, z) {
   if (d > 163) return;
   const set = installed.get(group);
   if (!set) return;
@@ -176,8 +176,7 @@ export function selectGutters(group, d, x, z, x2, z2) {
   for (let i = 0, o = 0; i < flags.length; ++i, o += STRIDE) {
     const px = values[o], pz = values[o + 2];
     const radius = (flags[i] ? 103 : 92) + values[o + 5] * .5;
-    const near = (px - x) ** 2 + (pz - z) ** 2 < radius * radius
-      || (px - x2) ** 2 + (pz - z2) ** 2 < radius * radius;
+    const near = (px - x) ** 2 + (pz - z) ** 2 < radius * radius;
     if (+near !== flags[i]) { flags[i] = +near; changed = true; }
   }
   if (changed) pack(set);

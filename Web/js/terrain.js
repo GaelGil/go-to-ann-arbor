@@ -2483,10 +2483,8 @@ function putStreamedGround() {
 // Every frame: the tiles the player has come near are drawn (a few at a time, one batch in hand), and those left more
 // than 400 m beyond the radius let go. Answers whether any were drawn or let go.
 const AWAY = TIER.keepBeyond ?? 300, BATCH = 6; // (a phone lets go sooner: device-tier.js)
-// (a second player's place, in split screen, keeps and fills the tiles around them too)
-function updateGroundStreaming(x, z, x2 = NaN, z2 = NaN) {
+function updateGroundStreaming(x, z) {
   if (!stream.radius || !stream.layers.length) return false;
-  const two = Number.isFinite(x2) && Number.isFinite(z2);
   stream.x = x; stream.z = z;
   let changed = false;
   for (const layer of stream.layers) {
@@ -2496,7 +2494,7 @@ function updateGroundStreaming(x, z, x2 = NaN, z2 = NaN) {
     // (counted only once it's been in the scene: a part still being set on the ground hasn't put it there yet)
     if (top.isScene) { layer.placed = true; layer.away = 0; } else if (layer.placed) layer.away++;
     for (const [k, mesh] of layer.built) {
-      if (tileDistance(k, x, z) < stream.radius + AWAY || (two && tileDistance(k, x2, z2) < stream.radius + AWAY)) continue;
+      if (tileDistance(k, x, z) < stream.radius + AWAY) continue;
       if (mesh) {
         mesh.removeFromParent();
         // (its buffers, and its render objects and bindings too: a geometry's dispose leaves those in the renderer)
@@ -2515,8 +2513,7 @@ function updateGroundStreaming(x, z, x2 = NaN, z2 = NaN) {
   // (after a tile that couldn't be made or cut, a few seconds' wait before asking again, not a try every frame)
   if (!stream.busy && !(stream.pending?.length > BATCH) && !(performance.now() < (stream.retryAt || 0))) {
     const layers = stream.layers.filter((layer) => !layer.away);
-    let want = wantedTiles(x, z, layers).slice(0, BATCH);
-    if (two && want.length < BATCH) want = want.concat(wantedTiles(x2, z2, layers).filter(([l, k]) => !want.some(([l2, k2]) => l2 === l && k2 === k)).slice(0, BATCH - want.length));
+    const want = wantedTiles(x, z, layers).slice(0, BATCH);
     if (want.length) {
       stream.busy = true;
       buildTiles(want).catch((error) => {

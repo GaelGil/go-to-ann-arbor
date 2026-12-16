@@ -70,7 +70,7 @@ function cabinMaterial(art, display, drive, parking) {
     .add(night.mul(.215).add(.058).mul(readout.oneMinus())));
   // At the driver's eye the head restraint is just behind the lens.
   // Looking over a shoulder should see the back window. Only clip it
-  // in that view (the other player must still see the complete seat).
+  // in that view (any other view must still see the complete seat).
   m.maskNode = k.notEqual(TRIM.REST).or(positionWorld.sub(cameraPosition).length().greaterThan(.52))
     .and(k.notEqual(TRIM.BRAKE).or(parking.greaterThan(.5)));
   m.envMapIntensity = .37;

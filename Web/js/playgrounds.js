@@ -254,19 +254,14 @@ function swingSeats(mesh, seats) {
       out.vel.y = CHAIN * st * seat.omega;
       return out;
     },
-    // `foci`: where the players are, for the wind's sway of the empty seats near them; `creak(at, loudness)`: a seat
+    // `focus`: where the player is, for the wind's sway of the empty seats near them; `creak(at, loudness)`: a seat
     // turning at the end of its arc, its chain creaking on the hook at the beam (louder the higher it swung; an empty
     // one swaying in the wind only now and then, and faintly)
-    update(dt, foci, creak = null) {
+    update(dt, focus, creak = null) {
       if (!(dt > 0)) return;
       dt = Math.min(dt, 0.1);
       for (const seat of seats) {
-        let near = false;
-        for (const f of foci) {
-          if (!f) continue;
-          const dx = f.x - seat.x, dz = f.z - seat.z;
-          if (dx * dx + dz * dz < WIND_NEAR * WIND_NEAR) { near = true; break; }
-        }
+        const near = Boolean(focus) && (focus.x - seat.x) ** 2 + (focus.z - seat.z) ** 2 < WIND_NEAR * WIND_NEAR;
         const moving = Math.abs(seat.theta) > 0.002 || Math.abs(seat.omega) > 0.002;
         if (!seat.rider && !near && !moving) continue;
         const was = seat.omega;

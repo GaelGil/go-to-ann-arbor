@@ -96,8 +96,8 @@ export function mirrorKit() {
   })();
   return {
     material: m, rows,
-    update(cm, traffic, other) {
-      rows.count.value = cm.viewInside && cm.activeMode === 'car' ? gather(cm, traffic, other) : 0;
+    update(cm, traffic) {
+      rows.count.value = cm.viewInside && cm.activeMode === 'car' ? gather(cm, traffic) : 0;
     }
   };
 }

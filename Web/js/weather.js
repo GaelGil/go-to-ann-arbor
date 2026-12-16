@@ -295,7 +295,7 @@ function createPrecipitation() {
   };
   let previous = null;
   const update = (camera, time) => {
-    // The same elapsed time may be drawn twice for split screen.
+    // The same elapsed time may come twice: no time passes then.
     // Finish a sweep when the rain stops and park at the edge.
     const blade = cityUniforms.uWindscreen.value;
     const dt = previous == null ? 0 : Math.min(.1, Math.max(0, time - previous));

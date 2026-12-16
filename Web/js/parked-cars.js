@@ -371,13 +371,13 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
 
   // per kind: the full model near the camera and the stand-in further off, with room for every car of the kind and a
   // few more (the cars the player leaves where they took another, made for a kind as it's first left); streamed, room
-  // for two neighborhoods, since in split screen the cells round each player are made
+  // for the most there are ever within reach
   const SPARE = 12;
   const setFor = (kind, cars = []) => {
     const spec = specOf(kind);
     // traffic's material; each car's state turns its lamps off (put)
     const mat = spec.moto ? createMotoMaterial(null, { parked: true }) : createLoftedCarMaterial(spec);
-    const capacity = (streamed ? (most[kind] || 0) * (SMALL ? 1 : 2) : cars.length) + SPARE; // (a phone plays alone)
+    const capacity = (streamed ? most[kind] || 0 : cars.length) + SPARE;
     const make = (geo, shadow = true) => {
       carAttributes(geo, capacity, spec.moto ? null : 1);
       const m = new THREE.InstancedMesh(geo, mat, capacity);
@@ -416,7 +416,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
   // before the camera's next 12 m sort can drop it. On short ranges the
   // car and its footprint travel together all the way to the draw limit.
   const reach = Math.min(FAR, SHADE_REACH);
-  const room = shadeCapacity(spots, reach, SMALL ? 1 : 2);
+  const room = shadeCapacity(spots, reach);
   const casters = TIER.shadows ? carCasters(group, room, SHADOW_PROXY_LAYER) : null;
   const strength = uniform(TIER.shadows ? .74 : 1);
   const end = reach - SORT_STEP - 4; // include the length of the footprint beyond the car centre
@@ -518,14 +518,12 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
   // (a spot up on a parking structure's floor is that floor's: `y` its height, as `home` keeps it)
   const spotKey = (x, z, y = null) => `${Math.round(x * 2)},${Math.round(z * 2)}${y == null ? '' : `,${Math.round(y)}`}`;
   let onColliders = null;
-  // `at`: the cameras' [x, z] (two in split screen); a cell is near or far by the nearer of them
-  function streamCells(at) {
+  // (px, pz): the camera's place; a cell is near or far by its distance from it
+  function streamCells(px, pz) {
     let changed = false;
     const cellDist = (k) => {
       const cx = Math.floor(k / 100000 + 0.5), cz = k - cx * 100000;
-      let d = Infinity;
-      for (const [px, pz] of at) d = Math.min(d, Math.hypot(Math.max(cx * CELL - px, 0, px - (cx + 1) * CELL), Math.max(cz * CELL - pz, 0, pz - (cz + 1) * CELL)));
-      return d;
+      return Math.hypot(Math.max(cx * CELL - px, 0, px - (cx + 1) * CELL), Math.max(cz * CELL - pz, 0, pz - (cz + 1) * CELL));
     };
     for (const [k, cars] of builtCells) {
       if (cellDist(k) < LET_GO) continue;
@@ -572,8 +570,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
     attr.needsUpdate = true;
   }
 
-  // `camera2`: the second player's in split screen, whose half shows the cars near them too
-  let lastX = Infinity, lastZ = Infinity, last2X = Infinity, last2Z = Infinity;
+  let lastX = Infinity, lastZ = Infinity;
   // Lamp: made all at once (not streamed), the cars are made before the buildings are solid to ask: the first time
   // they can be asked, the ones standing in a house's garage or under a building (a lot's outline running under the
   // garages beside it) are taken away, as the streamed cells leave them out when they're made
@@ -593,15 +590,12 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
     if (n) log(`[parked] ${n} cars that stood in a building taken away`);
   }
 
-  function update(camera, camera2 = null) {
+  function update(camera) {
     if (!roofsCleared) clearRoofs();
     const px = camera.position.x, pz = camera.position.z;
-    const qx = camera2 ? camera2.position.x : Infinity, qz = camera2 ? camera2.position.z : Infinity;
-    const moved2 = camera2 ? !(Math.hypot(qx - last2X, qz - last2Z) < SORT_STEP) : last2X !== Infinity;
-    if (Math.hypot(px - lastX, pz - lastZ) < SORT_STEP && !moved2) return;
-    lastX = px; lastZ = pz; last2X = qx; last2Z = qz;
-    const at = camera2 ? [[px, pz], [qx, qz]] : [[px, pz]];
-    if (streamed) streamCells(at);
+    if (Math.hypot(px - lastX, pz - lastZ) < SORT_STEP) return;
+    lastX = px; lastZ = pz;
+    if (streamed) streamCells(px, pz);
     const far2 = FAR * FAR, near2 = NEAR * NEAR;
     wheelL.count = 0; wheelR.count = 0; patches.count = 0;
     casters?.begin();
@@ -615,9 +609,9 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
         const c = set.cars[k];
         c.slot = null; c.wn = -1; c.patch = -1; c.caster = -1; c.set = set; c.k = k;
         // (the box stays on the wall when the car's taken)
-        if (c.charge && Math.min((c.charge.x - px) ** 2 + (c.charge.z - pz) ** 2, (c.charge.x - qx) ** 2 + (c.charge.z - qz) ** 2) < CHARGE_FAR * CHARGE_FAR) drawCharge(c);
+        if (c.charge && (c.charge.x - px) ** 2 + (c.charge.z - pz) ** 2 < CHARGE_FAR * CHARGE_FAR) drawCharge(c);
         if (c.gone) continue;
-        const d2 = camera2 ? Math.min((c.x - px) ** 2 + (c.z - pz) ** 2, (c.x - qx) ** 2 + (c.z - qz) ** 2) : (c.x - px) ** 2 + (c.z - pz) ** 2;
+        const d2 = (c.x - px) ** 2 + (c.z - pz) ** 2;
         if (d2 > far2) continue;
         put(d2 < near2 ? set.near : set.far, 0, set, k);
         if (d2 <= reach * reach && patches.count < room) {
@@ -1101,7 +1095,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
       for (const set of sets) set.left.length = 0;
       builtCells.clear();
       if (Number.isFinite(lastX)) {
-        streamCells(Number.isFinite(last2X) ? [[lastX, lastZ], [last2X, last2Z]] : [[lastX, lastZ]]);
+        streamCells(lastX, lastZ);
       } else {
         const removed = [...colliders];
         colliders.length = 0;

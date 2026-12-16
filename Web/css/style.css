@@ -1115,7 +1115,7 @@ body[data-mode='helicopter'] .gauge-alt {
   background: rgba(255, 255, 255, 0.1);
   overflow: hidden;
 }
-#hud-nos-fill, .p2-nos-fill {
+#hud-nos-fill {
   position: absolute;
   inset: 0;
   border-radius: inherit;
@@ -1124,7 +1124,7 @@ body[data-mode='helicopter'] .gauge-alt {
   transition: background 0.2s;
 }
 .gauge-nos.on .gauge-nos-label { color: #9fd4ff; }
-.gauge-nos.on #hud-nos-fill, .gauge-nos.on .p2-nos-fill { background: #9fd4ff; }
+.gauge-nos.on #hud-nos-fill { background: #9fd4ff; }
 
 /* Speed as a share of the mode's top speed */
 #hud-speed-meter {
@@ -1755,53 +1755,6 @@ body.touch-enabled .pop-item { min-height: 44px; }
 #btn-record[aria-pressed="true"] .icon { animation: rec-pulse 1.2s ease-in-out infinite; }
 #btn-record .rec-time { font-variant-numeric: tabular-nums; min-width: 3.2em; text-align: left; }
 @keyframes rec-pulse { 50% { opacity: 0.35; } }
-
-/* ------------------------------------------------------------------------------------------------------------------
-   Split screen (split-screen.js): the first player's speedometer at the corner of the left half, the second's at the
-   right edge, a dark line between the halves; the controls guide steps aside
-   ------------------------------------------------------------------------------------------------------------------ */
-.p2-hud { display: none; }
-body.split .p2-hud { display: block; }
-body.split .hud-bottom-right:not(.p2-hud) { right: calc(50% + var(--edge)); }
-body.split .hud-bottom-center { display: none; }
-body.split .cluster { width: 220px; }
-body.split #hud-cluster .gauge-label::before { content: 'P1 · '; }
-.p2-hud .gauge-label::before { content: 'P2 · '; }
-.p2-speed {
-  font-size: 42px;
-  font-weight: 600;
-  line-height: 1;
-  letter-spacing: -0.035em;
-  font-variant-numeric: tabular-nums;
-}
-.p2-meter {
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background: var(--text);
-  transform-origin: left center;
-  transform: scaleX(0);
-}
-/* each player's mini map, smaller, in the bottom-left corner of their own half */
-.p2-radar { display: none; left: calc(50% + var(--edge)); bottom: var(--edge); }
-body.split .p2-radar { display: block; }
-body.split .radar { width: 220px; height: 140px; }
-.p2-radar-canvas { display: block; width: 100%; height: 100%; }
-/* only the first player has the radio */
-body.split .p2-hud .car-radio { display: none; }
-.split-divider { display: none; }
-body.split .split-divider {
-  display: block;
-  position: fixed;
-  top: 0;
-  bottom: 0;
-  left: 50%;
-  width: 4px;
-  transform: translateX(-50%);
-  background: rgba(0, 0, 0, 0.6);
-  z-index: 5;
-  pointer-events: none;
-}
 
 /* A champion tree circled: a plain caption over its crown in the world (main.js places it each frame), in the
    place label's type: its name, Latin name, size and how many you've found, and quietly how to go back */

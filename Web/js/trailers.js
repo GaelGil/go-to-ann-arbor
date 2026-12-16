@@ -790,7 +790,7 @@ const paintFor = (kind, k) => {
 const dummy = new THREE.Object3D();
 function createRigDrawer(group, counts, { parked = false } = {}) {
   const mat = rigMaterial();
-  // Moving traffic is filtered by both players' views before draw(). A
+  // Moving traffic is filtered by the player's view before draw(). A
   // parked rig may be across town. Share the shape but give each parked
   // instance its own bounds, tested by each view and sun cascade.
   const batches = {};
@@ -860,10 +860,10 @@ function createRigDrawer(group, counts, { parked = false } = {}) {
   // distant docks even when looking along a long, open street.
   const reach2 = (1100 * Math.max(0.5, TIER.farCut ?? 1)) ** 2;
   const near = (p, q) => (q.x - p.x) ** 2 + (q.z - p.z) ** 2 < reach2;
-  function showNear(camera, camera2) {
+  function showNear(camera) {
     for (const batch of all) for (const m of batch.slots) {
       const p = m.boundingSphere?.center;
-      m.visible = !!p && (near(p, camera.position) || !!camera2 && near(p, camera2.position));
+      m.visible = !!p && near(p, camera.position);
     }
   }
   return { capacity: counts, begin, draw, end, showNear };

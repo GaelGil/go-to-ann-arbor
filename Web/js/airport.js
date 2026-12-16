@@ -1272,11 +1272,9 @@ function createAirport(group) {
   // aren't drawn (`far`, set here)
   // Lamp: on the Xbox the whole field isn't drawn from over a kilometre beyond its edge (device-tier.js), but for
   // airstairs and ground trucks the player left standing somewhere else
-  // `cam2`: the second player's camera in split screen, whose half shows the field when they're near it
-  function update(dt, cam, cam2 = null) {
+  function update(dt, cam) {
     if (socks.length) blowSocks();
-    const offOf = (c) => Math.hypot(c.x - AIRFIELD_CENTRE.x, c.z - AIRFIELD_CENTRE.z);
-    const off = cam ? Math.min(offOf(cam), cam2 ? offOf(cam2) : Infinity) : 0;
+    const off = cam ? Math.hypot(cam.x - AIRFIELD_CENTRE.x, cam.z - AIRFIELD_CENTRE.z) : 0;
     const away = off > 1800;
     if (TIER.landmarkReach && (off > TIER.landmarkReach + 900) !== gone) {
       gone = !gone;
@@ -1291,7 +1289,7 @@ function createAirport(group) {
       showFleet();
     }
     // the airstairs are drawn near the field, and from anywhere near one the player left standing somewhere else
-    const near = (v) => [cam, cam2].some((c) => c && Math.hypot(c.x - v.x, c.z - v.z) < 1800);
+    const near = (v) => cam && Math.hypot(cam.x - v.x, cam.z - v.z) < 1800;
     const stairsShown = !far || stairs.some((s, i) => !s.blocked && i !== held && near(s));
     if (stairMeshes[0] && stairMeshes[0].visible !== stairsShown) for (const m of stairMeshes) m.visible = stairsShown;
     // (and each ground truck the same way, on its own)

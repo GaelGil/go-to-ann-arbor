@@ -161,7 +161,7 @@ function fittings() {
 }
 
 // One motion record per bus. The transit fleet is batched separately
-// from each player's bus and the buses they leave parked.
+// from the player's bus and the buses they leave parked.
 export function outfitBuses(group, count) {
   const kits = fittings();
   const state = new THREE.InstancedBufferAttribute(new Float32Array(4 * count), 4);

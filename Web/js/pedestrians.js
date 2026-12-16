@@ -910,7 +910,7 @@ function createPersonMaterial(pose, detail = 1, driver = uniform(new THREE.Vecto
     if (detail !== 1) return world;
     // Looking down through one's own collar exposed the inside of
     // the jacket. Hide the torso and head only for that eye, leaving
-    // the limbs intact and a full driver for shadows and other players.
+    // the limbs intact and a full driver for shadows and other views.
     const inside = step(0, driver.w).mul(step(length(cameraPosition.sub(driver.xyz)), .32));
     const limb = isLeg.add(isShoe).add(isArm).add(isHand);
     // Tuck the sleeve caps behind the lens. The first four rings

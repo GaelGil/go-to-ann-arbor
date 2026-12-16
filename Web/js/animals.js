@@ -270,12 +270,9 @@ function buildAnimals(group) {
   const RADIUS = { person: 0.45, cyclist: 1.0, car: 2.5, helicopter: 7, kayak: 1.6 };
   const threats = [];
   const player = { x: 0, y: 0, z: 0, vx: 0, vz: 0, has: false, still: 0 };
-  const player2 = { x: 0, y: 0, z: 0, vx: 0, vz: 0, has: false, still: 0 }; // the second split-screen player
   function gatherThreats(ctx, dt) {
     threats.length = 0;
     playerThreat(player, ctx.player, ctx.mode, dt);
-    if (ctx.player2) playerThreat(player2, ctx.player2, ctx.mode2, dt);
-    else player2.has = false;
   }
   function playerThreat(player, ent, mode, dt) {
     if (ent?.position) {

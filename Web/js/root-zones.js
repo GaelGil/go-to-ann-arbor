@@ -2,8 +2,7 @@ import { hot } from '../lamp-game.js';
 import { localSurface, moveSurface, sampleSurface } from './local-surface.js';
 
 // A close-up mask draped on the lawn itself. R clears a little earth
-// under planted stems. G keeps blades off front walks and steps. In
-// split screen B/A carry an independent patch for the other player.
+// under planted stems. G keeps blades off front walks and steps.
 const WIDTH = 64, DENSITY = 6, SIZE = WIDTH * DENSITY;
 const local = hot(import.meta).keep('rootZones', () => localSurface('RootsAndPaths', SIZE));
 export const rootZonesAt = (xz) => sampleSurface(local, xz, WIDTH, 19, 27, null, true);
@@ -67,10 +66,10 @@ export function paintRoots(data, channel, x, z, neighbors, beds, understory) {
 
 export function createRootZones(near, beds, understory) {
   if (!local) return null;
-  const c = local.centers.value;
   const surface = moveSurface(local, 8, (data, channel, x, z) => {
     paintRoots(data, channel, x, z, near(x, z, WIDTH / 2 + 32), beds, understory);
   });
+  const c = local.center.value;
   return {
     update: surface.update,
     invalidate: surface.invalidate,
@@ -79,7 +78,7 @@ export function createRootZones(near, beds, understory) {
       if (surface.stale || !items) return;
       for (const o of items) {
         const x = o.obb?.cx ?? o.x, z = o.obb?.cz ?? o.z;
-        if (Math.abs(x - c.x) < 64 && Math.abs(z - c.y) < 64 || Math.abs(x - c.z) < 64 && Math.abs(z - c.w) < 64) {
+        if (Math.abs(x - c.x) < 64 && Math.abs(z - c.y) < 64) {
           surface.invalidate();
           return;
         }

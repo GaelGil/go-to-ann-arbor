@@ -981,7 +981,7 @@ function createHouseWallMaterial() {
 // template. The square balusters end inside the rails, so omit those caps.
 let railPanel, paintedRails;
 // Each 250 m square keeps the short list of section centres. Repack
-// the two draws only on a change of detail, for either player.
+// the two draws only on a change of detail.
 const railSets = new WeakMap();
 const railAt = new THREE.Vector3(), railScale = new THREE.Vector3(), railUp = new THREE.Vector3(0, 1, 0);
 const railRotation = new THREE.Quaternion(), railMatrix = new THREE.Matrix4(), railColor = new THREE.Color();
@@ -994,7 +994,7 @@ function putSection(mesh, i, values, o) {
   mesh.setMatrixAt(i, railMatrix.compose(railAt, railRotation, railScale.set(length, 0.92, 1)));
   mesh.setColorAt(i, railColor.setRGB(values[o + 5], values[o + 6], values[o + 7]));
 }
-function selectRails(set, distance, x, z, x2, z2) {
+function selectRails(set, distance, x, z) {
   const { solid, flat, values, flags } = set;
   // A porch may extend past the boundary that holds its house centre.
   if (distance > 90 && !solid.count) return;
@@ -1002,7 +1002,7 @@ function selectRails(set, distance, x, z, x2, z2) {
   for (let i = 0, o = 0; i < flags.length; i++, o += 8) {
     const px = values[o], pz = values[o + 2];
     const r = flags[i] ? 60 : 51;
-    const near = (px - x) ** 2 + (pz - z) ** 2 < r * r || (px - x2) ** 2 + (pz - z2) ** 2 < r * r;
+    const near = (px - x) ** 2 + (pz - z) ** 2 < r * r;
     if (+near !== flags[i]) { flags[i] = +near; changed = true; }
   }
   if (!changed) return;
@@ -2518,7 +2518,7 @@ function buildHouses(records, addresses = null, { quiet = false, streamed = fals
         shrubs.push(p.x, groundHeight(p.x, p.z) + LAWN_Y, p.z, size, ...lin(hex));
       }
       // Use the existing entry's spatial index to find the beds and
-      // front walk near either player, including streamed squares.
+      // front walk near the player, including streamed squares.
       const entry = entrySolids[firstSolid];
       if (richHomes && entry) {
         if (planted.length) entry.planting = planted;
@@ -2791,17 +2791,17 @@ async function streamHouses(records, addresses, { radius, x, z, farCut = 1 }) {
     return Math.hypot(dx, dz);
   };
   const stream = { update: null, built, onPosts: null };
-  const showDetails = (made, d, px, pz, px2, pz2) => {
-    if (richHomes) selectGutters(made, d, px, pz, px2, pz2);
+  const showDetails = (made, d, px, pz) => {
+    if (richHomes) selectGutters(made, d, px, pz);
     const set = railSets.get(made);
-    if (set && d < 220 * farCut) selectRails(set, d, px, pz, px2, pz2);
+    if (set && d < 220 * farCut) selectRails(set, d, px, pz);
     for (const m of made.children) {
       if (m.userData.cullDistance) m.visible = d < m.userData.cullDistance * farCut && m.count !== 0;
     }
   };
-  const build = (key, d, px, pz, px2 = NaN, pz2 = NaN) => {
+  const build = (key, d, px, pz) => {
     const made = buildHouses(cells.get(key), addresses, { quiet: true, streamed: true });
-    showDetails(made, d, px, pz, px2, pz2);
+    showDetails(made, d, px, pz);
     for (const m of made.children) {
       // ground that comes and goes casts its own shadow, not a stand-in's that would stay (scene-culling.js)
       delete m.userData.shadowStandIn;
@@ -2832,11 +2832,9 @@ async function streamHouses(records, addresses, { radius, x, z, farCut = 1 }) {
     }
   }
   let lastBuilt = -Infinity;
-  // (a second player's place, in split screen, keeps and fills the houses around them too)
-  const update = (px, pz, px2 = NaN, pz2 = NaN) => {
-    const two = Number.isFinite(px2) && Number.isFinite(pz2);
+  const update = (px, pz) => {
     for (const [k, made] of built) {
-      const d = two ? Math.min(distance(k, px, pz), distance(k, px2, pz2)) : distance(k, px, pz);
+      const d = distance(k, px, pz);
       if (d > radius + (TIER.keepBeyond ?? 300)) {
         made.removeFromParent();
         stream.onPosts?.(made, false);
@@ -2852,7 +2850,7 @@ async function streamHouses(records, addresses, { radius, x, z, farCut = 1 }) {
         forgetDriveways(px, pz, radius + (TIER.keepBeyond ?? 300) + DRIVE_SQ);
         continue;
       }
-      showDetails(made, d, px, pz, px2, pz2);
+      showDetails(made, d, px, pz);
     }
     // Lamp: on the Xbox a square every few frames (about 4 at 60 fps) rather than every frame, so arriving doesn't stack
     // them up; timed, since the Xbox calls this only every few frames itself (main.js)
@@ -2861,8 +2859,8 @@ async function streamHouses(records, addresses, { radius, x, z, farCut = 1 }) {
       if (now - lastBuilt < 64) return;
       lastBuilt = now;
     }
-    const next = near(px, pz)[0] ?? (two ? near(px2, pz2)[0] : undefined);
-    if (next !== undefined) build(next, two ? Math.min(distance(next, px, pz), distance(next, px2, pz2)) : distance(next, px, pz), px, pz, px2, pz2);
+    const next = near(px, pz)[0];
+    if (next !== undefined) build(next, distance(next, px, pz), px, pz);
   };
   stream.update = update;
   group.userData.stream = stream;

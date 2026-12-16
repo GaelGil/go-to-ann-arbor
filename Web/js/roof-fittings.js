@@ -137,7 +137,7 @@ export function roofFittings(group, glow, flagRange) {
     for (const mesh of sets) mesh.count = 0;
     for (const block of nearby) {
       const distance2 = away(block);
-      if (distance2 > 370 * 370) break; // nearest first, for either player
+      if (distance2 > 370 * 370) break; // nearest first
       if (block.roofTrim) for (const edge of block.roofTrim) place(rims, edge);
       if (!block.plant) continue;
       // The half-metre cowls disappear well before the glazing or the roof line.

@@ -33,18 +33,17 @@ export function printsAt(p) {
 }
 
 export function createSnowPrints() {
-  let trails, raster, first, second, lastUpload = -1, active = false;
+  let trails, raster, eye, lastUpload = -1, active = false;
   function clear() {
     if (!trails) return;
-    state.patch.centers.value.set(1e5, 1e5, 1e5, 1e5);
+    state.patch.center.value.set(1e5, 1e5);
     trails = raster = null;
     active = false;
   }
   function start() {
     trails = soleField();
     raster = moveSurface(state.patch, 1, (data, channel, x, z) => {
-      if (!second) data.fill(0);
-      else for (let k = channel; k < data.length; k += 4) data[k] = data[k + 1] = 0;
+      data.fill(0);
       trails.paint(data, channel, x, z);
     });
   }
@@ -54,16 +53,15 @@ export function createSnowPrints() {
   function stamp(foot, scale, y) {
     // Only on the terrain, never from an upper level onto the ground
     // below it. The receiving shader clips each tread to actual snow.
-    if (active && Math.abs(foot.py - y) < .3 && (inside(foot, first) || (second && inside(foot, second)))) {
+    if (active && Math.abs(foot.py - y) < .3 && inside(foot, eye)) {
       trails.add(foot, scale);
     }
   }
   return {
-    begin(now, cover, eye, other) {
+    begin(now, cover, at) {
       if (!state.patch || cover < .06) { clear(); return; }
       if (!trails) start();
-      first = eye;
-      second = other;
+      eye = at;
       active = true;
       if (trails.advance(now)) raster.invalidate();
     },
@@ -71,11 +69,11 @@ export function createSnowPrints() {
     end(now) {
       if (!active || now - lastUpload < 1 / 15) return;
       // In a car or in flight, don't upload a blank field every metre.
-      if (!trails.near(first) && !(second && trails.near(second))) {
-        state.patch.centers.value.set(1e5, 1e5, 1e5, 1e5);
+      if (!trails.near(eye)) {
+        state.patch.center.value.set(1e5, 1e5);
         return;
       }
-      raster.update(first, second);
+      raster.update(eye);
       lastUpload = now;
     },
     dispose: clear

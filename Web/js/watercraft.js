@@ -53,7 +53,7 @@ function coating(paint) {
   return mat;
 }
 
-// Both players can use the same geometry and bead map.
+// Every boat of a kind shares the same geometry and bead map.
 const shapes = new Map();
 function shape(build, name) {
   let geo = shapes.get(name);

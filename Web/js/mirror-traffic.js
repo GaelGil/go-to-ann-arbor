@@ -47,7 +47,7 @@ export function mirrorTraffic(centres, axes, colours) {
     paint.setHex(cm.carLook.hex);
     consider(q.x, q.y, q.z, c.heading, c.boxW, c.boxL, c.cockpit.layout.top, paint.toArray(body), true);
   }
-  return (cm, traffic, other, viewer = null) => {
+  return (cm, traffic, viewer = null) => {
     eye = viewer;
     const car = cm.entities.car, pos = eye ?? car.position;
     count = 0;
@@ -72,7 +72,6 @@ export function mirrorTraffic(centres, axes, colours) {
     }
     for (const c of traffic.cars) moving(c);
     for (const b of traffic.buses) moving(b);
-    player(other);
     if (eye) {
       player(cm);
       // Fade at the edge of a full list as well as at the search radius.

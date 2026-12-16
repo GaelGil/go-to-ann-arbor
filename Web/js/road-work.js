@@ -832,18 +832,17 @@ function buildRoadWork(group, closures) {
       if (k < 1) v.speed *= 0.5 + 0.5 * k;
     }
   }
-  // Lamp: the work zones' meshes span the town, so the frustum never leaves them out: with `views` (the points the
-  // players see from: main.js), they're hidden while no site, machine or thing knocked loose is within reach of any
+  // Lamp: the work zones' meshes span the town, so the frustum never leaves them out: with `view` (the camera the
+  // player sees from: main.js), they're hidden while no site, machine or thing knocked loose is within reach of it
   let nearCheck = 0, shown = true;
   const REACH = 450;
   const siteCenters = closures.map((e) => [e.sx + e.dx * e.len / 2, e.sz + e.dz * e.len / 2]);
-  function cull(dt, views) {
+  function cull(dt, view) {
     if ((nearCheck -= dt) > 0) return;
     nearCheck = 0.5;
     let near = moving.size > 0;
-    for (const v of views) {
-      const p = v?.position || v;
-      if (!p || near) continue;
+    const p = view.position || view;
+    if (!near) {
       const close = (x, z) => Math.abs(x - p.x) < REACH && Math.abs(z - p.z) < REACH;
       near = siteCenters.some(([x, z]) => close(x, z)) || machines.some((m) => close(m.x, m.z));
     }
@@ -851,8 +850,8 @@ function buildRoadWork(group, closures) {
     shown = near;
     for (const m of drawnMeshes) m.visible = near;
   }
-  function update(dt, ent, mode, cars, buses, views = null) {
-    if (views) cull(dt, views);
+  function update(dt, ent, mode, cars, buses, view = null) {
+    if (view) cull(dt, view);
     const body = ent && bodyOf(ent, mode);
     if (body && Math.abs(ent.speed || 0) > 0.6) {
       ent.speed *= strike(ent.position.x, ent.position.y, ent.position.z, ent.heading, ent.speed, body[0], body[1], 'player');

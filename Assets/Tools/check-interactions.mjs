@@ -55,8 +55,8 @@ function utilityImpact() {
   let fallen = 0, lying = 0, loose = null;
   const kd = createKnockdowns({ onFall() { fallen++; }, onLie() { lying++; }, onRest(it) { loose = it; } });
   function hit(speed) {
-    // A second player queries the same boxes on the same frame.
-    // Each fresh manager has to see the pole, in either direction.
+    // Each hit queries the same boxes from a fresh manager, which
+    // has to see the pole, in either direction.
     const cm = manager([box]), car = cm.entities.car;
     cm.knockdowns = kd;
     let kicks = 0;

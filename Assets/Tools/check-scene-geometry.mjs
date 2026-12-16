@@ -804,8 +804,6 @@ function drainage() {
   close(at(0, [0, 1, .52]).y, 6 - .128);
   close(at(0, [0, 0, .32]).x, .32);
   close(at(0, [0, 0, .32]).y, .11);
-  selectGutters(group, 0, 0, 0, 234, 0);
-  assert.deepEqual([lengths.count, pipes.count], [3, 2]);
   selectGutters(group, 0, 234, 0);
   assert.deepEqual([lengths.count, pipes.count], [1, 1]);
   close(at(0, [0, 0, .32]).x, 239.83);
@@ -1075,14 +1073,14 @@ function cockpits() {
   cm.activeMode = 'car';
   cm.carLook = { hex: 0xff0000 };
   Object.assign(car, { boxW: .84, boxL: 2, cockpit: { layout: { top: 1.44 } } });
-  assert.equal(shop(cm, vehicles, null, q.position), 4);
+  assert.equal(shop(cm, vehicles, q.position), 4);
   assert.deepEqual(pos.slice(0, 4).map(v => v.x), [5, 18, -1, 9]);
   assert.deepEqual(paint.slice(0, 4).map(v => v.w), [-1, 1, 1, 1]);
   assert.deepEqual(paint[3].toArray(), [1, 0, 0, 1]);
   close(axes[3].x, 0);
   close(axes[3].y, 1);
   cm.activeMode = 'person';
-  assert.equal(shop(cm, vehicles, null, q.position), 3);
+  assert.equal(shop(cm, vehicles, q.position), 3);
   cm.nearColliders = () => [];
   cm.parkedRevision++;
   vehicles.cars = Array.from({ length: 32 }, (_, i) => make(36 - i));
@@ -1141,18 +1139,18 @@ function hillside() {
   assert.deepEqual(hill, [{ end: .2, depth: 3 }, { end: .35, depth: 0 }, { end: 1, depth: 3 }]);
 }
 
-// Two parking structures, each on a four-cell corner. All their floors
-// can be visible simultaneously, including when the players separate.
+// Three parking structures, each on a four-cell corner. All the floors
+// of one can be visible at once.
 function carShadows() {
   const spots = [];
   for (const center of [-8 * SHADE_REACH, 0, 8 * SHADE_REACH]) {
     for (let i = 0; i < 420; i++) spots.push({ x: center + (i % 10 - 5) * 3, z: (i % 14 - 7) * 6, y: 3 * (i % 3) });
   }
-  assert.ok(shadeCapacity(spots, SHADE_REACH, 1) >= 420);
-  const room = shadeCapacity(spots, SHADE_REACH, 2);
-  assert.ok(room >= 840 && room < spots.length);
+  const room = shadeCapacity(spots, SHADE_REACH);
+  assert.ok(room >= 420 && room < spots.length);
+  // (the batch itself, filled past one structure's worth)
   const group = new THREE.Group();
-  const batch = carCasters(group, room, 3);
+  const batch = carCasters(group, 900, 3);
   const spec = { zFront: 2, zRear: -3, halfWidth: [[0, .92]], edge: [[0, .96]],
     sill: [[0, .25]], cabin: { roofY: [[0, 1.53]], roofFront: 0, roofRear: -1, deck: -2, cowl: 1 } };
   const van = { ...spec, cargo: { rise: [[0, .8]] } };
@@ -1250,8 +1248,6 @@ function frontages() {
     }
     stream(blocks, -20, 0);
     assert.ok(group.children.every(m => !m.visible && m.count === 0));
-    stream(blocks, -20, 0, 10, 4);
-    assert.equal(windows.count, 10);
     f.shop = false;
     f.foyer = { u: 5.5, level: .1 };
     stream(blocks, 10, 4);

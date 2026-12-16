@@ -24,7 +24,7 @@ const DRAWN = 320, POSED = 140; // drawn within this far of the view, their peop
 // every few frames out to DRAWN, so no boat goes by empty)
 const GAP = 2.8; // how far behind whoever is ahead one keeps where the chutes squeeze everyone into the middle
 // out on the water only by day: from dusk (the town's windows lit, tsl-materials.js uInteriorGlow) they're off it.
-// Each one goes, or comes back, only while out of sight of both views, so none vanishes in front of the player
+// Each one goes, or comes back, only while out of sight of the view, so none vanishes in front of the player
 const NIGHT_GLOW = 0.8, OUT_OF_SIGHT = 120;
 const SHOVE = 2.2; // how far off its lane a bumped boat can be knocked, easing back after
 
@@ -196,13 +196,12 @@ function buildRiverPeople(group) {
   // tubes late May to early September (the liveries' tubing season), none in the cold months
   let kayakSeason = true, tubeSeason = true;
   onSeason((d) => { kayakSeason = d >= 105 && d <= 290; tubeSeason = d >= 140 && d <= 250; });
-  // `focus2`: the second player's view in split screen, near which they're drawn and posed too
-  function update(dt, elapsed, focus, focus2 = null) {
+  function update(dt, elapsed, focus) {
     if (dt <= 0) return;
     time = elapsed;
     frame++;
     crowd.begin(); vests.begin();
-    const away = (x, z) => focus2 ? Math.min(Math.hypot(x - focus.x, z - focus.z), Math.hypot(x - focus2.x, z - focus2.z)) : Math.hypot(x - focus.x, z - focus.z);
+    const away = (x, z) => Math.hypot(x - focus.x, z - focus.z);
     const end = Math.min(length, RUN) - 4;
     let kayaksShown = 0, tubesShown = 0;
     const glow = cityUniforms.uInteriorGlow.value, day = glow < NIGHT_GLOW;
@@ -288,8 +287,8 @@ function buildRiverPeople(group) {
       if (p.kayak) vests.add(p.rig);
     }
     crowd.end(); vests.end();
-    bumpEachOther(focus, focus2);
-    // a mesh with none of its boats near either view isn't drawn at all
+    bumpEachOther(focus);
+    // a mesh with none of its boats near the view isn't drawn at all
     hulls.visible = cockpits.visible = paddles.visible = kayaksShown > 0;
     tubes.visible = tubesShown > 0;
     for (const mesh of meshes) mesh.instanceMatrix.needsUpdate = true;
@@ -305,10 +304,10 @@ function buildRiverPeople(group) {
     p.x = x; p.z = z; p.ox = ox; p.oz = oz;
     return true;
   }
-  // the boats near either view bumping one another: each takes half of it
+  // the boats near the view bumping one another: each takes half of it
   const dir = [0, 0];
-  function bumpEachOther(focus, focus2) {
-    const close = (p) => Math.hypot(p.x - focus.x, p.z - focus.z) < POSED || (focus2 && Math.hypot(p.x - focus2.x, p.z - focus2.z) < POSED);
+  function bumpEachOther(focus) {
+    const close = (p) => Math.hypot(p.x - focus.x, p.z - focus.z) < POSED;
     for (let i = 0; i < people.length; i++) {
       const a = people[i];
       if (!a.out || a.heading === null || !close(a)) continue;

@@ -5,10 +5,10 @@ import * as THREE from 'three/webgpu';
 export const SHADE_REACH = 224;
 
 // A view disc fits in a 2 x 2 block of cells, each a diameter across.
-// Count each stall in the four blocks that contain its cell. Include decks,
-// both players and some room for cars the player has moved or parked.
+// Count each stall in the four blocks that contain its cell. Include decks
+// and some room for cars the player has moved or parked.
 // In a busy garage a fixed first-come budget skipped whole rows of cars.
-export function shadeCapacity(spots, reach, players) {
+export function shadeCapacity(spots, reach) {
   const blocks = new Map();
   let peak = 0;
   for (const spot of spots) {
@@ -20,7 +20,7 @@ export function shadeCapacity(spots, reach, players) {
       peak = Math.max(peak, n);
     }
   }
-  return Math.min(spots.length, peak * players) + 64;
+  return Math.min(spots.length, peak) + 64;
 }
 
 // Two tapered volumes from the body drawing. Carry the hood, window

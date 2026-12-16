@@ -650,7 +650,7 @@ class CameraSystem {
 
   // `widen`: a window narrower than 16:9 opens the vertical view so the sides seen stay as wide as a 16:9 window's
   // (a phone held upright, a narrow window: the road ahead and the car aren't cropped to a sliver); a wider one keeps
-  // the vertical view and just sees more to the sides. Split screen's halves keep their view as it was.
+  // the vertical view and just sees more to the sides.
   onResize(width, height, widen = false) {
     this.camera.aspect = width / height;
     this.widen = widen;

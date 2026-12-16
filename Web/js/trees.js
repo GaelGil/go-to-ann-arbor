@@ -2144,24 +2144,18 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
 
   // Cell-hierarchical LOD update (3D distance to mid-crown) with exact hysteresis at every boundary.
   const last = new V3(Infinity, Infinity, Infinity);
-  const last2 = new V3(Infinity, Infinity, Infinity);
   const cam = new V3();
   const distance2 = (p, x, y, z) => {
     const dx = x - p.x, dy = y - p.y, dz = z - p.z;
     return dx * dx + dy * dy + dz * dz;
   };
-  function update(position, p2) {
-    showLights(position, p2);
+  function update(position) {
+    showLights(position);
     cam.copy(position);
-    const secondStill = p2 ? last2.distanceToSquared(p2) < 16 : last2.x === Infinity;
-    if (cam.distanceToSquared(last) < 16 && secondStill) return false;
+    if (cam.distanceToSquared(last) < 16) return false;
     last.copy(cam);
-    if (p2) last2.copy(p2);
-    else last2.set(Infinity, Infinity, Infinity);
-    // The closer view wins for each tree, even when both players stand
-    // in the same square kilometre. A flyer may see the distant crowns.
-    const low = cam.y - groundHeight(cam.x, cam.z) < 40 &&
-      (!p2 || p2.y - groundHeight(p2.x, p2.z) < 40);
+    // A flyer may see the distant crowns.
+    const low = cam.y - groundHeight(cam.x, cam.z) < 40;
     const maxSq = low ? MAX_SQ_LOW : MAX_SQ_ALOFT;
     const maxLoSq = low ? MAX_LO_SQ_LOW : MAX_LO_SQ_ALOFT;
     const maxHiSq = low ? MAX_HI_SQ_LOW : MAX_HI_SQ_ALOFT;
@@ -2169,8 +2163,7 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
 
     for (let ci = 0; ci < cellList.length; ci++) {
       const cell = cellList[ci];
-      const first = distance2(cam, cell.cx, cell.cy, cell.cz);
-      const centerDist = Math.sqrt(p2 ? Math.min(first, distance2(p2, cell.cx, cell.cy, cell.cz)) : first);
+      const centerDist = Math.sqrt(distance2(cam, cell.cx, cell.cy, cell.cz));
       const minD = centerDist - cell.radius;
       const maxDCell = centerDist + cell.radius;
       const cellMaxCutoff = low ? cell.maxCutoffLow : cell.maxCutoffAloft;
@@ -2201,8 +2194,7 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
       let allSame = true;
       for (let k = 0; k < trees.length; k++) {
         const i = trees[k];
-        const d = distance2(cam, px[i], py[i], pz[i]);
-        const d2 = p2 ? Math.min(d, distance2(p2, px[i], py[i], pz[i])) : d;
+        const d2 = distance2(cam, px[i], py[i], pz[i]);
         const t = tier[i];
         const cur = lod[i];
         const curL = cur === 255 ? 3 : cur;
@@ -2270,7 +2262,7 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
     group.add(m);
     litMeshes.push(m);
   }
-  function showLights(p, p2) {
+  function showLights(p) {
     if (!litMeshes.length) return;
     const dusk = THREE.MathUtils.smoothstep(cityUniforms.uInteriorGlow.value, 0.36, 1.23);
     const far = (150 + 210 * dusk) * Math.max(0.6, TIER.farCut);
@@ -2278,7 +2270,7 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
     const on = festive();
     for (const m of litMeshes) {
       const box = m.geometry.boundingBox;
-      m.visible = on && (box.distanceToPoint(p) < far || (!!p2 && box.distanceToPoint(p2) < far));
+      m.visible = on && box.distanceToPoint(p) < far;
     }
   }
 
@@ -2470,19 +2462,17 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
   let want = [];
   let growing = null;
   // Lets go of the squares out of reach (their trunks into `removed`) and lists the ones wanted
-  // (x2, z2: the second player's place in split screen, whose squares are kept and planted too)
-  const reach = (k, x, z, x2, z2) => Number.isFinite(x2) ? Math.min(chunkDistance(k, x, z), chunkDistance(k, x2, z2)) : chunkDistance(k, x, z);
-  function letGo(x, z, removed, x2 = NaN, z2 = NaN) {
+  function letGo(x, z, removed) {
     for (const [k, field] of planted) {
-      if (reach(k, x, z, x2, z2) < stream + KEEP) continue;
+      if (chunkDistance(k, x, z) < stream + KEEP) continue;
       field.dispose();
       planted.delete(k);
       for (const o of fieldObstacles.get(field)) removed.push(o);
       fieldObstacles.delete(field);
     }
-    if (growing && reach(growing.k, x, z, x2, z2) >= stream + KEEP) { growing.steps.return(); growing = null; }
-    want = [...chunks.keys()].filter((k) => !planted.has(k) && k !== growing?.k && reach(k, x, z, x2, z2) < stream)
-      .sort((a, b) => reach(a, x, z, x2, z2) - reach(b, x, z, x2, z2));
+    if (growing && chunkDistance(growing.k, x, z) >= stream + KEEP) { growing.steps.return(); growing = null; }
+    want = [...chunks.keys()].filter((k) => !planted.has(k) && k !== growing?.k && chunkDistance(k, x, z) < stream)
+      .sort((a, b) => chunkDistance(a, x, z) - chunkDistance(b, x, z));
   }
   // A planted square into the scene, its trunks into `added`
   function settle(k, field, added) {
@@ -2511,22 +2501,16 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
   // After a jump of the camera (a teleport, a tap on the map), the squares this near are planted at once, the rest of
   // those in reach a slice a frame until all are: never just the one square under the camera
   const AT_ONCE = 250;
-  // In split screen plant the squares near either camera and choose the detail per tree.
-  let last2X = NaN, last2Z = NaN;
-  function update(position, position2 = null) {
+  function update(position) {
     const x = position.x, z = position.z;
-    const two = Number.isFinite(position2?.x) && Number.isFinite(position2?.z);
-    const x2 = two ? position2.x : NaN, z2 = two ? position2.z : NaN;
     const moved = Math.hypot(x - lastX, z - lastZ);
-    // (the second view's leap, or its coming or going, counts as the first's would)
-    const moved2 = two ? (Number.isFinite(last2X) ? Math.hypot(x2 - last2X, z2 - last2Z) : Infinity) : Number.isFinite(last2X) ? 61 : 0;
     const added = [], removed = [];
-    if (moved > 60 || moved2 > 60) {
-      lastX = x; lastZ = z; last2X = x2; last2Z = z2;
-      letGo(x, z, removed, x2, z2);
-      if (moved > 300 || (two && moved2 > 300)) {
-        if (growing && reach(growing.k, x, z, x2, z2) < AT_ONCE) { settle(growing.k, finish(growing.steps), added); growing = null; }
-        while (want.length && reach(want[0], x, z, x2, z2) < AT_ONCE) {
+    if (moved > 60) {
+      lastX = x; lastZ = z;
+      letGo(x, z, removed);
+      if (moved > 300) {
+        if (growing && chunkDistance(growing.k, x, z) < AT_ONCE) { settle(growing.k, finish(growing.steps), added); growing = null; }
+        while (want.length && chunkDistance(want[0], x, z) < AT_ONCE) {
           const k = want.shift();
           settle(k, plant(unpack(chunks.get(k))), added);
         }
@@ -2544,8 +2528,7 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
     }
     if (added.length || removed.length) onObstacles?.(added, removed);
     let changed = false;
-    const other = two && Number.isFinite(position2.y) ? position2 : null;
-    for (const field of planted.values()) if (field.update(position, other)) changed = true;
+    for (const field of planted.values()) if (field.update(position)) changed = true;
     return changed;
   }
   console.info(`[trees] ${stats.trees} trees in ${chunks.size} square kilometres, ${planted.size} planted near the start`);

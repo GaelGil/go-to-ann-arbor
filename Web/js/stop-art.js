@@ -114,7 +114,7 @@ function routeCard(g, st) {
 }
 
 // Two shared flags for the distance. Only the ten nearest readable
-// signs need individual artwork, even when the players split up.
+// signs need individual artwork.
 export function stopArt() {
   const canvas = document.createElement('canvas');
   const scale = TIER.name === 'full' ? 1 : .5;
