@@ -253,7 +253,7 @@ html.flat-glass .panel, html.flat-glass .popover {
   right: 0;
   bottom: 0;
   display: flex;
-  justify-content: flex-end;
+  justify-content: center;
   align-items: flex-end;
   gap: 24px;
   padding: 28px max(34px, env(safe-area-inset-right)) max(26px, env(safe-area-inset-bottom)) max(34px, env(safe-area-inset-left));
@@ -264,7 +264,7 @@ html.flat-glass .panel, html.flat-glass .popover {
 .loader-meta {
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
+  align-items: center;
   gap: 8px;
   flex: none;
 }
@@ -304,19 +304,18 @@ html.flat-glass .panel, html.flat-glass .popover {
   color: rgba(255, 255, 255, 0.78);
   font-variant-numeric: tabular-nums;
   text-shadow: 0 1px 8px rgba(0, 0, 0, 0.85);
-  text-align: right;
+  text-align: center;
 }
 
 @media (max-width: 720px) {
   .loader-bar {
     flex-direction: column;
-    align-items: flex-start;
+    align-items: center;
     gap: 14px;
     padding: 20px max(20px, env(safe-area-inset-right)) max(22px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
   }
-  .loader-meta { align-items: flex-start; width: 100%; max-width: 280px; }
+  .loader-meta { width: 100%; max-width: 280px; }
   .loader-track { width: 100%; }
-  #loading-status { text-align: left; }
 }
 
 @media (prefers-reduced-motion: reduce) {
