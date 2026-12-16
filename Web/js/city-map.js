@@ -563,6 +563,21 @@ function drawHookSign(ctx, x, y, r) {
   ctx.lineCap = 'butt';
 }
 
+// a hike's trailhead (city-config.js HIKES): a forest-green disc with a white pine of three tiers on its trunk
+function drawHikeSign(ctx, x, y, r) {
+  ctx.fillStyle = MAP.halo;
+  ctx.beginPath(); ctx.arc(x, y, r + 1.5, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#1f7a4d';
+  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(x - r * 0.08, y + r * 0.34, Math.max(1, r * 0.16), r * 0.34);
+  ctx.beginPath();
+  for (const [top, base, half] of [[-0.7, -0.18, 0.3], [-0.42, 0.1, 0.42], [-0.14, 0.38, 0.54]]) {
+    ctx.moveTo(x, y + r * top); ctx.lineTo(x + r * half, y + r * base); ctx.lineTo(x - r * half, y + r * base); ctx.closePath();
+  }
+  ctx.fill();
+}
+
 // Lamp: the cruiser chasing the player (main.js sets `pursuer` from traffic.js): a dot flashing red and blue in a dark ring
 function drawPolice(ctx, x, y, r) {
   const red = Math.floor(performance.now() / 250) % 2 === 0;
@@ -1112,6 +1127,16 @@ class CityMapSystem {
       if (d < best) { best = d; spot = l; }
     }
     if (spot) wPos = { x: spot.x, z: spot.z };
+    // a hike's sign: its trailhead, on foot facing along the trail, as its Teleport button arrives
+    const mxW = this.viewCenterX + (mx - w * 0.5) / this.viewZoom, mzW = this.viewCenterZ + (my - h * 0.5) / this.viewZoom;
+    const hike = !spot && LANDMARKS.find((l) => l.art === 'hike' && Math.hypot(l.x - mxW, l.z - mzW) < r);
+    const hikeBtn = hike && document.querySelector(`[data-teleport="${hike.id}"]`);
+    if (hikeBtn) {
+      this.waypoint = null;
+      hikeBtn.click();
+      this.renderFullMap();
+      return;
+    }
     this.waypoint = null;
     if (this.onTeleport) this.onTeleport(wPos.x, wPos.z);
     this.renderFullMap();
@@ -1724,6 +1749,7 @@ class CityMapSystem {
         if (lm.art === 'golf') { drawGolfSign(ctx, lx, ly, 6); continue; }
         if (lm.art === 'fish') { drawFishSign(ctx, lx, ly, 5); continue; }
         if (lm.art === 'hook') { drawHookSign(ctx, lx, ly, 5); continue; }
+        if (lm.art === 'hike') { drawHikeSign(ctx, lx, ly, 5); continue; }
         const r = lm.art ? 0.7 : 1;
         ctx.fillStyle = MAP.halo;
         ctx.beginPath();
@@ -2015,14 +2041,15 @@ class CityMapSystem {
     const pins = [];
     // the big landmarks first, then the murals and sculptures, whose names show only once zoomed in
     // (the champion trees' badges show at every zoom, their names only zoomed in)
-    const ordered = [...LANDMARKS.filter((l) => !l.art), ...LANDMARKS.filter((l) => l.art && (s >= 0.6 || l.art === 'tree' || l.art === 'golf' || l.art === 'fish' || l.art === 'hook'))];
+    const ordered = [...LANDMARKS.filter((l) => !l.art), ...LANDMARKS.filter((l) => l.art && (s >= 0.6 || l.art === 'tree' || l.art === 'golf' || l.art === 'fish' || l.art === 'hook' || l.art === 'hike'))];
     for (const lm of ordered) {
       const lx = toX(lm.x);
       const ly = toY(lm.z);
       if (Math.abs(lx) > w * 0.48 || Math.abs(ly) > h * 0.48) continue;
       const labelW = this.textWidth(ctx, lm.short) + 6;
       const box = [lx + 6, ly - 8, lx + 8 + labelW, ly + 7];
-      const showLabel = (s >= 0.6 || !lm.art || lm.art === 'golf') && !overlaps(placed, box);
+      // (a hike's named once its sign shows, zoomed in past the dots)
+      const showLabel = (s >= 0.6 || !lm.art || lm.art === 'golf' || (lm.art === 'hike' && s >= DOTS_UNDER)) && !overlaps(placed, box);
       placed.push([lx - 6, ly - 6, lx + 6, ly + 6]);
       if (showLabel) placed.push(box);
       pins.push({ lm, lx, ly, showLabel });
@@ -2137,7 +2164,8 @@ class CityMapSystem {
       if (lm.art === 'golf') drawGolfSign(ctx, lx, ly, 8 * ik); // at every zoom
       else if (lm.art === 'fish') drawFishSign(ctx, lx, ly, 7 * ik); // at every zoom, named once zoomed in
       else if (lm.art === 'hook') drawHookSign(ctx, lx, ly, 7 * ik); // the same
-      else if (s < DOTS_UNDER) drawDot(ctx, lx, ly, lm.art === 'tree' ? '#43d17f' : ART_PIN[lm.art] || '#ffffff', lm.art ? 2.2 : 3);
+      else if (s < DOTS_UNDER) drawDot(ctx, lx, ly, lm.art === 'tree' || lm.art === 'hike' ? '#43d17f' : ART_PIN[lm.art] || '#ffffff', lm.art ? 2.2 : 3);
+      else if (lm.art === 'hike') drawHikeSign(ctx, lx, ly, 7.5 * ik);
       else if (lm.art === 'tree') drawTreeSign(ctx, lx, ly, 7 * ik);
       else {
         ctx.fillStyle = MAP.halo;

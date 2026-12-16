@@ -648,8 +648,9 @@ async function initApp() {
   truckRigs.moving = () => traffic.made.rollbacks(); // (the rollbacks out on the road, their beds ramps too)
   // Snowplows and tow trucks at the curb, trail buggies at the trailheads (special-vehicles.js): before the parked cars,
   // which keep off them
-  const specialsPart = await live.keep('specials', () => cityPart((g) => buildSpecialVehicles(g, railways.nearTrack, allColliders, truckRigs.rollbacks, curbKeep)),
-    { inputs: [heights, railPart, rigsPart], from: ['js/special-vehicles.js', ...busFiles, 'data/mtb-trails.json'] });
+  const specialsPart = await live.keep('specials', () => cityPart((g) => buildSpecialVehicles(g, railways.nearTrack, allColliders, truckRigs.rollbacks,
+    { ...curbKeep, trees: details.made.canopy })),
+    { inputs: [heights, railPart, rigsPart, details], from: ['js/special-vehicles.js', ...busFiles, 'js/city-config.js'] });
   const specials = specialsPart.made;
   // The heaps of snow the plows leave in the parking lots' corners, shown on a snowy day and driven up like ramps
   // (snow-banks.js); the lots' parked cars keep off them

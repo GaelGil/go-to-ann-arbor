@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { log } from '../lamp-game.js';
-import { asset } from './city-asset.js';
+import { HIKES, alongPath } from './city-config.js';
 import { groundHeight, groundTilt, riverDepth } from './terrain.js';
 import { GEO as CITY } from './city-geodata.js';
 import { MOTO_SPECS } from './motorcycles.js';
@@ -27,7 +27,7 @@ import { TIER, XBOX } from './device-tier.js';
 //   does (`towStep`); G stopped sets it down, held it lets it go at any speed (`liftStep`, main.js). At the curb too.
 // - a long-travel trail buggy: a tube cage and bucket seats on knobby tyres whose arms and coilovers are seen working
 //   over curbs, roots and landings (`buggyStep`), barely slowed by snow (controllers.js `allTerrain`), thrown high off
-//   the mountain bike trails' tabletops and set down softly. At the trailheads (data/mtb-trails.json).
+//   the mountain bike trails' tabletops and set down softly. At the hikes' trailheads (city-config.js HIKES).
 // - and a city bus or a Blue Bus, taken out of traffic from beside its driver's door (traffic.js driveBus): bus.js's
 //   bus, heavy and slow to get going, long in its turns. None parked about: one is only left standing where the player
 //   got out of it, and a new game clears it away.
@@ -757,8 +757,9 @@ const _up = new THREE.Vector3(), _dir = new THREE.Vector3();
 // ---------------------------------------------------------------------------------------------------------------------
 // Parked about the town, to be found: plows and wreckers at the curb of the main streets, buggies at the trailheads
 // ---------------------------------------------------------------------------------------------------------------------
-// (`keep`: the posts along the curbs and the blocks shut for road work, trailers.js rollbackSpots, the posts and trees
-// kept clear of at the trailheads too)
+// (`keep`: the posts along the curbs and the blocks shut for road work, trailers.js rollbackSpots, the posts kept clear
+// of at the trailheads too; `keep.trees`, every tree's [x, z, crown] (street-details.js canopy), whose trunks the
+// buggies keep off: the streamed trees' trunks aren't in `solids` yet)
 async function buildSpecialVehicles(group, nearTrack = null, solids = [], avoid = [], keep = null) {
   group.name = 'SpecialVehicles';
   const parkedGeo = {};
@@ -896,32 +897,34 @@ async function buildSpecialVehicles(group, nearTrack = null, solids = [], avoid 
     const kind = k % 7 < 3 ? 'snowplow' : 'wrecker';
     place(kind, s.x, s.z, s.yaw, PAINTS[kind][k % PAINTS[kind].length]);
   });
-  // the buggies: at the trailheads of the mountain bike trails, off to the side of the trail facing along it
-  try {
-    const data = JSON.parse(new TextDecoder().decode(await asset('data/mtb-trails.json')));
-    const heads = [];
-    for (const t of data?.trails || []) {
-      if (t.length < 7) continue;
-      const x0 = t[1], z0 = t[2], x1 = t[3], z1 = t[4], L = Math.hypot(x1 - x0, z1 - z0) || 1;
-      let len = 0;
-      for (let i = 3; i + 1 < t.length; i += 2) len += Math.hypot(t[i] - t[i - 2], t[i + 1] - t[i - 1]);
-      const tx = (x1 - x0) / L, tz = (z1 - z0) / L;
-      heads.push({ x0, z0, tx, tz, yaw: Math.atan2(tx, tz), len, scale: t[0] });
+  // the buggies: one at each hike's trailhead (city-config.js HIKES), a little along the trail from where you arrive and
+  // at its edge, facing along it, so it's in view as you get there: the Arb's burnt orange, the rest in the other
+  // paints in turn
+  const trees = keep?.trees || null, trailPaints = PAINTS.buggy.filter((hex) => hex !== 0xd3601d);
+  HIKES.forEach((h, k) => {
+    // (the trees about the trailhead, once)
+    const near = [];
+    for (let i = 0; trees && i < trees.length; i += 3) {
+      if (Math.abs(trees[i] - h.x) < 70 && Math.abs(trees[i + 1] - h.z) < 70) near.push(trees[i], trees[i + 1]);
     }
-    heads.sort((a, b) => b.len * (1 + b.scale) - a.len * (1 + a.scale));
-    const chosen = [];
-    for (const h of heads) {
-      if (chosen.length >= 5) break;
-      if (!chosen.every((o) => Math.hypot(o.x - h.x0, o.z - h.z0) > 400)) continue;
-      // beside the trail a few metres in, on whichever side (or further along) is clear of the trees, the road and
-      // the water
-      for (const [a, s] of [[3, 3.2], [3, -3.2], [7, 3.2], [7, -3.2], [11, 3.6], [11, -3.6]]) {
-        const x = h.x0 + h.tx * a + h.tz * s, z = h.z0 + h.tz * a - h.tx * s;
-        if (clearFor(x, z, h.yaw)) { chosen.push({ x, z, yaw: h.yaw }); break; }
+    // clear of every trunk by a metre past its sides and tail, and for a few metres ahead, so it drives straight off
+    const offTrees = (x, z, yaw) => {
+      const sn = Math.sin(yaw), cs = Math.cos(yaw);
+      for (let i = 0; i < near.length; i += 2) {
+        const dx = near[i] - x, dz = near[i + 1] - z, along = dx * sn + dz * cs;
+        if (along > -3.2 && along < 10 && Math.abs(dx * cs - dz * sn) < 2.1) return false;
       }
+      return true;
+    };
+    for (const ahead of [16, 13, 19, 22, 11, 25]) for (const side of [2.4, -2.4, 3.2, -3.2]) {
+      const p = alongPath(h.path, h.at + ahead), yaw = Math.atan2(p.tx, p.tz);
+      const x = p.x + p.tz * side, z = p.z - p.tx * side;
+      if (!clearFor(x, z, yaw) || !offTrees(x, z, yaw)) continue;
+      place('buggy', x, z, yaw, k === 0 ? 0xd3601d : trailPaints[(k - 1) % trailPaints.length]);
+      return;
     }
-    chosen.forEach((h, k) => place('buggy', h.x, h.z, h.yaw, PAINTS.buggy[k % PAINTS.buggy.length]));
-  } catch (error) { log(`[specials] no trailheads: ${error}`); }
+    log(`[specials] no room for a trail buggy at ${h.name}`);
+  });
   log(`[specials] ${parked.filter((v) => v.kind === 'snowplow').length} snowplows and ${parked.filter((v) => v.kind === 'wrecker').length} tow trucks at the curb, ${parked.filter((v) => v.kind === 'buggy').length} trail buggies at the trailheads`);
 
   return {
