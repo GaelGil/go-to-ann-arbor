@@ -142,15 +142,169 @@
     </defs>
   </svg>
 
-  <!-- Loading Screen -->
+  <!-- Loading Screen: cycling GTA-style Ann Arbor illustrations -->
   <div id="loading-overlay" role="status" aria-live="polite">
-    <div class="loader">
-      <img class="mta-bullet app-logo loader-bullet" src="img/app-icon.png" alt="" aria-hidden="true">
-      <div class="loader-title">Go To Ann Arbor</div>
-      <div class="loader-track is-indeterminate" aria-hidden="true"><span id="loading-progress" class="loader-fill"></span></div>
-      <div id="loading-status">Loading city code and data...</div>
+    <div id="loading-slides" class="loader-slides" aria-hidden="true"></div>
+    <div class="loader-vignette" aria-hidden="true"></div>
+    <div class="loader-bar">
+      <div class="loader-brand">
+        <img class="mta-bullet app-logo loader-bullet" src="img/app-icon.png" alt="" aria-hidden="true">
+        <div class="loader-text">
+          <div class="loader-title">Go To Ann Arbor</div>
+          <div id="loading-scene" class="loader-scene"></div>
+        </div>
+      </div>
+      <div class="loader-meta">
+        <div id="loading-status">Loading city code and data...</div>
+        <div class="loader-track is-indeterminate" aria-hidden="true"><span id="loading-progress" class="loader-fill"></span></div>
+      </div>
     </div>
   </div>
+  <script>
+    // Cycle GTA-style Ann Arbor illustrations while the city loads, keeping at most two decoded images
+    // in memory and clearing them completely once the overlay fades out.
+    (() => {
+      const overlay = document.getElementById('loading-overlay');
+      const stage = document.getElementById('loading-slides');
+      const caption = document.getElementById('loading-scene');
+      if (!overlay || !stage || window.lampPreview || overlay.classList.contains('hidden')) return;
+
+      const slides = [
+        { src: 'img/loading/main-street.jpg', label: 'Main Street · Downtown', pos: '58% 60%' },
+        { src: 'img/loading/road-work.jpg', label: 'Road Work · Downtown', pos: '50% 56%' },
+        { src: 'img/loading/big-house.jpg', label: 'The Big House · Michigan Stadium', pos: '50% 45%' },
+        { src: 'img/loading/parachute-jump.jpg', label: 'Parachute Jump · Over Ann Arbor', pos: '46% 48%' },
+        { src: 'img/loading/hook-game.jpg', label: 'Hook Game · West Liberty', pos: '54% 52%' },
+        { src: 'img/loading/boat-launch.jpg', label: 'Boat Launch · Huron River', pos: '52% 56%' },
+        { src: 'img/loading/diag-scooter.jpg', label: 'The Diag & Burton Tower · Central Campus', pos: '50% 52%' },
+        { src: 'img/loading/arb-buggy.jpg', label: 'Nichols Arboretum · The Arb', pos: '50% 54%' },
+        { src: 'img/loading/argo-cascades.jpg', label: 'Argo Cascades · Huron River', pos: '44% 54%' },
+        { src: 'img/loading/gallup-fishing.jpg', label: 'Gallup Park · Huron River', pos: '52% 52%' },
+        { src: 'img/loading/rollback-stunt.jpg', label: 'Rollback Ramp · Old West Side', pos: '48% 50%' },
+        { src: 'img/loading/train-cab.jpg', label: 'Train Cab · Huron River Line', pos: '56% 52%' },
+        { src: 'img/loading/city-bus.jpg', label: 'Transit Bus · Downtown', pos: '56% 54%' },
+        { src: 'img/loading/kerrytown-plow.jpg', label: 'Snow Day · Kerrytown', pos: '46% 52%' },
+        { src: 'img/loading/downtown-theater.jpg', label: 'Rainy Night · Liberty & State', pos: '54% 54%' },
+        { src: 'img/loading/huron-hills-golf.jpg', label: 'Huron Hills Golf Course', pos: '44% 50%' },
+        { src: 'img/loading/park-swing.jpg', label: 'Park Swing · Ann Arbor', pos: '54% 50%' },
+        { src: 'img/loading/sidewalk-cafe.jpg', label: 'Sidewalk Cafe · Main Street', pos: '52% 56%' },
+        { src: 'img/loading/river-tubing.jpg', label: 'River Tubing · Huron River', pos: '46% 56%' },
+        { src: 'img/loading/airport-takeoff.jpg', label: 'Ann Arbor Municipal Airport', pos: '52% 48%' }
+      ];
+      for (let i = slides.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [slides[i], slides[j]] = [slides[j], slides[i]];
+      }
+
+      const slots = [0, 1].map(() => {
+        const img = document.createElement('img');
+        img.className = 'loader-slide';
+        img.alt = '';
+        img.decoding = 'async';
+        stage.appendChild(img);
+        return img;
+      });
+
+      const HOLD_MS = 6200;
+      let index = -1;
+      let activeSlot = 1;
+      let timer = 0;
+      let preloadTimer = 0;
+      let cleanupTimer = 0;
+      let preloader = null;
+      let stopped = false;
+      let lastAdvance = 0;
+
+      const preloadNext = (nextIndex) => {
+        if (stopped) return;
+        const next = slides[nextIndex];
+        if (!next) return;
+        if (!preloader) preloader = new Image();
+        preloader.decoding = 'async';
+        preloader.src = next.src;
+      };
+
+      const show = (nextIndex) => {
+        if (stopped) return;
+        clearTimeout(timer);
+        clearTimeout(preloadTimer);
+        const slide = slides[nextIndex];
+        const prevSlot = activeSlot;
+        const nextSlot = 1 - activeSlot;
+        const incoming = slots[nextSlot];
+        const outgoing = slots[prevSlot];
+        let revealed = false;
+
+        const reveal = () => {
+          if (stopped || revealed) return;
+          revealed = true;
+          incoming.onload = incoming.onerror = null;
+          activeSlot = nextSlot;
+          index = nextIndex;
+          lastAdvance = performance.now();
+          incoming.style.objectPosition = slide.pos;
+          incoming.className = `loader-slide kb-${nextIndex % 4}`;
+          // Force style flush so the Ken Burns animation starts cleanly from frame 0
+          void incoming.offsetWidth;
+          incoming.classList.add('is-active');
+          outgoing.classList.remove('is-active');
+          if (caption) {
+            caption.classList.remove('is-visible');
+            void caption.offsetWidth;
+            caption.textContent = slide.label;
+            caption.classList.add('is-visible');
+          }
+          clearTimeout(timer);
+          timer = setTimeout(() => show((index + 1) % slides.length), HOLD_MS);
+          // Warm only the single upcoming image shortly before the next crossfade
+          clearTimeout(preloadTimer);
+          preloadTimer = setTimeout(() => preloadNext((nextIndex + 1) % slides.length), 1200);
+        };
+
+        incoming.onload = reveal;
+        incoming.onerror = () => {
+          if (stopped || revealed) return;
+          incoming.onload = incoming.onerror = null;
+          clearTimeout(timer);
+          timer = setTimeout(() => show((nextIndex + 1) % slides.length), 1500);
+        };
+        incoming.src = slide.src;
+        if (incoming.complete && incoming.naturalWidth > 0) reveal();
+      };
+
+      const onTap = () => {
+        if (stopped || performance.now() - lastAdvance < 500) return;
+        show((index + 1) % slides.length);
+      };
+      overlay.addEventListener('click', onTap);
+
+      const releaseImages = () => {
+        if (preloader) { preloader.src = ''; preloader = null; }
+        for (const img of slots) {
+          img.onload = img.onerror = null;
+          img.removeAttribute('src');
+          img.src = '';
+        }
+        stage.replaceChildren();
+      };
+
+      window.stopLoadingSlides = (immediate = false) => {
+        if (stopped) {
+          if (immediate) { clearTimeout(cleanupTimer); releaseImages(); }
+          return;
+        }
+        stopped = true;
+        clearTimeout(timer);
+        clearTimeout(preloadTimer);
+        clearTimeout(cleanupTimer);
+        overlay.removeEventListener('click', onTap);
+        if (immediate) releaseImages();
+        else cleanupTimer = setTimeout(releaseImages, 750);
+      };
+
+      show(0);
+    })();
+  </script>
 
   <!-- 3D WebGPU Viewport Container -->
   <main id="canvas-container" aria-label="3D Interactive Go To Ann Arbor Viewport"></main>

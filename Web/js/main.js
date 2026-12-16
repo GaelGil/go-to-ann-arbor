@@ -327,6 +327,7 @@ async function initApp() {
   if (warmStart && loadingOverlay) {
     loadingOverlay.style.transition = 'none';
     loadingOverlay.classList.add('hidden');
+    window.stopLoadingSlides?.(true);
   }
   markInit('renderer');
 
@@ -4200,6 +4201,7 @@ async function initApp() {
         // Lamp's preview draws no frames on a screen, so a fade would never finish there: it goes at once.
         if (loadingOverlay && window.lampPreview) loadingOverlay.style.transition = 'none';
         if (loadingOverlay) loadingOverlay.classList.add('hidden');
+        window.stopLoadingSlides?.(!!window.lampPreview);
         warm.compiled = true;
         // every kind of car ready to get into, compiled a few seconds into play (compileLater)
         // (not on a phone, where each is compiled when the player first gets into one)
