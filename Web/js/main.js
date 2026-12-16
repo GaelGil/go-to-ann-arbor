@@ -1887,6 +1887,7 @@ async function initApp() {
   // the tee a round starts from with F, or -1: not while a car, bike or boat is in reach to get into (a car left by the
   // tee is got back into, not a round started)
   function teeToPlay(p) {
+    if (snowCover >= .06) return -1; // (no golf in the snow)
     const tee = golf.teeNear(p.position.x, p.position.z);
     if (tee < 0) return -1;
     const c = controllerManager.enterOrExit(parkedCars, trafficSystem, true);
@@ -3220,9 +3221,21 @@ async function initApp() {
   });
   // Snow can arrive before the UI is built, or change with the date.
   // Use the same visible cover threshold as footprints.
+  // Golf courses close in the snow, the other way round: off the map, the
+  // Teleport menu and the search, and a round stopped. Fishing goes on.
+  const summerSpots = LANDMARKS.filter((l) => l.art === 'golf');
+  const summerTrips = Object.fromEntries(summerSpots.filter((l) => TELEPORT_LOCATIONS[l.id]).map((l) => [l.id, TELEPORT_LOCATIONS[l.id]]));
   refreshSledding = () => {
     const open = snowCover >= .06;
     if (sledding.open === open) return;
+    for (const l of summerSpots) {
+      const i = LANDMARKS.indexOf(l);
+      if (open && i >= 0) LANDMARKS.splice(i, 1);
+      else if (!open && i < 0) LANDMARKS.push(l);
+      if (summerTrips[l.id]) { if (open) delete TELEPORT_LOCATIONS[l.id]; else TELEPORT_LOCATIONS[l.id] = summerTrips[l.id]; }
+    }
+    if (open && golf.active) golf.quit();
+    document.getElementById('golf-destinations').hidden = open;
     setSledHills(open);
     sledding.setOpen(open);
     document.getElementById('sled-destinations').hidden = !open;
