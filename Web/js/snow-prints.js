@@ -24,7 +24,9 @@ const tread = Fn(([uv, fade]) => {
     out.assign(mix(mix(read(lo.x, lo.y), read(hi.x, lo.y), b.x),
       mix(read(lo.x, hi.y), read(hi.x, hi.y), b.x), b.y));
   });
-  return out;
+  // A normal tread can already reach 1. Store impact separately so
+  // the deeper grooves survive filtering without clipping the tread.
+  return vec2(out.r.add(out.b.mul(.58)), out.g);
 });
 
 export function printsAt(p) {
@@ -50,11 +52,14 @@ export function createSnowPrints() {
   function inside(foot, center) {
     return Math.max(Math.abs(foot.px - center.x), Math.abs(foot.pz - center.z)) < SPAN;
   }
-  function stamp(foot, scale, y) {
+  function stamp(foot, scale, y, impact = 0) {
     // Only on the terrain, never from an upper level onto the ground
     // below it. The receiving shader clips each tread to actual snow.
-    if (active && Math.abs(foot.py - y) < .3 && inside(foot, eye)) {
-      trails.add(foot, scale);
+    if (active && Math.abs(foot.py - y) < .3 && inside(foot, eye) && trails.add(foot, scale, impact)) {
+      raster.invalidate();
+      // Paint both soles together on the landing frame. Ordinary
+      // steps still share the 15 Hz upload budget.
+      if (impact) lastUpload = -1;
     }
   }
   return {

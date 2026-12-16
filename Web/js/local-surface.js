@@ -2,8 +2,8 @@ import * as THREE from 'three/webgpu';
 import { abs, cameraPosition, length, max, smoothstep, texture, uniform } from 'three/tsl';
 import { TIER } from './device-tier.js';
 
-// A patch of the ground near the player, painted on the CPU into one map that follows them. The painters write two
-// channels (R and G) a texel; B and A are left empty. The centre moves in whole texels of a fixed world grid, so what's
+// A patch of the ground near the player, painted on the CPU into one map that follows them. Painters normally use
+// R and G. Snow also uses B for landing pressure. The centre moves in whole texels of a fixed world grid, so what's
 // painted never slides as the player goes.
 const far = 1e5;
 const centerUniform = () => uniform(new THREE.Vector2(far, far));

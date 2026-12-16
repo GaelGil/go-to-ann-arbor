@@ -4,6 +4,8 @@ import './offline-scene.mjs';
 const THREE = await import('three/webgpu');
 const { PersonRig, PERSON_BONES: B } = await import('../../Web/js/pedestrians.js');
 const { stairSpeed } = await import('../../Web/js/step-contact.js');
+const { createShoeContacts } = await import('../../Web/js/shoe-contact.js');
+const { soleField, STRIDE_MAP } = await import('../../Web/js/sole-field.js');
 const { entryTop, entryStair, onEntryStair, setEntrySolids } = await import('../../Web/js/houses.js');
 globalThis.__menorahWatch?.unref();
 
@@ -92,3 +94,46 @@ for (const n of [1, 4, 9]) for (const tread of n === 1 ? [.3] : [.24, .298, .34]
 }
 console.log(walks, 'curb and stair crossings at 24/60/120 Hz. Worst sole penetration in mm',
   Math.ceil(plant * 1000), 'planted,', Math.ceil(sweep * 1000), 'swinging');
+
+// The landing pose still has most of the airborne blend. A running
+// shoe can already be off the ground by the time that blend ends.
+const scene = new THREE.Scene(), contacts = createShoeContacts(scene);
+const shadows = scene.getObjectByName('ShoeContacts');
+const snow = new Uint8Array(STRIDE_MAP * STRIDE_MAP * 4);
+function jump(fps, speed) {
+  const rig = new PersonRig({ seed: 4.2 }), field = soleField();
+  const position = new THREE.Vector3(), person = { position, rig };
+  const cm = { activeMode: 'person', entities: { person }, nearColliders: () => [] };
+  const floor = () => 0, dt = 1 / fps;
+  rig.reset(0, 0, 0, floor);
+  for (const foot of rig.feet) field.add(foot, rig.s);
+  for (let i = 1; i <= fps; i++) {
+    const t = i * dt, air = Math.max(0, 5.2 * t - 7.25 * t * t);
+    person.jumping = air > .005;
+    position.set(0, air, speed * t);
+    rig.update(dt, 0, position.z, 0, floor, null, air);
+    contacts.update(cm, [], position, t);
+    if (!person.jumping) break;
+    assert.equal(shadows.count, 0);
+    assert.equal(rig.landImpact, 0);
+  }
+  assert.ok(rig.landImpact > 0 && rig.airBlend > .2);
+  assert.equal(shadows.count, speed ? 1 : 2);
+  for (const foot of rig.feet) {
+    assert.equal(field.add(foot, rig.s, rig.landImpact), !foot.swing, 'only stamp planted soles');
+    assert.equal(field.add(foot, rig.s), false, 'standing on a print must not stamp it again');
+  }
+  // Check for extra pressure at the landing site in the actual tread map.
+  snow.fill(0);
+  field.paint(snow, 0, 0, position.z);
+  let impact = 0;
+  for (let k = 2; k < snow.length; k += 4) impact += snow[k];
+  assert.ok(impact > 0);
+  field.advance(80);
+  assert.equal(field.near(position), false, 'the landing fades away with ordinary steps');
+  rig.update(dt, 0, position.z + speed * dt, 0, floor);
+  assert.equal(rig.landImpact, 0);
+}
+for (const fps of [20, 30, 60, 120]) for (const speed of [0, 4, 8.2]) jump(fps, speed);
+contacts.dispose();
+console.log('Snow landings in place, jogging and sprinting at 20/30/60/120 Hz.');

@@ -1437,6 +1437,7 @@ class PersonRig {
     this.airPelvisOff = 0; // pelvis height above jump base (m)
     this.jumpPrep = 0; // pre-takeoff crouch/backswing progress [0..1]
     this.jumpLead = 1; // +1 left leg leads jump, -1 right leg leads
+    this.landImpact = 0; // strength at touchdown, for one frame
     this.landDrop = 0; // spring-damped landing knee compression (m)
     this.landVel = 0;
     this.landRoll = 0; // forefoot-to-heel cushion roll on standing/walking landings
@@ -1491,7 +1492,7 @@ class PersonRig {
     this.gait = this.run = this.sprint = this.sway = 0;
     this.wasAirborne = false;
     this.yawRate = this.back = this.airBlend = this.prevAir = this.airVel = this.airPelvisOff = this.jumpPrep = 0;
-    this.landDrop = this.landVel = this.landRoll = 0;
+    this.landImpact = this.landDrop = this.landVel = this.landRoll = 0;
     this.jumpLead = 1;
     this.pelvisYaw = this.pelvisRoll = this.spreadF = this.thighSplit = this.arm = this.headTurn = this.bank = this.lean = 0;
     this.pelvisTilt = 0.025;
@@ -1540,12 +1541,14 @@ class PersonRig {
   // Posed on a ride (ride, perch and the like), sitting where its root is
   seat() {
     this.perched = true;
+    this.landImpact = 0;
     this.x = _rootPos.x;
     this.z = _rootPos.z;
   }
 
   update(dt, x, z, heading, ground, owner = null, air = 0, updatePose = true, diveTime = -1) {
     this.perched = false;
+    this.landImpact = 0;
     const dx = x - this.x;
     const dz = z - this.z;
     if (!this.placed || dx * dx + dz * dz > 9) {
@@ -1628,6 +1631,7 @@ class PersonRig {
       this.jumpPrep = 0;
       const fallSpeed = Math.max(1.2 * this.s, -this.airVel);
       const impact = clamp01(fallSpeed / (5.2 * this.s));
+      this.landImpact = impact;
       const gndY = ground(owner, x, z);
       const standH = this.standingHeight(gndY);
       this.standY = standH;

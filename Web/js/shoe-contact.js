@@ -45,7 +45,9 @@ export function createShoeContacts(scene) {
     mesh.setMatrixAt(mesh.count++, m);
   }
   function add(rig, fade, seated = false) {
-    if (seated ? !rig.seatedFeet : !rig.placed || rig.diving || rig.ragdolling || rig.airBlend > .2) return;
+    // The upper body keeps easing out of a jump after the first shoe
+    // has planted. At a sprint that shoe can lift again before it ends.
+    if (seated ? !rig.seatedFeet : !rig.placed || rig.diving || rig.ragdolling || rig.wasAirborne) return;
     const s = rig.s;
     for (const f of seated ? rig.seatedFeet : rig.feet) {
       if (f.swing || f.contact < .08 || mesh.count >= CAP) continue;
@@ -60,7 +62,7 @@ export function createShoeContacts(scene) {
       const path = Math.abs(f.py - ground) > .22 ? b2bTop(x, z) : -Infinity;
       const onPath = Math.abs(path - f.py) < .03;
       const floor = onPath ? b2bTop : groundHeight, y = onPath ? path : ground;
-      if (!seated) snow.stamp(f, s, y);
+      if (!seated) snow.stamp(f, s, y, rig.landImpact);
       const up = slope(floor, x, y, z, fx, fz), across = slope(floor, x, y, z, fz, -fx);
       stamp(x + fx * forward, f.py + .009 + up * forward, z + fz * forward,
         fz, fx, w, d, across, up, fade * (.24 + .76 * f.contact));
