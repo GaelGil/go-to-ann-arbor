@@ -24,7 +24,6 @@ const floorUnder = (x, z, y) => {
 // Lamp: scenic views placed at street level, which stand on the ground where they are
 const clamp01 = (t) => Math.max(0, Math.min(1, t));
 const angleDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
-const ACTION_SIDE = .95, ACTION_BACK = 2.8, ACTION_ANGLE = Math.atan2(ACTION_SIDE, ACTION_BACK);
 
 // The follow views' feel of speed and of a hit (CameraSystem.feel): the view widens with speed, up to this many degrees
 // (less on the Xbox, whose drawing budget a wider view strains); a hit shakes it briefly, a fast car hums it faintly
@@ -35,11 +34,10 @@ const reducedMotion = typeof matchMedia === 'function' ? matchMedia('(prefers-re
 
 const STREET_VIEWS = new Set(['diag', 'mainStreet', 'stateLiberty', 'burtonTower', 'burtonTop', 'bigHouse', 'arbRiver']);
 
-// Chase, action, cockpit, fixed-location and aerial cameras, with mouse/touch orbit and zoom.
+// Chase, cockpit, fixed-location and aerial cameras, with mouse/touch orbit and zoom.
 
 const CAMERA_PRESETS = [
   { id: 'chase',       name: '3rd-Person Chase',         category: 'follow', fov: 56 },
-  { id: 'action',      name: 'Low-Angle Action',         category: 'follow', fov: 60 },
   { id: 'pov',         name: 'First-Person / Cockpit',   category: 'follow', fov: 68 },
   { id: 'diag', name: 'The Diag',       category: 'scenic', fov: 52 },
   { id: 'mainStreet',    name: 'Main Street',   category: 'scenic', fov: 48 },
@@ -92,12 +90,11 @@ class CameraSystem {
     this.currentLookAt = new THREE.Vector3(0, 8, 440);
     this.initialized = false;
 
-    // Follow cameras (chase / action) are smoothed relative to the followed entity, see update()
+    // The chase camera is smoothed relative to the followed entity, see update()
     this.followEntity = null;
     this.followOffset = new THREE.Vector3();
     this.followLookOffset = new THREE.Vector3();
     this.followBaseY = 0;
-    this._standTurn = 0;
     this.smoothedSpeed = 0;
     this._desiredPos = new THREE.Vector3();
     this._desiredLook = new THREE.Vector3();
@@ -168,8 +165,9 @@ class CameraSystem {
   }
 
   setCameraPreset(presetId, snapImmediately = false) {
-    const preset = CAMERA_PRESETS.find((p) => p.id === presetId);
-    if (!preset) return;
+    // Older saves can still refer to the retired shoulder view.
+    const preset = CAMERA_PRESETS.find((p) => p.id === presetId) || CAMERA_PRESETS[0];
+    if (this.jumpCam && this.activePresetId !== preset.id) this.jumpCam = null;
     this.activePresetId = preset.id;
     this.setFov(preset.fov);
     if (snapImmediately) {
@@ -213,17 +211,16 @@ class CameraSystem {
     this.flyover = null;
     this.jumpCam = null;
     this.swingCam = null;
-    this._standTurn = 0;
     this._jumpLooked = false;
     this.setCameraPreset('chase', true);
   }
 
   // A real jump in the car cuts to a camera set down low beside where it will come down, which turns to follow it
-  // through the air and holds a moment after it lands, then the chase or action view glides back. Only from those two
-  // views, and only once the car has been up long enough that it isn't a curb or a bump. The same for the player
+  // through the air and holds a moment after it lands. Return to the selected view, gliding back in chase or
+  // cutting straight to the driver's seat in first person. Ignore curbs and bumps. The same for the player
   // flung hard off a bike or a motorbike, or out of a moving car: a big wipeout, followed by the body until it settles.
   updateJumpCam(entity, dt) {
-    const followView = this.activePresetId === 'chase' || this.activePresetId === 'action';
+    const followView = FOLLOW_CAMERAS.includes(this.activePresetId);
     let jc = this.jumpCam;
     if (jc && (entity !== jc.entity || !followView)) return this.endJumpCam(), false;
     const rag = entity.type === 'person' && entity.fallen && entity.rig?.ragdolling ? entity.rig.rag : null;
@@ -483,13 +480,13 @@ class CameraSystem {
   }
 
   // Lamp: on a playground swing (controllers.js boardSwing) or sat down anywhere (sitDown: a bench, a cafe chair, a
-  // picnic table, the bleachers), from the chase or action view, the camera eases well back and up behind them, a wide
+  // picnic table, the bleachers), from the chase view, the camera eases well back and up behind them, a wide
   // view out over what they face, and looks slowly about it, side to side and a little up and down, as someone taking
   // in the scenery would; the follow view glides back when they're up again
   updateSwingCam(entity, dt) {
     const cm = this.controllerManager, person = entity.type === 'person';
     const sw = person && cm.swings ? entity.swing : null, sit = person && !sw ? entity.sitting : null;
-    const followView = this.activePresetId === 'chase' || this.activePresetId === 'action';
+    const followView = this.activePresetId === 'chase';
     let sc = this.swingCam;
     const what = sw ? sw.seat : sit ? sit.seat : null;
     if (!what || !followView) {
@@ -509,6 +506,18 @@ class CameraSystem {
       this.setFov(what.covered ? 61 : 55);
     }
     sc.t += dt;
+    if (sit && what.tableView) {
+      const { x, z, tx, tz } = what.tableView;
+      const k = 1 - Math.exp(-dt * 3.5);
+      this._desiredPos.set(x, what.baseY + 1.62, z);
+      this._desiredLook.set(tx, what.baseY + 1.06, tz);
+      this.currentPos.lerp(this._desiredPos, k);
+      this.currentLookAt.lerp(this._desiredLook, k);
+      cm.walkIns.keepIndoors(this.currentPos, this.currentLookAt, what, dt);
+      this.camera.position.copy(this.currentPos);
+      this.camera.lookAt(this.currentLookAt);
+      return true;
+    }
     // The tall glass windbreaks are deliberately thin, so the usual
     // building test would pass straight through them. Keep the camera
     // in the open aisle, framing the bench and the departure board.
@@ -587,23 +596,22 @@ class CameraSystem {
       this.camera.userData.sightLine = focus;
       const wide = math.smoothstep(v.rest, .25, 4.6);
       if (wide < 1 || m.leaving) {
-        const action = m.leaving && this.activePresetId === 'action';
-        const ease = 1 - Math.exp(-dt * (action ? 3.6 : 2.5));
+        const ease = 1 - Math.exp(-dt * 2.5);
         const turn = m.leaving ? 1 : math.smoothstep(v.rest, .1, 2.85);
         const threeQuarter = what.yaw + v.side * 1.08;
-        const dest = m.leaving ? m.from.heading + Math.PI - (action ? ACTION_ANGLE : 0) : Math.atan2(cx - ox, cz - oz);
+        const dest = m.leaving ? m.from.heading + Math.PI : Math.atan2(cx - ox, cz - oz);
         const goal = threeQuarter + angleDiff(dest, threeQuarter) * turn;
-        const speed = action ? 2.36 : m.leaving ? 1.9 : 1.22;
+        const speed = m.leaving ? 1.9 : 1.22;
         v.angle += math.clamp(angleDiff(goal, v.angle) * ease, -speed * dt, speed * dt);
         const sx = Math.sin(v.angle), sz = Math.cos(v.angle);
-        let dist = math.lerp(action ? 3 : m.leaving ? entity.chaseDistance : 3.25, sc.back, wide);
+        let dist = math.lerp(m.leaving ? entity.chaseDistance : 3.25, sc.back, wide);
         for (let r = .7; r < dist && cm.solidAt; r += .22) {
           if (cm.solidAt(p.x + r * sx, p.y + 1.3 + .13 * r, p.z + r * sz)) {
             dist = Math.max(1, r - .2); break;
           }
         }
         v.radius += (dist - v.radius) * (dist < 3 ? 1 : ease);
-        v.y += (math.lerp(action ? 1.04 : m.leaving ? entity.chaseHeight : 1.54, this._desiredPos.y - p.y, wide) - v.y) * ease;
+        v.y += (math.lerp(m.leaving ? entity.chaseHeight : 1.54, this._desiredPos.y - p.y, wide) - v.y) * ease;
         const x = p.x + sx * v.radius, z = p.z + sz * v.radius;
         this.currentPos.set(x, Math.max(p.y + v.y, floorUnder(x, z, p.y) + .65), z);
         // Keep the target at the same depth as the sitter while
@@ -632,7 +640,7 @@ class CameraSystem {
 
   endJumpCam() {
     this.jumpCam = null;
-    this.followEntity = null; // the follow view re-anchors from the jump camera and glides back
+    this.followEntity = null; // chase glides back, first person snaps to the seat
     this.setCameraPreset(this.activePresetId);
   }
 
@@ -671,7 +679,7 @@ class CameraSystem {
   // over them, nor inside a parking structure, which keeps its own camera between its decks
   pullClear(entity, dt) {
     const cm = this.controllerManager;
-    let clear = 1;
+    let clear = 1, throughShop = false;
     const parking = cm.parking;
     if (cm.solidAt && entity.type !== 'helicopter' && !(parking && parking.inside(entity.position.x, entity.position.z))) {
       const hx = entity.position.x, hy = entity.position.y + 1.2, hz = entity.position.z;
@@ -680,12 +688,33 @@ class CameraSystem {
       const n = Math.max(3, Math.min(10, Math.ceil(Math.hypot(dx, dz))));
       for (let i = 1; i <= n; i++) {
         const t = i / n;
-        if (cm.solidAt(hx + dx * t, hy + dy * t, hz + dz * t)) { clear = Math.max(0.12, (i - 1) / n - 0.05); break; }
+        const x = hx + dx * t, y = hy + dy * t, z = hz + dz * t;
+        // On foot we only call pullClear once outside. An open doorway
+        // is a gap in the walls, but the camera must come out with us
+        // before the leaf swings shut between us and the street.
+        throughShop = entity.type === 'person' && !!cm.walkIns?.roomAt(x, y, z);
+        if (throughShop || cm.solidAt(x, y, z)) {
+          let last = (i - 1) / n;
+          // On the steps a one-metre sample would jump a full stride.
+          // Find the doorway on this interval and clear its outer face.
+          if (throughShop) {
+            let end = t;
+            for (let j = 0; j < 5; j++) {
+              const mid = (last + end) / 2;
+              if (cm.walkIns.roomAt(hx + dx * mid, hy + dy * mid, hz + dz * mid)) end = mid;
+              else last = mid;
+            }
+          }
+          clear = Math.max(.12, last - (throughShop ? .44 / Math.hypot(dx, dz) : .05));
+          break;
+        }
       }
     }
     this.wallPull = clear < (this.wallPull ?? 1) ? clear : (this.wallPull ?? 1) + (clear - (this.wallPull ?? 1)) * (1 - Math.exp(-dt * 2.5));
     if (this.wallPull >= 0.999) return;
-    const hy = entity.position.y + 1.2, k = this.wallPull;
+    // At a doorway the near plane can come within a shoulder's width
+    // of the player. Carry the camera over their head through the gap.
+    const hy = entity.position.y + (throughShop ? 2.03 : 1.2), k = this.wallPull;
     this.currentPos.set(
       entity.position.x + (this.currentPos.x - entity.position.x) * k,
       hy + (this.currentPos.y - hy) * k,
@@ -815,20 +844,16 @@ class CameraSystem {
     if (back !== (this._back || 0)) { this._back = back; this._snap = true; }
     const pickup = this.pickupTurn(entity, dt);
     const yaw = entity.heading + (pickup ? pickup * this._pickup.yaw : 0);
-    // Resume on the same side after standing up, even if the
-    // player started walking part way through the turn. The action
-    // view has a fixed shoulder offset, so ease that angle back in.
-    if (entity.type !== 'person' || entity.sitting || this.activePresetId !== 'action') this._standTurn = 0;
-    if (this.swingCam?.arc && !entity.sitting && entity.type === 'person') {
-      const residual = angleDiff(this.swingCam.arc.angle - Math.PI, yaw + back);
-      if (this.activePresetId === 'chase') this.orbitYawOffset = residual;
-      if (this.activePresetId === 'action') this._standTurn = angleDiff(residual, -ACTION_ANGLE);
+    // Keep the same side when walking away from a seat part way through a turn.
+    if (this.activePresetId === 'chase' && this.swingCam?.arc && !entity.sitting && entity.type === 'person') {
+      this.orbitYawOffset = angleDiff(this.swingCam.arc.angle - Math.PI, yaw + back);
     }
-    if (this._standTurn) this._standTurn -= THREE.MathUtils.clamp(this._standTurn, -2.5 * dt, 2.5 * dt);
     const totalYaw = yaw + this.orbitYawOffset + back;
-    const ahead = yaw + back + (this._standTurn ?? 0);
-    // heard from inside (audio-sources.js: no electric car's warning hum from the driver's seat)
-    this.controllerManager.viewInside = this.activePresetId === 'pov';
+    const ahead = yaw + back;
+    // Use the outside lens, audio and mirror state for the entire cinematic shot.
+    // Resolve the cut first so the cockpit comes back on the very frame the shot ends.
+    const cut = this.updateOverride(dt) || this.updateJumpCam(entity, dt);
+    this.controllerManager.viewInside = this.activePresetId === 'pov' && !cut;
     // Clear the driver's head while keeping the headliner and side
     // glass inside the frustum. Restore the street lens on exit.
     const transfer = this.controllerManager.doorMove;
@@ -838,8 +863,7 @@ class CameraSystem {
       this.camera.updateProjectionMatrix();
     }
 
-    if (this.updateOverride(dt)) return;
-    if (this.updateJumpCam(entity, dt)) return;
+    if (cut) return;
     if (this.updateFlyover(dt)) return;
     if (this.updateSwingCam(entity, dt)) return;
 
@@ -867,24 +891,6 @@ class CameraSystem {
           entity.position.x + Math.sin(viewYaw) * 5.2,
           entity.position.y + entity.cameraTargetOffset.y + lookUpBias + (this.lookUp || 0),
           entity.position.z + Math.cos(viewYaw) * 5.2
-        );
-        break;
-      }
-
-      case 'action': {
-        const sideOffset = entity.type === 'car' ? 2.65 : (entity.type === 'helicopter' ? 4.2 : ACTION_SIDE);
-        const backDist = (entity.type === 'car' ? 3.6 : (entity.type === 'helicopter' ? 8.5 : ACTION_BACK)) + speedLag;
-        const lowY = entity.type === 'helicopter' ? entity.position.y + 1.2 : entity.position.y + 0.92;
-
-        desiredPos.set(
-          entity.position.x - Math.sin(ahead) * backDist + Math.cos(ahead) * sideOffset,
-          Math.max(floorUnder(entity.position.x, entity.position.z, entity.position.y) + 0.55, lowY),
-          entity.position.z - Math.cos(ahead) * backDist - Math.sin(ahead) * sideOffset
-        );
-        desiredLook.set(
-          entity.position.x + Math.sin(ahead) * 3.2,
-          entity.position.y + 1.05,
-          entity.position.z + Math.cos(ahead) * 3.2
         );
         break;
       }
@@ -1026,7 +1032,7 @@ class CameraSystem {
       desiredLook.y += ground;
     }
 
-    if (pickup && (this.activePresetId === 'chase' || this.activePresetId === 'action' || this.activePresetId === 'pov')) {
+    if (pickup && FOLLOW_CAMERAS.includes(this.activePresetId)) {
       const m = this._pickup;
       const x = (m.startX * m.cs + m.startZ * m.sn) * pickup;
       const z = (m.startZ * m.cs - m.startX * m.sn) * pickup;
@@ -1039,7 +1045,7 @@ class CameraSystem {
       this.currentLookAt.copy(desiredLook);
       this.initialized = true;
       this.followEntity = null; // the follow cameras re-anchor from here
-    } else if (this.activePresetId === 'chase' || this.activePresetId === 'action') {
+    } else if (this.activePresetId === 'chase') {
       // Smoothed in the followed entity's frame rather than in world space. A world-space follower trails a moving
       // target by a distance that depends on the frame time (about speed x dt), so with uneven frame times the camera
       // surged back and forth behind an accelerating or fast car. Relative to the entity a steady drive keeps the
@@ -1090,7 +1096,8 @@ class CameraSystem {
       }
       // not into a building behind the player (their back to a wall, a car backed up to a storefront): drawn in along
       // the line from them until it's clear, at once, and eased back out once there's room again
-      if (inShop) this.wallPull = 1;
+      const crossing = walkIns?.followDoor?.(this.currentPos, entity.position);
+      if (inShop || crossing) this.wallPull = 1;
       else this.pullClear(entity, dt);
       // inside a parking structure: kept between the deck the player is on and the one over them, wherever the
       // camera is, so it never looks down through a deck from the floor above or up from the one below
@@ -1105,7 +1112,7 @@ class CameraSystem {
         }
       }
       // inside a shop walked into (more-landmarks.js buildWalkIns): kept in its rooms and under its ceiling
-      walkIns?.keepIndoors(this.currentPos, this.currentLookAt, entity.position, dt);
+      if (!crossing) walkIns?.keepIndoors(this.currentPos, this.currentLookAt, entity.position, dt);
       // a car or bike driven into the river: once its roof is under, the camera goes under with it
       const level = entity.type === 'kayak' || entity.type === 'helicopter' ? null : waterLevel(entity.position.x, entity.position.z);
       if (level != null && riverDepth(entity.position.x, entity.position.z) > 0.2 && entity.position.y + 1.3 < level) {
@@ -1126,7 +1133,7 @@ class CameraSystem {
     this.camera.position.copy(this.currentPos);
     this.camera.lookAt(this.currentLookAt);
     this.feel(entity, dt, elapsed);
-    if (this.activePresetId === 'chase' || this.activePresetId === 'action') {
+    if (this.activePresetId === 'chase') {
       // Aim through foreground leaves at the player. Use the visible
       // hip while walking a bike out, before rider and bike coincide.
       const at = this.controllerManager.cycleMove?.pose.hip;
@@ -1140,13 +1147,13 @@ class CameraSystem {
     }
   }
 
-  // Speed and hits felt in the follow views (SPEED_FOV): in the car or on the bike the chase and action views widen
+  // Speed and hits felt in the follow views (SPEED_FOV): in the car or on the bike the chase view widens
   // from about 18 mph to 67 mph (eased with smoothedSpeed, over the preset's own view: projectFov); a hit in the car
   // (controllers.js feelHit sets `jolt`) shakes the view a few centimetres and a fraction of a degree, gone in about
   // 0.3 s; past about 56 mph the car's view hums faintly; and it leans a degree or two into a bend
   feel(entity, dt, elapsed) {
     const cm = this.controllerManager;
-    const follow = this.activePresetId === 'chase' || this.activePresetId === 'action';
+    const follow = this.activePresetId === 'chase';
     const riding = entity.type === 'car' || entity.type === 'cyclist';
     // (and a few degrees more with the nitrous open, as it eases open and shut: none for reduced motion)
     const nos = follow && riding && !reducedMotion?.matches ? entity.nos?.on || 0 : 0;

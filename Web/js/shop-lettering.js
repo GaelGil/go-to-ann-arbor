@@ -6,7 +6,6 @@ const SERIF = 'Georgia, "Times New Roman", serif', SANS = '"Avenir Next", "Helve
 const SCRIPT = '"Snell Roundhand", "Brush Script MT", "Segoe Script", Georgia, cursive';
 const SLAB = 'Rockwell, "American Typewriter", Georgia, serif';
 const CREAM = '#f3e7c9';
-// The enamel and ink palette also supplies the sidewalk blade signs.
 const STYLES = {
   restaurant: { boards: ['#6e1f1c', '#3a2a22', '#2f3b2a', '#4a1f2e'], font: SERIF, script: true },
   fast_food: { boards: ['#c2261c', '#d98a12', '#1c6a3a', '#b8321e'], ink: '#fff8e8', font: SANS, weight: 800, caps: true },
@@ -179,10 +178,7 @@ export function signStyle(name, type, cuisine, category) {
   const base = CUISINE_STYLES[cuisine] || STYLES[type] || { font: FONTS[category] || SANS };
   const board = base.boards?.[pick % base.boards.length] || BOARD_COLORS[category] || BOARD_COLORS[3];
   const neon = base.neon?.[(pick >>> 3) % base.neon.length];
-  const style = { ...base, board, neon, pick, ...LOCAL[name] };
-  const ink = style.ink;
-  style.enamelInk = pale(board) ? (ink && !pale(ink) ? ink : '#1c1c1e') : (ink && pale(ink) ? ink : CREAM);
-  return style;
+  return { ...base, board, neon, pick, ...LOCAL[name] };
 }
 
 // Measure ink bounds, including descenders and italics. Font metrics

@@ -11,7 +11,8 @@
 import { GEO } from './city-geodata.js';
 import { bridgeDecks } from './terrain.js';
 import { cityUniforms } from './tsl-materials.js';
-import { asset, log } from '../lamp-game.js';
+import { log } from '../lamp-game.js';
+import { asset } from './city-asset.js';
 
 // the sky now, from weather.js (null: not the "Now" sky, so dry)
 let weather = null;

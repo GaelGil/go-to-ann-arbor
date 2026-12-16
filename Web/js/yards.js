@@ -4,9 +4,14 @@
 // only as the player comes near when the city streams (device-tier.js), and the trees of the woods and the curb cuts,
 // small enough to read whole (data/woods.bin.gz, data/curb-cuts.bin.gz). loadYardData() reads the small ones and the
 // squares' index once, before the city is built; the whole city's yards are read at once only where it's built whole.
-import { asset } from '../lamp-game.js';
+import { asset } from './city-asset.js';
 
 const SQUARE = 500;
+// Houses, ground layers and grass ask for the same tiles, often before
+// the first request has finished. Share the read and decompression, but
+// let each caller build its own rings. Keep at most one starting area.
+const squareData = new Map();
+const RECENT_SQUARES = 64;
 const files = { index: null, woods: null, cuts: null };
 
 async function unzipped(url) {
@@ -25,6 +30,7 @@ export async function loadYardData() {
     asset('data/yards/index.json').then((b) => JSON.parse(new TextDecoder().decode(b))),
     unzipped('data/woods.bin.gz'), unzipped('data/curb-cuts.bin.gz')
   ]);
+  squareData.clear();
   files.index = index;
   // WDS1: n, then x, z of each tree, then each one's kind (0 woods, 1 parks and cemeteries, 2 yards)
   const n = new Uint32Array(woods, 4, 1)[0], xz = new Float32Array(woods, 8, n * 2), kinds = new Uint8Array(woods, 8 + n * 8, n);
@@ -55,7 +61,19 @@ export const squareBounds = (key) => {
 // One square's yards (YRD1): [{ id, kind, rings }], every ring a flat [x, z, ...] Float32Array, in the city's order
 async function readSquare(key) {
   const x = Math.round(key / 100000), z = key - x * 100000;
-  const buf = await unzipped(`data/yards/${x}_${z}.bin.gz`);
+  // Grass at the edge of town can ask for a tile outside the survey.
+  if (files.index && !Object.hasOwn(files.index.tiles, `${x},${z}`)) return [];
+  let read = squareData.get(key);
+  if (read) squareData.delete(key);
+  else {
+    read = unzipped(`data/yards/${x}_${z}.bin.gz`).catch(error => {
+      if (squareData.get(key) === read) squareData.delete(key);
+      throw error;
+    });
+    if (squareData.size >= RECENT_SQUARES) squareData.delete(squareData.keys().next().value);
+  }
+  squareData.set(key, read);
+  const buf = await read;
   const [n, rings] = new Uint32Array(buf, 4, 3);
   const ids = new Uint32Array(buf, 16, n), kinds = new Uint32Array(buf, 16 + n * 4, n), ringsOf = new Uint32Array(buf, 16 + n * 8, n);
   const lens = new Uint32Array(buf, 16 + n * 12, rings), coords = new Float32Array(buf, 16 + n * 12 + rings * 4);

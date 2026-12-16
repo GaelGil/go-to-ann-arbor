@@ -173,7 +173,7 @@ class Quadtree {
   }
 }
 
-function buildCityBlocks(scene, landmarkColliders = [], addresses = null, gasStations = null, openRoofs = []) {
+async function buildCityBlocks(scene, landmarkColliders = [], addresses = null, gasStations = null, openRoofs = []) {
   const group = new THREE.Group();
   group.name = 'CityBlocks';
   const colliders = [];
@@ -625,7 +625,7 @@ function buildCityBlocks(scene, landmarkColliders = [], addresses = null, gasSta
   if (houseRecords.length) {
     registerHouseSigns(houseRecords, GEO.signs, signBands);
     group.add(TIER.stream
-      ? streamHouses(houseRecords, addresses, { radius: TIER.stream * (TIER.farCut < 1 ? 0.8 : 1), ...groundStreamCenter(), farCut: TIER.farCut })
+      ? await streamHouses(houseRecords, addresses, { radius: TIER.stream * (TIER.farCut < 1 ? 0.8 : 1), ...groundStreamCenter(), farCut: TIER.farCut })
       : buildHouses(houseRecords, addresses));
   }
   if (churches.length) { group.add(buildChurches(churches, signBands)); log(`[churches] ${churches.length}`); }

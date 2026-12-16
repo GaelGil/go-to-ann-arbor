@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { asset, log } from '../lamp-game.js';
+import { log } from '../lamp-game.js';
+import { asset } from './city-asset.js';
 import { groundHeight } from './terrain.js';
 import { LIFT } from './ground-lifts.js';
 

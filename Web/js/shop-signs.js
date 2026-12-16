@@ -2,9 +2,8 @@ import * as THREE from 'three/webgpu';
 import { attribute, smoothstep, texture, vec3, vec4 } from 'three/tsl';
 import { GEO } from './city-geodata.js';
 import { TIER } from './device-tier.js';
-import { shopBays, shopOutlines } from './shop-types.js';
+import { shopBays } from './shop-types.js';
 import { signSites } from './shop-mounts.js';
-import { BLADE_ROWS, bladeSigns } from './shop-blades.js';
 import { signStyle, letterShop } from './shop-lettering.js';
 
 const CELL_W = 384, CELL_H = 60, COLS = 10, ROWS = 128; // an atlas up to 3840 x 7680: 1,280 signs
@@ -155,7 +154,7 @@ function letterAtlas(w, h, mask) {
   };
 }
 
-function applyLetters(face, mount, { span, uv, tint, style, type }, blades, back, bay) {
+function applyLetters(face, mount, { span, uv, tint, style, type }, fine, back, bay) {
   const half = span / 2, h = mount.height / 2;
   const normal = (u, v, d) => [mount.nz * u + mount.nx * d, v, -mount.nx * u + mount.nz * d];
   const p = (u, v, d) => [mount.x + mount.nz * u + mount.nx * d, mount.y + v, mount.z - mount.nx * u + mount.nz * d];
@@ -171,7 +170,7 @@ function applyLetters(face, mount, { span, uv, tint, style, type }, blades, back
   // the face. No rectangle obscures the material between characters.
   const depth = mount.loose ? .012 : .017;
   const raised = mount.fascia ? .057 : style.gold ? .031 : .044;
-  if (blades) {
+  if (fine) {
     layer(depth, 0x302b29, 0, -.023);
     layer(depth + raised * .39, 0x62605e, 0, -.005);
     if (TIER.name === 'full') layer(depth + raised * .72, 0x8e8172, 0);
@@ -180,14 +179,14 @@ function applyLetters(face, mount, { span, uv, tint, style, type }, blades, back
   if (mount.wall && !mount.low) {
     const surface = mount.shared ? (u, v, d) => [bay.x + mount.nz * u + mount.nx * d, mount.y + v,
       bay.z - mount.nx * u + mount.nz * d] : p;
-    hardware(back.polygon, surface, normal, bay, mount, style, type, blades);
+    hardware(back.polygon, surface, normal, bay, mount, style, type, fine);
   }
 }
 
 // The main atlas outlives individual residential squares. Keep only
 // those few cells' coordinates and ink styles. A square owns the same
 // small mesh for as long as it owns the roof and entrance under it.
-function homeLetters(homes, material, blades) {
+function homeLetters(homes, material, fine) {
   return (made) => {
     const previous = made.getObjectByName('HouseLetters');
     if (previous?.material === material) return;
@@ -203,7 +202,7 @@ function homeLetters(homes, material, blades) {
       if (!art) continue;
       const mount = { ...art.mount, ...site };
       const span = art.span * Math.min(1, site.height / art.mount.height);
-      applyLetters(face, mount, { ...art, span: Math.min(site.width, span) }, blades);
+      applyLetters(face, mount, { ...art, span: Math.min(site.width, span) }, fine);
       used = true;
     }
     if (!used) return;
@@ -223,22 +222,16 @@ function buildShopSigns(group, glow, bands = []) {
   if (!count) return { count: 0 };
 
   const mask = TIER.name === 'phone';
-  const blades = TIER.name === 'full' || TIER.name === 'light';
-  const W = CELL_W * COLS, H = CELL_H * Math.ceil(count / COLS) + (blades ? BLADE_ROWS : 0);
+  const fine = TIER.name === 'full' || TIER.name === 'light';
+  const W = CELL_W * COLS, H = CELL_H * Math.ceil(count / COLS);
   const atlas = letterAtlas(W, H, mask), { ctx } = atlas;
 
   const face = batch('ShopSignFaces', true), back = batch('ShopSignBoards', false);
   const bays = shopBays(), sites = signSites({ names, list }, count, bays, bands);
-  const hang = blades && bladeSigns(ctx, W, H, bays, shopOutlines(), {
-    quad: (corners, n) => back.polygon(corners, n, 0x1c1d1f),
-    face: (corners, n, uv) => face.polygon(corners, n, 0xffffff, .42, uv)
-  });
   const homes = new Map();
   let onAwnings = 0;
-  for (const { i, name, label, type, cuisine, cat, bay, ground, mount } of sites) {
+  for (const { i, name, label, type, cuisine, cat, bay, mount } of sites) {
     const style = signStyle(name, type, cuisine, cat);
-    if (hang && mount.wall && !mount.span && !mount.shared)
-      hang(i, type, cuisine, style.pick, ground, style.board, style.enamelInk, style.neon);
 
     const cx = (i % COLS) * CELL_W, cy = Math.floor(i / COLS) * CELL_H;
     const cell = { x: cx, y: atlas.localY(cy), w: CELL_W, h: CELL_H };
@@ -249,7 +242,7 @@ function buildShopSigns(group, glow, bands = []) {
     const art = { span, uv, tint, style, type };
     if (mount.cloth) onAwnings++;
     if (mount.home) homes.set(i, { ...art, mount });
-    else applyLetters(face, mount, art, blades, back, bay);
+    else applyLetters(face, mount, art, fine, back, bay);
   }
 
   const tex = atlas.finish();
@@ -277,7 +270,7 @@ function buildShopSigns(group, glow, bands = []) {
   group.add(back.mesh(backMat), face.mesh(faceMat));
   group.userData.terrain = 'set';
   console.info(`[shop signs] ${sites.length} storefront signs, ${onAwnings} lettered on their awning's valance`);
-  return { count: sites.length, attachHomes: homeLetters(homes, faceMat, blades) };
+  return { count: sites.length, attachHomes: homeLetters(homes, faceMat, fine) };
 }
 
 export { buildShopSigns };

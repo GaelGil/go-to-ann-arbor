@@ -24,7 +24,6 @@ import { instrumentCluster } from '../../Web/js/gearbox.js';
 import { CURB_DEPTH, drivewayCuts, flareWidth, rollOnApron } from '../../Web/js/driveway-cuts.js';
 import { fitDraft, draftEntries } from '../../Web/js/drafted-steps.js';
 import { bedPlan, gardenSite, habit, withinYard } from '../../Web/js/garden-plan.js';
-import { bracket } from '../../Web/js/shop-blades.js';
 import { entryGrade, lowerFloors, upperStorey } from '../../Web/js/entry-grade.js';
 import { soleField, STRIDE_MAP } from '../../Web/js/sole-field.js';
 register(new URL('./kit-hooks.mjs', import.meta.url));
@@ -1325,29 +1324,6 @@ function shopHardware() {
     const n = g.attributes.normal;
     for (let i = 0; i < n.count; i++) close(new THREE.Vector3().fromBufferAttribute(n, i).length(), 1);
     g.dispose();
-  }
-  for (const round of [false, true]) {
-    const check = (points, normal) => {
-      const [a, b, c] = points.map(p => new THREE.Vector3(...p));
-      close(b.sub(a).cross(c.sub(a)).normalize().dot(new THREE.Vector3(...normal)), 1);
-    };
-    let count = 0;
-    const face = (points, normal, uv) => {
-      check(points, normal);
-      for (const [x, y, z] of points) {
-        assert.ok(y >= 2.61 && y <= 3.62);
-        assert.ok(-.8 * x + .6 * z > .3 && -.8 * x + .6 * z < 1.4);
-      }
-      const side = .6 * normal[0] + .8 * normal[2];
-      // Texture reads left to right from both approaches.
-      for (let i = 0; i < 3; i++) {
-        const [x, , z] = points[i];
-        close(uv[i][0], side * (.84 + .8 * x - .6 * z) / .5);
-      }
-      count++;
-    };
-    bracket({ face, quad: check }, { x: 0, z: 0, ux: .6, uz: .8, y: 3.11, radius: .5, round }, (s, t) => [s, t]);
-    assert.equal(count, round ? 40 : 16);
   }
 }
 

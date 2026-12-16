@@ -1,4 +1,5 @@
-import { asset, log } from '../lamp-game.js';
+import { log } from '../lamp-game.js';
+import { asset } from './city-asset.js';
 import { groundHeight } from './terrain.js';
 import { LIFT } from './ground-lifts.js';
 import { fitDraft, draftEntries } from './drafted-steps.js';

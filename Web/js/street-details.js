@@ -12,6 +12,7 @@ import { blockLift } from './wheel-support.js';
 import { b2bTop } from './b2b-trail.js';
 import { bridgeLampSeat } from './bridge-structure.js';
 import { TIER } from './device-tier.js';
+import { nextTask } from './next-task.js';
 import { twinLamp, singlePost, castIron, frostedGlass } from './globe-lamps.js';
 import { detailRange } from './scene-culling.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -146,7 +147,7 @@ function createWalkSignalMaterial(clock) {
   return mat;
 }
 
-function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStructure = null, draftedYard = [], keepOut = [], paved = null, pavilions = []) {
+async function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStructure = null, draftedYard = [], keepOut = [], paved = null, pavilions = []) {
   const group = new THREE.Group();
   group.name = 'StreetDetails';
 
@@ -1261,6 +1262,7 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
   mailboxInst.instanceMatrix.needsUpdate = true;
   group.add(mailboxInst);
 
+  await nextTask();
   // =========================================================================
   // 7. LUSH TREES: PARKS & PLAZAS, CENTRAL PARK WOODLANDS, AVENUE & CROSS-STREET TREES
   //    London planes, honey locusts & American elms (one unified trunk + crown instanced mesh per species & band)
@@ -1490,6 +1492,7 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
     canopy[i * 3] = t.x; canopy[i * 3 + 1] = t.z;
     canopy[i * 3 + 2] = t.spread ? t.spread * 0.5 : Math.max(2.5, (t.height || 11 * (t.scale ?? 1)) * 0.3);
   });
+  await nextTask();
   const treeField = createTreeField(scene, keptTrees, colliders,
     { stream: TIER.stream, at: TIER.stream ? groundStreamCenter() : null });
   group.add(treeField.group);
@@ -1502,6 +1505,7 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
   // Lamp: the understory of the mapped woods (OpenStreetMap's woods, yards.js woodsTrees kind 0): a bush or a clump of
   // saplings beside three in four of their trees, drawn only within 160 m, so a wood reads as a thicket from its road
   if (TIER.name !== 'phone') {
+    await nextTask();
     const W = woodsTrees(), bushes = [], floor = [];
     const greens = [0x3d5c2a, 0x4a6a30, 0x557236, 0x3a5528, 0x5e7a3a];
     // (Lamp: a wood's tree has its brush: a bush or a clump of saplings, and a second, smaller one round it from the
@@ -1577,6 +1581,7 @@ function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStr
       brush(t.x, t.z, r, r < 0.5);
       wildLots++;
     }
+    await nextTask();
     keepWhere(bushes, (b) => clearance(b.x, b.z) >= Math.max(b.w, b.len) / 2 + 0.15);
     // (Lamp: none on the Border to Border Trail: a bush whose spread reaches within 0.4 m of its tread's edge is left
     // out, as the trees beside it are stepped off it above)

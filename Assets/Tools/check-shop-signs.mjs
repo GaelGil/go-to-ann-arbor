@@ -125,6 +125,12 @@ assert.equal(letters.length, 1);
 assert.equal(letters[0].material, group.getObjectByName('ShopSignFaces').material);
 const layers = TIER.name === 'full' ? 4 : TIER.name === 'light' ? 3 : 1;
 assert.equal(letters[0].geometry.attributes.position.count, (5 + 7 * layers) * 6);
+// Each tenant contributes only the prints attached to its wall or cloth.
+// A category sign projecting over the pavement would add extra faces.
+const mounted = signSites(GEO.signs, GEO.signs.list.length / 7, shopBays(), bands);
+const prints = mounted.reduce((n, { mount }) => n + (mount.cloth ? 1 : layers), 0);
+assert.equal(group.getObjectByName('ShopSignFaces').geometry.attributes.position.count +
+  letters[0].geometry.attributes.position.count, prints * 6);
 const A = new THREE.Vector3(), B = A.clone(), C = A.clone(), N = A.clone();
 let triangles = 0;
 for (const mesh of [...group.children, ...letters]) {

@@ -1,7 +1,8 @@
 import * as THREE from 'three/webgpu';
 import { attribute, float, mix, smoothstep, positionGeometry, normalWorld, vec3 } from 'three/tsl';
 import { mergeGeometries, toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
-import { asset, log } from '../lamp-game.js';
+import { log } from '../lamp-game.js';
+import { asset } from './city-asset.js';
 import { groundHeight, groundTilt, waterLevel, riverDepth, riverbedHeight } from './terrain.js';
 import { inCascades } from './cascades.js';
 import { PARKING_LOTS } from './city-config.js';

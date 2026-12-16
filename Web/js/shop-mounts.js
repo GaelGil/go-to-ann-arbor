@@ -105,7 +105,7 @@ export function signSites({ names, list }, count, bays, bands) {
     if (marqueeSigns.has(i) || OWN_SIGNS.some(([sx, sz]) => Math.hypot(x - sx, z - sz) < 3)) continue;
     const place = signPlace(i), bay = bySign.get(i);
     const type = SHOP_TYPES[signType(i)], cuisine = SHOP_CUISINES[signCuisine(i)];
-    const site = { i, name: names[ni], type, cuisine, cat, bay, ground: place?.ground };
+    const site = { i, name: names[ni], type, cuisine, cat, bay };
     if (place) {
       const awning = awningOver(place.x, place.z, place.nx, place.nz);
       site.mount = storeMount(place, bay, type, awning && !cloth.has(awning) && awning);

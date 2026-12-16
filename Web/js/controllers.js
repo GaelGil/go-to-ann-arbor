@@ -2538,8 +2538,6 @@ class ThirdPersonControllerManager {
     // up a parking structure: the deck or ramp under them, the highest within a step of where they are now (their
     // own height, else that mode's player's; -Infinity for the ground itself) (parking-structures.js)
     if (this.parking && mode !== 'kayak') ground = Math.max(ground, this.parking.top(x, z, y ?? this.entities?.[mode]?.position.y));
-    // on foot in a shop walked into, or up the steps to its door: its floor (more-landmarks.js buildWalkIns)
-    if (this.walkIns && mode === 'person') ground = Math.max(ground, this.walkIns.top(x, z, y ?? this.entities?.person?.position.y));
     // Inside a big park drawn on its own (none in Ann Arbor: city-config.js BIG_PARK_BOUNDS is far away)
     const cp = BIG_PARK_BOUNDS;
     if (x > cp.minX && x < cp.maxX && z > cp.minZ && z < cp.maxZ) {
@@ -2561,7 +2559,10 @@ class ThirdPersonControllerManager {
       // lift is measured from the terrain underneath those surfaces.
       const baseY = visual ? Math.max(ground, deck + blockLift(x, z, this.paved))
         : ground + (this.isPointOnSidewalk(x, z) ? TOWN_BOUNDS.sidewalkHeight : 0.0);
-      return Math.max(baseY, this.pavilionTop?.(x, z, deck) ?? -Infinity,
+      // Compare a shop floor or doorstep to the raised sidewalk. Adding
+      // the curb to the finished floor lifted the player 22 cm indoors.
+      return Math.max(baseY, this.walkIns?.top(x, z, feet) ?? -Infinity,
+        this.pavilionTop?.(x, z, deck) ?? -Infinity,
         this.railways?.trackTop(x, z, feet) ?? -Infinity,
         this.bleachers?.top(x, z, feet) ?? -Infinity, this.houseSteps?.(x, z, feet) ?? -Infinity);
     }

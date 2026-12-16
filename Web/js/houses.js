@@ -1,6 +1,7 @@
 import { gpuOnly, dropBuffers } from './gpu-only.js';
 import { createShrubs } from './trees.js';
 import { TIER, uploadOnce } from './device-tier.js';
+import { nextTask } from './next-task.js';
 import * as THREE from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { Fn, attribute, float, vec2, vec3, log2, color, fract, floor, abs, clamp, max, min, mix, step, smoothstep, sin, fwidth, uv, texture, pow, mod, varying, positionGeometry, positionWorld, normalWorldGeometry, cameraPosition, normalize, dot, length } from 'three/tsl';
@@ -2773,7 +2774,7 @@ function buildHouses(records, addresses = null, { quiet = false, streamed = fals
 // frame), and those left 300 m beyond it let go. Every house's collider stays, built or not. The porch details in a
 // square are hidden beyond their own distances (`cullDistance`, scaled by `farCut`), as the scene's culling would.
 const STREAM_CELL = 250;
-function streamHouses(records, addresses, { radius, x, z, farCut = 1 }) {
+async function streamHouses(records, addresses, { radius, x, z, farCut = 1 }) {
   const cells = new Map();
   for (const r of records) {
     const key = Math.floor(r.cx / STREAM_CELL) * 100000 + Math.floor(r.cz / STREAM_CELL);
@@ -2820,7 +2821,16 @@ function streamHouses(records, addresses, { radius, x, z, farCut = 1 }) {
   };
   const near = (px, pz) => [...cells.keys()].filter((k) => !built.has(k) && distance(k, px, pz) < radius && pavingRead(k))
     .sort((a, b) => distance(a, px, pz) - distance(b, px, pz));
-  for (const k of near(x, z)) build(k, distance(k, x, z), x, z);
+  // First load only. A dense starting neighborhood can take several
+  // seconds to build. Finish each square intact before yielding.
+  let started = performance.now();
+  for (const k of near(x, z)) {
+    build(k, distance(k, x, z), x, z);
+    if (performance.now() - started > 100) {
+      await nextTask();
+      started = performance.now();
+    }
+  }
   let lastBuilt = -Infinity;
   // (a second player's place, in split screen, keeps and fills the houses around them too)
   const update = (px, pz, px2 = NaN, pz2 = NaN) => {

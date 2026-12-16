@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { asset, log } from '../lamp-game.js';
+import { log } from '../lamp-game.js';
+import { asset } from './city-asset.js';
 import { groundHeight, groundTilt, riverDepth } from './terrain.js';
 import { GEO as CITY } from './city-geodata.js';
 import { MOTO_SPECS } from './motorcycles.js';

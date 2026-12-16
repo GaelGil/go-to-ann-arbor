@@ -20,7 +20,7 @@ export function createSeats({ benches = [], seats = [], bleachers = [], boxOf = 
   }
   // (`busy`: someone of the town's is sat there now, a customer in a shop walked into, more-landmarks.js)
   for (const s of seats) list.push({ x: s.x, z: s.z, y: s.y, baseY: s.baseY, yaw: s.yaw, kind: s.kind,
-    covered: s.covered, approach: s.approach, box: boxOf(s), busy: s.busy });
+    covered: s.covered, approach: s.approach, tableView: s.tableView, box: boxOf(s), busy: s.busy });
   for (const s of bleachers) list.push({ x: s.x, z: s.z, y: s.y, yaw: s.yaw, kind: 'bleacher', box: null });
 
   const cells = new Map();

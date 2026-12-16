@@ -1,7 +1,8 @@
 import * as THREE from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { fitMoorings } from './dock-fit.js';
-import { asset, log } from '../lamp-game.js';
+import { log } from '../lamp-game.js';
+import { asset } from './city-asset.js';
 import { kayakGeometry } from './touring-kayak.js';
 import { board, timberMaterial } from './timber.js';
 import { cityUniforms } from './tsl-materials.js';

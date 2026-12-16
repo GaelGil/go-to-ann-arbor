@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { drawStops } from './stop-sign.js';
-import { asset, log } from '../lamp-game.js';
+import { log } from '../lamp-game.js';
+import { asset } from './city-asset.js';
 import { groundHeight } from './terrain.js';
 import { blockAt, nearestRoads } from './city-config.js';
 import { stopIndex, linesAt } from './stop-routes.js';

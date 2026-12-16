@@ -77,6 +77,7 @@ import { nearFootballField } from './football-fields.js';
 import { nearLiveryDeck } from './gallup-docks.js';
 import { onB2B } from './b2b-route.js';
 import { TIER } from './device-tier.js';
+import { nextTask } from './next-task.js';
 import { ARGO, plantCascadeBanks, cascadeBanks, cascadeGaps } from './cascades.js';
 
 // Live construction data consumed by the building and street-detail builders after buildCityGrid().
@@ -1689,7 +1690,7 @@ function gallupBanks(plant) {
 // `yards`: the whole city's lawns, driveways and curb cuts (yards.js allYards), or none to stream them square by square
 // (a change to how the yards are sorted into their looks raises YARDS_LOOK, so the tiles a play saved are made again)
 const YARDS_LOOK = 6; // 5: local paving coordinates and recessed driveway aprons; 6: fragments cut off the street keep their look
-function buildCityGrid(scene, yards = null) {
+async function buildCityGrid(scene, yards = null) {
   streetGroundSurfaces = [];
   const group = new THREE.Group();
   group.name = 'CityGrid';
@@ -2383,6 +2384,7 @@ function buildCityGrid(scene, yards = null) {
   mergeInto(lotGeos, roadMat);
   // Their painted stalls (parking-stripes.js)
   if (stripeGeos.length) mergeInto(stripeGeos, createStripeMaterial());
+  await nextTask();
   // The river sunk into its banks, with its bridges (river.js)
   const bridgeColliders = buildRiver(group, [...WATER_POLYGONS, ...cascadeGaps(), ...riverGaps()].map((rings) => flatGeo(rings, 0)), waterMat);
   // Woods (kind 0: oaks & maples, close together), park and cemetery trees (1) and yard trees (2)

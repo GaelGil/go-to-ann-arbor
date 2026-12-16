@@ -49,12 +49,14 @@ export function metalwork() {
   }
   // Each row goes around the outside. Turning through the rows
   // produces a round shaft, a rolled sheet or a continuous roof.
-  function skin(rows, hex, f = steel, closed = true, reverse = false) {
+  // Optionally project each point onto an atlas tile.
+  function skin(rows, hex, f = steel, closed = true, reverse = false, uvAt = null) {
     const n = rows[0].length;
     for (let i = 0; i < rows.length; i++) {
       const base = pos.length / 3;
       for (let k = 0; k < n; k++) {
-        corner(rows[i][k], hex, f);
+        if (uvAt) corner(rows[i][k], hex, f, ...uvAt(rows[i][k]));
+        else corner(rows[i][k], hex, f);
         if (!i || (!closed && k === n - 1)) continue;
         const a = base + k, b = base + (k + 1) % n;
         if (reverse) index.push(a - n, a, b - n, b - n, a, b);

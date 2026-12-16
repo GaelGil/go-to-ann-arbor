@@ -22,11 +22,13 @@ the city's inventory, traffic and people; Michigan Stadium ("the Big House") mod
   and stands (it flies into the bowl; `helicopterFloor` in `controllers.js` uses `bowlSurface`), and any roof it
   was above: a house's own pitched roofs (houses.js gives the house's collider `roofs`, each a plane set), other
   buildings' flat tops. A roof it rests on doesn't push it sideways; one above it is still a wall.
-- **Cameras**. V cycles through chase, low-angle action and first person. Shift+V reverses the order.
+- **Cameras**. V or Shift+V switches between third-person chase and first person.
   Click the camera name to choose a scenic view or the drone. V or Shift+V returns to chase from either.
+  A big jump in the car cuts to a cinematic view from either driving camera. After landing, chase glides back
+  and first person cuts straight back to the seat.
   Looking back (X or the left stick's click,
-  held: `keys.lookBack`) turns the chase, action and first-person views to see behind at once, and back as it's let go.
-  In the car or on the bike the chase and action views widen with speed, from about 18 to 67 mph, up to 10° over the
+  held: `keys.lookBack`) turns the chase and first-person views to see behind at once, and back as it's let go.
+  In the car or on the bike the chase view widens with speed, from about 18 to 67 mph, up to 10° over the
   preset's view (5° on the Xbox: `SPEED_FOV`, `fovExtra` over `baseFov`, `projectFov`, so the jump camera's 40° and the
   narrow-window `widen` are kept). A hit in the car shakes the follow view a few centimetres and half a degree for about
   0.3 s (`jolt` from controllers.js `feelHit`), past 56 mph the car's view hums faintly, and the view leans a degree or
@@ -886,6 +888,13 @@ measured on campus (M4 Max): game logic under 1.5 ms, the drawing ~13 ms for ~1,
 (shadows included; the ground layers alone 3.6M in view), so it's the number of draws that costs. Try changes that draw more with the frame rate in the top left, and keep new geometry instanced or
 merged like the rest. The whole city is built before the first frame, about half a minute in Lamp's preview: a look
 takes that long.
+
+Chrome can spend much of a cold start compiling shaders on their first draw. During loading, `first-draws.js`
+draws a sample of each layout into the scene target. Each group waits for a GPU fence across animation frames.
+The game simulation stays still until the full view is ready. In the `[init]` log, `firstDraws` includes that
+waiting time. Check the browser's longest task as well as the total time to the first frame.
+Use `city-asset.js` for bundled city data. It retries interrupted downloads on the published page and preserves
+Lamp's file tracking in local builds.
 
 Most changes go into the city as it's played, with nothing built again and the player where they are: the HUD's look
 (`css/style.css`), how the player moves and the vehicles' tuning (`controllers.js`), the cameras (`cameras.js`), the

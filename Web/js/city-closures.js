@@ -1,4 +1,5 @@
-import { asset, log } from '../lamp-game.js';
+import { log } from '../lamp-game.js';
+import { asset } from './city-asset.js';
 import { toWorld, nativeJSON } from './live-feeds.js';
 
 // Lamp: Ann Arbor's real road work. The city's "Downtown Street Closures" layer (its construction-season map, public

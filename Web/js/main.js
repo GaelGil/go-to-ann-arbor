@@ -1,7 +1,10 @@
 // Lamp's game runtime first: in Lamp's preview it sets the clock and random numbers before anything reads them.
-import { game, hot, save, load, log, asset, input, onInput, label, glyph, pendingRestore, rumble, BUTTON, STICK, TRIGGER } from '../lamp-game.js';
+import { game, hot, save, load, log, input, onInput, label, glyph, pendingRestore, rumble, BUTTON, STICK, TRIGGER } from '../lamp-game.js';
+import { asset } from './city-asset.js';
 import { BIKE_OFF_DV, bikeOnCar } from './car-bikes.js';
 import { sunShadowPass } from './shadow-cadence.js';
+import { firstDraws } from './first-draws.js';
+import { nextTask } from './next-task.js';
 import * as THREE from 'three/webgpu';
 import { pass, mrt, output, normalView, positionView, metalness, roughness, vec2, vec3, smoothstep } from 'three/tsl';
 import { ssr } from 'three/addons/tsl/display/SSRNode.js';
@@ -404,7 +407,7 @@ async function initApp() {
   const gasCanopies = canopyFootprints(gasStations, true);
   setForecourts(gasCanopies);
   const grid = await live.keep('grid', () => cityPart(async (g) => {
-    const made = buildCityGrid(g, TIER.stream ? null : await allYards());
+    const made = await buildCityGrid(g, TIER.stream ? null : await allYards());
     addForecourts(g.getObjectByName('CityGrid'), gasCanopies);
     // Lamp: the street level built flat at y = 0, set on the ground (cut on several cores the first time, then read
     // back from what that start saved: terrain.js), and the yards near the player when they stream
@@ -475,7 +478,7 @@ async function initApp() {
   const outskirts = outskirtsPart.made;
   markInit('outskirts');
   await showLoadingStage('Building the Big House...');
-  const landmarks = live.keep('landmarks', () => cityPart((g) => buildLandmarks(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: [CITY_MAP, 'js/stadium-geodata.js', 'js/sports-posts.js', 'js/campus-landmarks.js', 'js/more-landmarks.js', 'js/depot.js', 'js/depot-art.js', 'js/depot-site.js', 'js/depot-surface.js', 'js/street-reflections.js', 'js/metalwork.js', 'js/surface-tile.js', 'js/landmark-glass.js', 'js/skyline-reflections.js', 'js/merge-static.js', 'js/landmarks.js'] });
+  const landmarks = live.keep('landmarks', () => cityPart((g) => buildLandmarks(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: [CITY_MAP, 'js/stadium-geodata.js', 'js/sports-posts.js', 'js/campus-landmarks.js', 'js/more-landmarks.js', 'js/dairy-layout.js', 'js/dairy-interior.js', 'js/dairy-surface.js', 'js/dairy-art.js', 'js/dairy-display.js', 'assets/dairy-food.jpg', 'assets/dairy-album.jpg', 'js/depot.js', 'js/depot-art.js', 'js/depot-site.js', 'js/depot-surface.js', 'js/street-reflections.js', 'js/metalwork.js', 'js/surface-tile.js', 'js/landmark-glass.js', 'js/skyline-reflections.js', 'js/merge-static.js', 'js/landmarks.js'] });
   // the parking structures, to drive up floor by floor; they stand in for the survey's blocks (parking-structures.js)
   const parkingPart = await live.keep('parkingStructures', () => cityPart((g) => buildParkingStructures(g), { cull: setupSceneCulling, still: true }),
     { inputs: [heights], from: ['js/parking-structures.js', 'data/parking-structures.json'] });
@@ -515,7 +518,7 @@ async function initApp() {
   const streetFurniture = furnitureBytes ? JSON.parse(new TextDecoder().decode(furnitureBytes)) : null;
   const pavilions = parkPavilions(streetFurniture?.amenities || [], REAL_BUILDINGS, landmarkColliders,
     bleachersPart.made.colliders || [], blockAt);
-  const blocks = live.keep('blocks', () => cityPart((g) => buildCityBlocks(g, landmarkColliders, addresses, gasStations, pavilions.replaces), { cull: setupSceneCulling, still: true }),
+  const blocks = await live.keep('blocks', () => cityPart((g) => buildCityBlocks(g, landmarkColliders, addresses, gasStations, pavilions.replaces), { cull: setupSceneCulling, still: true }),
     { inputs: [heights, landmarks, parkingPart, bandShellPart, restroomsPart, draftedPart, bleachersPart], from: [CITY_MAP, ...BUILDING_DATA, 'js/pavilion-sites.js', 'data/street-furniture.json', 'data/addresses.json', 'data/districts.json', 'data/gas-stations.json', 'data/roof-shapes.json', 'data/building-looks.json', 'data/shop-types.json', 'js/shop-types.js', 'js/shop-canopies.js', 'js/building-footprints.js', 'js/entry-grade.js', 'js/building-details.js', 'js/buildings.js',
       'js/tsl-materials.js', 'js/facade-trim.js', 'js/shop-awning.js', 'js/roof-fittings.js', 'js/roof-surface.js', 'js/room-decor.js', 'js/skyline-reflections.js', 'js/houses.js', 'js/house-signs.js', 'js/trees.js'] });
   const cityBlocks = blocks.made;
@@ -530,7 +533,7 @@ async function initApp() {
   // Lamp: trees, lamps and street furniture were placed on the ground as they were built; the street level under them
   // is set on it here
   const details = await live.keep('streetDetails', () => cityPart(async (g) => {
-    const made = buildStreetDetails(g, allColliders, streetFurniture, parkingPart.made.inside, draftedPart.made.yard || [], bleachersPart.made.colliders || [], paved, pavilions.sites);
+    const made = await buildStreetDetails(g, allColliders, streetFurniture, parkingPart.made.inside, draftedPart.made.yard || [], bleachersPart.made.colliders || [], paved, pavilions.sites);
     await setOnTerrain(g.getObjectByName('StreetDetails'));
     return made;
   }, { cull: setupSceneCulling, still: true }), { inputs: [heights, grid, outskirtsPart, landmarks, blocks, parkingPart, draftedPart, bleachersPart, b2bPart], from: [...TREE_DATA, 'data/street-furniture.json', 'js/street-details.js', 'js/sports-posts.js', 'js/court-nets.js',
@@ -612,7 +615,7 @@ async function initApp() {
   // Signs over the real shops, restaurants and cafes (shop-signs.js, from OpenStreetMap)
   const signsPart = live.keep('shopSigns', () => cityPart((g) => buildShopSigns(g, cityUniforms.uInteriorGlow,
     [...landmarks.made.signBands, ...cityBlocks.signBands, ...parkingPart.made.signBands]), { cull: setupSceneCulling, still: true }),
-    { inputs: [heights, blocks, landmarks, parkingPart], from: ['js/shop-signs.js', 'js/shop-mounts.js', 'js/shop-lettering.js', 'js/shop-blades.js', 'js/shop-types.js', 'data/shop-types.json'] });
+    { inputs: [heights, blocks, landmarks, parkingPart], from: ['js/shop-signs.js', 'js/shop-mounts.js', 'js/shop-lettering.js', 'js/shop-types.js', 'data/shop-types.json'] });
   await showLoadingStage('Laying the railroads...');
   // The tracks and the trains on them, stood on the ground where they're built (railways.js)
   // where streets cross the tracks at grade, with gates (build-rail-crossings.py, OpenStreetMap)
@@ -2730,11 +2733,11 @@ async function initApp() {
   function selectCamera(camId, snap = false) {
     cameraSystem.setCameraPreset(camId, snap);
     cameraButtons.forEach((btn) => {
-      btn.classList.toggle('active', btn.getAttribute('data-camera') === camId);
+      btn.classList.toggle('active', btn.getAttribute('data-camera') === cameraSystem.activePresetId);
     });
     const preset = cameraSystem.getActivePreset();
     if (elCamera) elCamera.textContent = preset.name;
-    const short = { chase: 'Chase', action: 'Low angle', pov: 'First person', drone: 'Aerial' }[preset.id] || preset.name;
+    const short = { chase: 'Chase', pov: 'First person', drone: 'Aerial' }[preset.id] || preset.name;
     const cbName = document.getElementById('cb-camera-name');
     if (cbName) cbName.textContent = short;
   }
@@ -3264,7 +3267,7 @@ async function initApp() {
     cleanViewOnTouch();
   }
 
-  // Global keyboard shortcuts for modes (1-5), getting in and out (F), cameras (V / 6-0), and HUD (H)
+  // Global keyboard shortcuts for modes (1-5), getting in and out (F), cameras (V, 6, 8, 9, 0), and HUD (H)
   window.addEventListener('keydown', (e) => {
     // (with the full map over the city its keys are the map's; a held key's repeats and Cmd, Ctrl or Option with a key
     // are left alone, so holding V doesn't race through the cameras or Cmd+1 change vehicle)
@@ -3287,9 +3290,6 @@ async function initApp() {
         break;
       case 'Digit6':
         selectCamera('chase', true);
-        break;
-      case 'Digit7':
-        selectCamera('action', true);
         break;
       case 'Digit8':
         selectCamera('pov', true);
@@ -3382,7 +3382,6 @@ async function initApp() {
   // (one at a time on a phone: each compile in flight holds ANGLE's and Metal's working memory for its shader, and
   // sixteen at once stacked that onto the start's peak)
   const COMPILE_POOL = TIER.name === 'phone' ? 1 : 16;
-  const nextTask = () => (globalThis.scheduler?.yield ? globalThis.scheduler.yield() : new Promise((resolve) => setTimeout(resolve, 0)));
   async function precompileShaders() {
     await showLoadingStage('Preparing reflections and bloom...');
     // Lamp calls fillWindow when play starts. Before then the canvas can still be 300x150.
@@ -3778,6 +3777,7 @@ async function initApp() {
     ph.camera = cameraSystem.camera; // (its searchlight's glare, blinding looking up the beam)
     controllerManager.policeHeli = ph;
   }
+  let opening = null;
   const frame = (f) => {
     profAt = performance.now();
     prof.cur.clear();
@@ -4105,6 +4105,23 @@ async function initApp() {
     for (const root of dynamicRoots) root.updateMatrixWorld();
     mark('culling');
 
+    // Some meshes only become visible on their first update. Pause
+    // here so the first draws include those too, with the player and
+    // simulation held still until the complete frame can be presented.
+    if (!warmedUp && !warmStart && !window.lampPreview && !XBOX && renderer.backend.gl?.fenceSync) {
+      if (loadingStatus) loadingStatus.textContent = 'Drawing the first view...';
+      setLoadingProgress(0);
+      const draws = firstDraws({
+        renderer, scene, camera: cameraSystem.camera, target: scenePass.renderTarget, mrt: sceneMRT,
+        keyOf: warmKey, shadows: warmupFrame, progress: setLoadingProgress
+      });
+      opening = { draws, finish: () => drawFrame(now, rawDt, mapCovers) };
+      return;
+    }
+    drawFrame(now, rawDt, mapCovers);
+  };
+
+  function drawFrame(now, rawDt, mapCovers) {
     // Render frame via TSL RenderPipeline (SSR + Bloom)
     if (!warmedUp && !warmStart && QUALITY.shadows && !XBOX) {
       // First frame = pipeline warm-up behind the loading screen, for what precompileShaders() can't reach (the shadow
@@ -4121,8 +4138,8 @@ async function initApp() {
           o.frustumCulled = false;
         }
       });
-      renderPipeline.render();
-      for (const o of culled) o.frustumCulled = true;
+      try { renderPipeline.render(); }
+      finally { for (const o of culled) o.frustumCulled = true; }
       markInit('warmup');
     }
     // the far shaders compiled during play (compileLater) leave the renderer drawing into the scene pass's target
@@ -4304,8 +4321,7 @@ async function initApp() {
       renderLocation(getLocationLabel(where.x, where.z, arrival?.id), busLine());
       // (no notice coming onto the Border to Border Trail: the place name up top already says so)
     }
-  };
-
+  }
 
   // The city reads its own keys and draws its own touch controls; a controller, and the preview's moves, come as the
   // first pad. The canvas goes back under the HUD, where the page laid it out.
@@ -4356,7 +4372,19 @@ async function initApp() {
   let framesRun = 0;
   const said = new Set();
   const guardedFrame = (f) => {
-    try { frame(f); framesRun++; } catch (e) {
+    try {
+      if (opening) {
+        if (!opening.draws.ready()) return;
+        markInit('firstDraws');
+        const finish = opening.finish;
+        opening = null;
+        // Exclude the loading screen from the game's frame-time measurements.
+        profAt = frameAt = performance.now();
+        renderer.info.reset();
+        finish();
+      } else frame(f);
+      if (!opening) framesRun++;
+    } catch (e) {
       if (framesRun < 30) throw e;
       const key = String(e?.message || e);
       if (!said.has(key)) { said.add(key); log(`[frame] skipped a frame that failed: ${e?.stack ? e.stack.split('\n').slice(0, 8).join(' | ') : key}`); }
@@ -4373,7 +4401,9 @@ async function initApp() {
     // What this run made that no part keeps goes with it: the map and the camera system are made afresh by the next.
     // (the sound too: the next run makes its own, and this one's left playing would layer under it, frozen, a voice
     // more each run, until the browser runs out and the sound cuts out)
-    dispose() { stopFilling?.(); shoeContacts?.dispose(); blades?.dispose(); gardens?.dispose(); audioSystem.dispose(); golf.dispose(); fishing.dispose(); hookGame.dispose(); groundShade.group.removeFromParent(); groundShade.dispose(); split.second?.dispose(); split.view?.dispose(); document.body.classList.remove('split');
+    dispose() {
+      opening?.draws.dispose();
+      stopFilling?.(); shoeContacts?.dispose(); blades?.dispose(); gardens?.dispose(); audioSystem.dispose(); golf.dispose(); fishing.dispose(); hookGame.dispose(); groundShade.group.removeFromParent(); groundShade.dispose(); split.second?.dispose(); split.view?.dispose(); document.body.classList.remove('split');
       cameraSystem.release(); mapSystem.release(); renderPipeline.dispose(); colorGrade.dispose(); ssrPass?.dispose(); aoPass?.dispose(); scenePass.dispose(); } });
   container.appendChild(renderer.domElement);
 }

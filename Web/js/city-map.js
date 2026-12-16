@@ -22,7 +22,8 @@ import { AIRPORT } from './airport-data.js';
 import { neighborhoods } from './districts.js';
 import { onAirfield } from './airport.js';
 import { TIER } from './device-tier.js';
-import { hot, BUTTON, STICK, TRIGGER, glyph, onInput, asset, log } from '../lamp-game.js';
+import { hot, BUTTON, STICK, TRIGGER, glyph, onInput, log } from '../lamp-game.js';
+import { asset } from './city-asset.js';
 
 // The city's street addresses (build-address-search.py), loaded the first time a search starts with a house number
 let addressBook = null;
