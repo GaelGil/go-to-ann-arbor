@@ -168,7 +168,7 @@ liveRuns.n++;
 // The generated data each part of the city is built from (its keep's `from`): a change to one, a street's lanes added to
 // the map or new tree points, builds those parts again in place.
 const CITY_MAP = 'js/city-geodata.js';
-const BUILDING_DATA = ['js/building-geodata.js', 'js/building-geodata.bin.gz', 'js/facade-data.js'];
+const BUILDING_DATA = ['js/airport-district-data.js', 'js/building-geodata.js', 'js/building-geodata.bin.gz', 'js/facade-data.js'];
 const TREE_DATA = ['js/tree-geodata.js', 'js/tree-geodata.bin.gz', 'js/tree-placements.js'];
 
 async function initApp() {
@@ -415,7 +415,7 @@ async function initApp() {
     await Promise.all([setOnTerrain(g.getObjectByName('CityGrid')), streamNear(made.yardLayers)]);
     return made;
   }, { cull: setupSceneCulling, still: true }), { inputs: [heights], from: [CITY_MAP, 'js/gallup-docks.js', 'js/cascades.js', 'js/argo-dam.js', 'js/river.js', 'js/water-reads.js', 'js/river-bed.js', 'js/river-finish.js', 'js/surface-tile.js', 'js/bridge-finishes.js', 'js/bridge-structure.js', 'js/timber.js', 'js/tsl-materials.js', 'js/playgrounds.js',
-    'js/yards.js', 'js/transit-shelter.js', 'js/shelter-locations.js', 'data/yards/index.json', 'data/woods.bin.gz', 'data/curb-cuts.bin.gz',
+    'js/yards.js', 'js/airport-district-data.js', 'js/transit-shelter.js', 'js/shelter-locations.js', 'data/yards/index.json', 'data/woods.bin.gz', 'data/curb-cuts.bin.gz',
     'js/gas-stations.js', 'data/gas-stations.json'] });
   const cityGrid = grid.made;
   restoreCityGrid(cityGrid.shared);

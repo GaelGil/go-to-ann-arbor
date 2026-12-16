@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { positionWorld, vec2, vec3, vec4, float, floor, fract, sin, dot, mix, smoothstep, abs, fwidth, min, step, clamp, length, texture, uniform, attribute, uv, cameraPosition } from 'three/tsl';
-import { TOWN_BOUNDS, TOWN_EDGE, TOWN_EDGE_PATCHES, BLOCKS, ROADS, WATER_POLYGONS, PARKING_LOTS, inTown, freewayAt } from './city-config.js';
+import { TOWN_BOUNDS, TOWN_EDGE, TOWN_EDGE_PATCHES, BLOCKS, ROADS, WATER_POLYGONS, PARKING_PAVING, inTown, freewayAt } from './city-config.js';
 import { GEO } from './city-geodata.js';
 import { groundHeight, cityGround, GROUND_ORDER } from './terrain.js';
 import { coreTriangles, coreHeightAt, underDrops } from './ground-core.js';
@@ -128,7 +128,7 @@ function paintTown({ blocks = [], canopy = null } = {}) {
   ctx.fillStyle = '#557d36';
   for (const park of GEO.parks || []) for (const r of park.rings || []) { ring(ctx, r); ctx.fill(); }
   ctx.fillStyle = '#58585a';
-  for (const lot of PARKING_LOTS || []) { rings(ctx, lot); ctx.fill('evenodd'); }
+  for (const lot of PARKING_PAVING || []) { rings(ctx, lot); ctx.fill('evenodd'); }
   ctx.strokeStyle = '#48484a';
   for (const r of streets) {
     ctx.lineWidth = Math.max(5, r.w || 8);
@@ -169,7 +169,7 @@ function paintTown({ blocks = [], canopy = null } = {}) {
   for (const q of TOWN_EDGE_PATCHES) { ring(gx, q.pts); gx.fill(); }
   gx.globalCompositeOperation = 'lighter';
   gx.fillStyle = 'rgb(60, 0, 0)';
-  for (const lot of PARKING_LOTS || []) { rings(gx, lot); gx.fill('evenodd'); }
+  for (const lot of PARKING_PAVING || []) { rings(gx, lot); gx.fill('evenodd'); }
   for (const r of streets) {
     gx.strokeStyle = r.highway || (r.w || 0) >= 15 ? 'rgb(110, 0, 0)' : 'rgb(50, 0, 0)';
     gx.lineWidth = Math.max(6, (r.w || 8) * 0.8);

@@ -1,6 +1,7 @@
 import { ROUNDABOUTS } from './roundabout-data.js';
 import { historicDistrictAt, neighborhoodAt } from './districts.js';
 import { GEO } from './city-geodata.js';
+import { ACCESS_LANES } from './airport-district-data.js';
 import { CHAMPION_TREES } from './champion-trees.js';
 import { GOLF_HOLES } from './golf-holes.js';
 import { SLED_HILLS } from './sled-run.js';
@@ -240,6 +241,9 @@ function getTownBoundsAtZ() {
 const WATER_POLYGONS = GEO.water.map((rings) => rings.map(toPts));
 // Surface parking lots (drawn as asphalt on the lawns)
 const PARKING_LOTS = GEO.parking.map((rings) => rings.map(toPts));
+// Access lanes share the lots' pavement. Keep them free of parking
+// stripes, parked cars, trailers and piles from the snowplows.
+export const PARKING_PAVING = PARKING_LOTS.concat(ACCESS_LANES.map(rings => rings.map(toPts)));
 
 // No piers or suspension bridges in Ann Arbor
 const WATERFRONT_PIERS = [];

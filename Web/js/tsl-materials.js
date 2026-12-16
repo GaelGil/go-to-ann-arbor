@@ -4173,15 +4173,19 @@ function waterReflection(waterNormal, viewDir, fresnel, foam) {
         const border = abs(hit.sub(0.5));
         const edgeFade = smoothstep(0.0, 0.08, float(0.5).sub(max(border.x, border.y)));
         const contact = float(1).sub(smoothstep(0.45, 2.0, gap.div(hi.mul(0.055).add(1))));
-        const strength = fresnel.mul(0.60).add(0.23).mul(foam.oneMinus()).mul(edgeFade).mul(contact)
+        const strength = fresnel.mul(0.57).add(0.21).mul(foam.oneMinus()).mul(edgeFade).mul(contact)
           .mul(smoothstep(0, 0.12, float(1).sub(viewDir.y))).mul(near);
         // A ripple breaks up a reflection horizontally. Filter the narrow
         // highlights between branches before they turn into single-pixel flashes.
         const offset = vec2(1.35, 0.45).div(screenSize);
         const light = scene.sample(hit).level(0).rgb.mul(0.40)
           .add(scene.sample(hit.sub(offset)).level(0).rgb.mul(0.30))
-          .add(scene.sample(hit.add(offset)).level(0).rgb.mul(0.30));
-        result.assign(mix(result, light.mul(vec3(0.79, 0.9, 0.95)), strength));
+          .add(scene.sample(hit.add(offset)).level(0).rgb.mul(0.30)).toVar();
+        // Leave more of the river showing through sunlit banks. Snow in
+        // particular used to read as a second strip of land on the water.
+        const bright = smoothstep(0.08, 0.76, dot(light, vec3(0.2126, 0.7152, 0.0722)));
+        const reflected = strength.mul(mix(1.0, 0.60, bright));
+        result.assign(mix(result, light.mul(vec3(0.79, 0.9, 0.95)), reflected));
       });
     });
     return vec4(result, alpha);

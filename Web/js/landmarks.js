@@ -8,7 +8,7 @@ import { buildDiagM } from './diag-m.js';
 import { buildGraffitiAlley } from './graffiti-alley.js';
 import { buildTheaterMarquees } from './theater-marquees.js';
 import { REAL_BUILDINGS } from './building-geodata.js';
-import { STADIUM, N, radiiAt, bowlSurface, wallTopAt, FIELD_Y, WALL_TOP, SEAT_TOP, RIM_Y, WALL_Y, AISLE_IN, CONCOURSE } from './stadium-shape.js';
+import { STADIUM, STADIUM_ROWS as ROWS, AISLE_EVERY, RIM_STEPS, RIM_RISE, N, radiiAt, bowlSurface, wallTopAt, FIELD_Y, WALL_TOP, SEAT_TOP, RIM_Y, WALL_Y, AISLE_IN, CONCOURSE } from './stadium-shape.js';
 import { mergeStatic, splitByCell } from './merge-static.js';
 import { TIER, phoneCanvas, uploadOnce } from './device-tier.js';
 
@@ -25,7 +25,6 @@ let bryantParkLawn = null; // (New York's Bryant Park; Ann Arbor has none)
 function buildBigHouse(group, colliders) {
   const { cx, cz } = STADIUM;
   const G = stadiumGround();
-  const ROWS = 72, AISLE_EVERY = 6;
   const pos = [], col = [];
   const C = (hex) => new THREE.Color(hex); // already linear: three converts a hex color as it's set
   // the bench rows read slate blue from across the bowl (blue-painted benches over gray concrete risers)
@@ -60,6 +59,18 @@ function buildBigHouse(group, colliders) {
       const ra0 = s0 + (e0 - s0) * t0, ra1 = s1 + (e1 - s1) * t0, rb0 = s0 + (e0 - s0) * t1, rb1 = s1 + (e1 - s1) * t1;
       quad(at(k, ra0, ya), at(k1, ra1, ya), at(k1, ra1, yb), at(k, ra0, yb), isAisle ? aisle : riser);
       quad(at(k, ra0, yb), at(k1, ra1, yb), at(k1, rb1, yb), at(k, rb0, yb), isAisle ? aisle : (row % 2 ? bench : C(0x74849d)));
+    }
+    // Concrete steps over the last tread take each aisle up to the
+    // concourse. Close their exposed ends over the adjacent seats.
+    if (isAisle) {
+      const left = (i, y) => at(k, e0 - (e0 - s0) / ROWS * (1 - i / RIM_STEPS), y);
+      const right = (i, y) => at(k1, e1 - (e1 - s1) / ROWS * (1 - i / RIM_STEPS), y);
+      for (let i = 1; i < RIM_STEPS; i++) {
+        const y = SEAT_TOP + i * RIM_RISE;
+        quad(left(i, y - RIM_RISE), right(i, y - RIM_RISE), right(i, y), left(i, y), aisle);
+        quad(left(i, y), right(i, y), right(i + 1, y), left(i + 1, y), aisle);
+        for (const edge of [left, right]) quad(edge(i, SEAT_TOP), edge(i + 1, SEAT_TOP), edge(i + 1, y), edge(i, y), concrete);
+      }
     }
     // the halo: blue fascia with a maize stripe over the top row, then the concourse to the outer wall
     quad(at(k, e0, SEAT_TOP), at(k1, e1, SEAT_TOP), at(k1, e1, RIM_Y - 0.15), at(k, e0, RIM_Y - 0.15), blue);

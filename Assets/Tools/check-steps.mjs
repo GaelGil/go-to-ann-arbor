@@ -95,6 +95,67 @@ for (const n of [1, 4, 9]) for (const tread of n === 1 ? [.3] : [.24, .298, .34]
 console.log(walks, 'curb and stair crossings at 24/60/120 Hz. Worst sole penetration in mm',
   Math.ceil(plant * 1000), 'planted,', Math.ceil(sweep * 1000), 'swinging');
 
+// Test the skinned knees as well as the targets. On a slope both feet
+// used to stay on the right side while the folded knee flipped across.
+const { STADIUM, N, AISLE_EVERY, WALL_TOP, SEAT_TOP, RIM_Y, AISLE_IN, CONCOURSE,
+  STADIUM_ROWS, RIM_STEPS, stadiumTread, radiiAt, carSurface } = await import('../../Web/js/stadium-shape.js');
+const support = (x, z) => stadiumTread(x, z) ?? carSurface(x, z);
+const bowl = (_, x, z) => support(x, z);
+const venue = { stairAt: () => null };
+function side(rig, bone, pos, sn, cs) {
+  const o = bone * 8, a = rig.pose;
+  v.copy(rig.bind[bone]).applyQuaternion(q.fromArray(a, o)).multiplyScalar(a[o + 7]).add(origin.fromArray(a, o + 4));
+  return (v.x - pos.x) * cs - (v.z - pos.z) * sn;
+}
+let knees = 1, feet = 1, worst = 0;
+function aisle(k, fps, down, angle = 0) {
+  const a = (k + .5) * 2 * Math.PI / N, [inside, outside] = radiiAt(a);
+  const r = down ? outside - CONCOURSE - 3 : inside + AISLE_IN + 2;
+  const heading = Math.PI / 2 - a + (down ? Math.PI : 0) + angle;
+  const sn = Math.sin(heading), cs = Math.cos(heading);
+  const pos = new THREE.Vector3(STADIUM.cx + r * Math.cos(a), 0, STADIUM.cz + r * Math.sin(a));
+  const rig = new PersonRig({ scale: 1, seed: 4.2 });
+  const p = { rig, position: pos, heading, speed: 0 };
+  rig.soleFloor = support;
+  rig.reset(pos.x, pos.z, heading, bowl, venue);
+  const start = support(pos.x, pos.z);
+  for (let j = 0; j < fps * 7; j++) {
+    pos.y = carSurface(pos.x, pos.z);
+    const requested = stairSpeed(p, 8.2, venue.stairAt);
+    p.speed += Math.max(-12 / fps, Math.min(5.5 * requested / (fps * 8.2), requested - p.speed));
+    pos.x += sn * p.speed / fps;
+    pos.z += cs * p.speed / fps;
+    rig.update(1 / fps, pos.x, pos.z, heading, bowl, venue);
+    const sep = (l, r) => side(rig, l, pos, sn, cs) - side(rig, r, pos, sn, cs);
+    knees = Math.min(knees, sep(B.SHIN_L, B.SHIN_R));
+    feet = Math.min(feet, sep(B.FOOT_L, B.FOOT_R));
+    if (!angle) worst = Math.min(worst, gap(rig, 0, support), gap(rig, 1, support));
+  }
+  if (!angle) assert((support(pos.x, pos.z) - start) * (down ? -1 : 1) > 4, 'Must still run on the steps');
+}
+for (let k = 0; k < N; k += AISLE_EVERY) {
+  // Centre of each drawn tread, including the steps through the fascia.
+  for (let i = 0; i < STADIUM_ROWS + RIM_STEPS - 1; i++) {
+    const cap = i >= STADIUM_ROWS - 1;
+    const t = (cap ? STADIUM_ROWS - 1 + (i - STADIUM_ROWS + 1.5) / RIM_STEPS : i + .5) / STADIUM_ROWS;
+    const height = cap ? SEAT_TOP + (RIM_Y - SEAT_TOP) * (i - STADIUM_ROWS + 1) / RIM_STEPS
+      : WALL_TOP + (SEAT_TOP - WALL_TOP) * (i + 1) / STADIUM_ROWS;
+    let x = STADIUM.cx, z = STADIUM.cz;
+    for (const j of [k, k + 1]) {
+      const r = (STADIUM.rIn[j] + AISLE_IN) * (1 - t) + (STADIUM.rOut[j] - CONCOURSE) * t;
+      x += Math.cos(j * Math.PI * 2 / N) * r * .5;
+      z += Math.sin(j * Math.PI * 2 / N) * r * .5;
+    }
+    assert(Math.abs(stadiumTread(x, z) - height) < 1e-6);
+  }
+  for (const down of [false, true]) {
+    for (const fps of [24, 60, 120]) aisle(k, fps, down);
+    for (const yaw of [-.4, .4]) aisle(k, 30, down, yaw);
+  }
+}
+console.log('Stadium, minimum knee and ankle spacing and worst penetration (mm)', ...[knees, feet, -worst].map(x => Math.round(1000 * x)));
+assert(knees > .10 && feet > .10 && worst > -.025);
+
 // The landing pose still has most of the airborne blend. A running
 // shoe can already be off the ground by the time that blend ends.
 const scene = new THREE.Scene(), contacts = createShoeContacts(scene);

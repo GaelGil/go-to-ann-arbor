@@ -10,6 +10,60 @@ const FIELD_Y = -15, WALL_TOP = -13.6, SEAT_TOP = 5, RIM_Y = 5.6, WALL_Y = 7.2;
 const AISLE_IN = 1.6;   // the walk between the field wall and the first row
 const CONCOURSE = 6.5;  // from the top row to the outer wall's face
 
+// The concrete aisles and seats use the very same treads (landmarks.js).
+// A probe in sector k is u times ray k plus v times ray k+1. On the chord
+// joining row endpoints at radii a and b, u/a + v/b = 1. Test that chord
+// instead of approximating the curved corners with concentric circles.
+export const STADIUM_ROWS = 72, AISLE_EVERY = 6;
+export const RIM_STEPS = 3, RIM_RISE = (RIM_Y - SEAT_TOP) / RIM_STEPS;
+const da = 2 * Math.PI / N, ds = Math.sin(da);
+const rays = STADIUM.rIn.map((r, k) => ({
+  x: Math.cos(k * da), z: Math.sin(k * da), base: r + AISLE_IN,
+  step: (STADIUM.rOut[k] - CONCOURSE - r - AISLE_IN) / STADIUM_ROWS
+}));
+const rowRise = (SEAT_TOP - WALL_TOP) / STADIUM_ROWS;
+const outer = Math.max(...STADIUM.rOut) - CONCOURSE;
+
+export function stadiumTread(x, z, flight = null) {
+  const dx = x - STADIUM.cx, dz = z - STADIUM.cz;
+  if (Math.abs(dx) > outer || Math.abs(dz) > outer) return null;
+  const k = (Math.floor(Math.atan2(dz, dx) / da) + N) % N;
+  const a = rays[k], b = rays[(k + 1) % N];
+  const u = (dx * b.z - dz * b.x) / ds, v = (dz * a.x - dx * a.z) / ds;
+  if (u / a.base + v / b.base < 1
+      || u / (a.base + STADIUM_ROWS * a.step) + v / (b.base + STADIUM_ROWS * b.step) >= 1) return null;
+  let lo = 0, hi = STADIUM_ROWS;
+  while (hi > lo + 1) {
+    const i = (lo + hi) >> 1;
+    if (u / (a.base + i * a.step) + v / (b.base + i * b.step) < 1) hi = i;
+    else lo = i;
+  }
+  if (flight) {
+    // Downhill normal of this riser. The horizontal run varies by
+    // section, from the end zones to the sidelines.
+    const ra = a.base + lo * a.step, rb = b.base + lo * b.step;
+    const nx = a.z * ra - b.z * rb, nz = b.x * rb - a.x * ra;
+    const inv = 1 / Math.hypot(nx, nz);
+    flight.ux = nx * inv;
+    flight.uz = nz * inv;
+    flight.tread = (a.step * rb + b.step * ra) * .5 * ds * inv;
+    flight.riser = rowRise;
+  }
+  // The aisle splits the last tread to clear the 60 cm fascia.
+  if (hi === STADIUM_ROWS && k % AISLE_EVERY === 0) {
+    if (flight) {
+      flight.tread /= RIM_STEPS;
+      flight.riser = RIM_RISE;
+    }
+    for (let i = 1; i < RIM_STEPS; i++) {
+      const q = lo + i / RIM_STEPS;
+      if (u / (a.base + q * a.step) + v / (b.base + q * b.step) < 1) return SEAT_TOP + (i - 1) * RIM_RISE;
+    }
+    return RIM_Y - RIM_RISE;
+  }
+  return WALL_TOP + hi * rowRise;
+}
+
 // Field-wall and outer-wall radii at an angle (radians, from +x toward +z)
 function radiiAt(angle) {
   let f = (angle / (Math.PI * 2)) * N;

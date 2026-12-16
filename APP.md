@@ -99,6 +99,10 @@ the city's inventory, traffic and people; Michigan Stadium ("the Big House") mod
   cabinet carries less far), landing on the sidewalk's top (`curb`), on its side, where it can be knocked again, with a
   steel clank and coins spilling (`meter` in audio-events.js; createCoinSpill: quarters, dimes and pennies bouncing and
   lying on the pavement for half a minute).
+  At the Big House the runner's shoes and contact shadows follow each visible row, including the short steps
+  up to the concourse at the head of each aisle. `stadiumTread` uses the same row endpoints as the mesh in
+  landmarks.js. The running stride follows the depth and direction of the steps. The chase camera and vehicle
+  physics keep the smooth bowl surface.
   Cars drive into the Big House over its rim: `carSurface` in stadium-shape.js is the car's ground there (the wall
   top, the concourse, then the stands' steps down to the field), and the bowl's colliders don't stop cars. Cars leave
   the ground when they come over a crest or up the stands fast (`carVertical` in controllers.js: ballistic flight,
@@ -543,6 +547,13 @@ Park, wood and yard trees (`GEO.woods`) fill the city's Urban Tree Canopy map
 plus OSM's mapped trees; every surveyed park tree is kept, at its surveyed size, and only canopy fill within 2.5 m
 of one is left out (`dropCanopyFill` in tree-placements.js), so the woods (Bird Hills, Barton) stay whole; playgrounds (OSM, `GEO.playgrounds`) get wood chips, a play tower and swings (`playgrounds.js`).
 A house wall the paving runs up to gets a garage door (`GEO.garageDoors`, single or double, drawn by the house shader).
+The 45 m² size rule misses larger detached garages such as the ones at 814 and 918 Hutchins. For these,
+`Assets/Tools/build-detached-garages.py` checks a separate footprint on a single-family parcel against the
+city's address points, driveway openings, OSM building uses, and the measured roof. A single usable bay and
+a larger house on the lot are required. Of 1,671 matches, 386 have an explicit OSM garage tag and 1,285 are
+inferred. The game loads just the matching footprint centres in `detached-garages.js`. Regenerate after
+updating the local extracts, building footprints, roof fits or driveways, then run
+`node Assets/Tools/check-detached-garages.mjs` to check the openings, roofs and distant models.
 
 More from the generator, each in `GEO`:
 - Street classes, one-ways, lanes, bike lanes and speed limits (OSM) on the road graph, a street OSM gives no limit
@@ -1067,6 +1078,15 @@ Parking structures (js/parking-structures.js, data/parking-structures.json from 
 Map overview (city-map.js `drawOverview`): while the full map is zoomed in past the whole city, a small inset at the bottom left shows the whole of Ann Arbor's limits, the river and freeways, a gold box for what's on screen and a dot for the player; a click in it moves the map there.
 
 Ann Arbor Municipal Airport (airport.js, airport-data.js from Assets/Tools/build-airport.py, OpenStreetMap): south of the city limits, inside the town: build-annarbor.py squares off the town's south end from z 4400 down to z 7200 round its fence (the hull of the two), so W Ellsworth, S State and the roads round it are the town's own (OSM fetched to lat 42.2125, 3DEP to z 8000, the ground grid's GZ0 -5070 so it reaches z 7218). Paved runway 6/24 with threshold bars, aiming points, centerline and edge lines; the grass strip 12/30; taxiways with yellow lines; aprons, all laid `PAVE` (22 cm) over the town's lawn, which controllers.js getGroundHeight adds on the airfield so cars and people stand on it; edge, threshold and taxiway lights, a rotating beacon on a lattice tower, red 6-24 signs, and a plane flying touch-and-go circuits (`update`); hangars of corrugated steel (a striped canvas texture) under gabled roofs with bay doors, tracks and lamps, and the FBO and offices with a window ribbon, parapet, roof units, a door canopy and an ANN ARBOR AIRPORT sign, with polygon colliders; every merge goes through `merged()` (all non-indexed, position/normal/uv, null skipped); two windsocks; three parked helicopters and the high-wing planes (`planeGeometries`: a lofted hull, airfoil wings, fairings, nav lamps; `PLANE_VERSION`) on the aprons, the tied-down extras spread 30 m apart, at most 9, each a craft to take; three rolling airstairs (`stairTruckGeometries`, drawn as one instanced mesh per part like the parked fleet, `stairTop`, ridden up through controllers.js rampTop: from 0.35 m to a 4.95 m landing over 9.5 m, a jump off the top), each drivable (machine 'stairtruck', `takeStairs`): got out of, they stand where left (main.js parkStairs, the car hidden) to climb, and F or Drive takes them again (retakeStairs), saved in 'airportStairs' and 'airportStairsHeld'; two fuel trucks and two baggage tugs with carts (box colliders). F by a parked one takes it (`pad`, `take`): its spot stands empty while it's the player's (save 'airportTaken'), the one taken before goes back to its spot, and `dress` makes the player's flying machine that kind (`h.craft`, save 'playerCraft': a plane model of its own in the helicopter's tilt pivot, the helicopter's parts hidden, label Airplane, a longer chase camera). A plane flies by `updatePlane` on the helicopter's controls: forward throttle (to 130 m/s), back brakes, left/right turn (banking in the air), up/down pull up and push over; it lifts off from about 22 m/s, full lift at 36, sinks below it, keeps its speed in the air, climbing costs speed. The maps draw its ground with its runways, taxiways, aprons and hangars. Teleport: tp-airport.
+
+Airport Boulevard, between the city survey and the airfield, has a separate set of blocks
+in `airport-district-data.js`. OpenStreetMap supplies the buildings, service roads and
+parking aisles. The [USGS 3DEP](https://registry.opendata.aws/usgs-lidar/) Washtenaw 2016
+point cloud supplies the estimated roof heights and tree locations. The service lanes
+share the lots' plowed pavement. Parking, trailers, stripe paint and plowed heaps still
+use only the original lot outlines. Curb cuts register with the same wheel support as
+other drives. Rebuild with `Assets/Tools/build-airport-district.py` and check with
+`node Assets/Tools/check-airport-district.mjs`.
 
 - Strewn scooters (scooters.js `strew`): about 7% of 45 m steps along non-highway streets get a parked scooter on the tree lawn or sidewalk (deterministic hash, kept off medians and parks). The car, bike or cyclist knocks them flying above ~5 mph (`strike`/`fly`, crash and thud sounds); a fallen one lies down and can't be ridden.
 - Speed limit sign (speed-limits.js `speedLimitAt`): a small US SPEED LIMIT sign at the right of the speedometer, shown in Drive and Cycle on a street. The number is the street graph's posted mph (OSM maxspeed or the city's), else the class default traffic uses (CLASS_MPH). Picks the street running the way you head; glows red over the limit by 10+ (on a safety corridor, what the waiting cruiser's radar reads too).

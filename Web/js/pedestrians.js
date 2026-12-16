@@ -1417,6 +1417,7 @@ class PersonRig {
     this.gait = 0; // how much of the walking motion shows (0 standing .. 1 walking)
     this.run = 0;
     this.sprint = 0;
+    this.stairGrade = 0;
     this.phase = 0; // gait cycle: the left heel strikes at 0, the right at 0.5
     this.pelvisY = 0;
     this.basePelvisY = 0;
@@ -1497,7 +1498,7 @@ class PersonRig {
     this.pelvisYaw = this.pelvisRoll = this.spreadF = this.thighSplit = this.arm = this.headTurn = this.bank = this.lean = 0;
     this.pelvisTilt = 0.025;
     this.diving = false;
-    this.phase = this.stepLength = 0;
+    this.phase = this.stepLength = this.stairGrade = 0;
     for (const foot of this.feet) {
       this.restPoint(foot, x, z, yaw, _v);
       foot.px = _v.x;
@@ -1598,7 +1599,10 @@ class PersonRig {
     const backTarget = speed > 0.12 ? smooth(-0.08, -0.45, fwdVel / speed) : 0;
     this.back += (backTarget - this.back) * _e15;
     this.gait += (Math.min(1, speed / 0.9) - this.gait) * _e22;
-    this.run += (smooth(2.0, 3.1, speed) - this.run) * _e22;
+    // Climbing the stadium at a fast cadence is still a run, even
+    // though the stride is shorter than a sprint across the field.
+    const climb = clamp01(3 * this.stairGrade);
+    this.run += (smooth(2.0 - .28 * climb, 3.1 - .5 * climb, speed) - this.run) * _e22;
     this.sprint += (smooth(3.5, 8.2, speed) * this.run - this.sprint) * _e15;
     this.updateLean();
 
@@ -1905,7 +1909,7 @@ class PersonRig {
     const prepSquat = smooth(0, 0.78, this.jumpPrep) * (1 - 0.55 * smooth(0.82, 1, this.jumpPrep));
     const prepPush = smooth(0.76, 1, this.jumpPrep);
     const targetPelvisTilt = 0.025 + (0.02 * g + (0.055 + 0.035 * sprint) * run) * fwdLean
-      + 0.14 * prepSquat * (1 - 0.5 * run);
+      + .1 * clamp01(3 * this.stairGrade) * g * fwdLean + 0.14 * prepSquat * (1 - 0.5 * run);
     this.pelvisTilt += (targetPelvisTilt - this.pelvisTilt) * (this.jumpPrep > 0.01 ? _e045 : _e15);
     this.spreadF = spreadF;
     const turnArm = Math.sin(2 * Math.PI * this.phase) * 0.22 * smooth(0.4, 2.2, Math.abs(this.yawRate)) * (1 - g);
@@ -1917,6 +1921,11 @@ class PersonRig {
     const stepWeights = left.contact + right.contact;
     const footGround = stepWeights > 0.01 ? (left.contact * left.py + right.contact * right.py) / stepWeights : (left.py + right.py) * 0.5;
     const groundAvg = lerp(footGround, ground(owner, x, z), 0.35 * g + 0.35 * run);
+    // Carry the height filters down the flight with the body. Otherwise
+    // the hips lag a tread behind and the leading foot hangs in the air.
+    const descent = Math.min(0, Math.max(-1.3, speed * this.stairGrade)) * dt;
+    this.standY += descent;
+    this.basePelvisY += descent;
     this.standY += (this.standingHeight(groundAvg) - this.standY) * ease(dt, 0.085);
     const stepRatio = f > 0 ? Math.min(1.2, speed / (2 * f * 0.72 * s)) : 0;
     const walkWave = 0.5 + 0.5 * Math.cos(4 * Math.PI * (this.phase - 0.13));
@@ -1954,6 +1963,10 @@ class PersonRig {
         y = smin(y, Math.max(Math.min(lowest, stanceFloor), reachTop(foot.ax, foot.ay, foot.az, hx, hz, reach) + stanceRelease - _v.y), k);
       }
     }
+    // A reaching foot can already be two rows below the planted one.
+    // Let the leg extend until contact instead of pulling the hips onto
+    // the lower step before the weight transfers.
+    if (this.stairGrade < 0) y = Math.max(y, lowest - .065 * s);
     this.basePelvisY += (y - this.basePelvisY) * _e045;
     const prepDrop = s * lerp(0.115, 0.048, run) * prepSquat - s * 0.018 * prepPush;
     this.pelvisY = this.basePelvisY - this.landDrop - prepDrop;
@@ -2051,7 +2064,7 @@ class PersonRig {
     }
     foot.ty = ground(owner, foot.tx, foot.tz);
     foot.tyaw = yawPred + foot.side * GAIT.toeOut;
-    if (this.soleFloor) fitStep(foot, s, this.soleFloor, owner?.stairAt);
+    if (this.soleFloor) fitStep(foot, s, this.soleFloor, owner?.stairAt, this.stairGrade);
 
     const stepScale = smooth(0.15, 1.35, this.speed);
     const fStrike = GAIT.heelStrike * g * (1 - run * (0.52 + 0.36 * sprint));
@@ -2626,9 +2639,11 @@ class PersonRig {
       // a foot set down on (or swung up over) something far higher than the hips, as when wading out of the river onto
       // a bank or bulkhead a metre up, is held at a high step under them until the body has climbed up after it,
       // rather than folding the leg up past the face
-      // Allow the bent knee on the higher stair to come closer to
-      // the hip while the other leg reaches for the next tread.
-      const ankleCap = _hip.y - (this.stepLength ? .13 : ANKLE_REACH_UP) * s * (1 - run); // (a sprinter's heel folds up behind to the hips)
+      // Even at a sprint, leave room below the hip for a folded shin.
+      // At zero separation the bend plane is undefined and the knee
+      // can flip across the body on a steep climb.
+      const clearance = this.stepLength ? .13 : ANKLE_REACH_UP;
+      const ankleCap = _hip.y - lerp(clearance, this.soleFloor && airB < .05 ? .18 : 0, run) * s;
       let ankle = this.solveLeg(i, _hip, _target.set(foot.ax, Math.min(foot.ay, ankleCap), foot.az), footYaw);
       let pitch = foot.pitch;
       const toe = foot.toe;
@@ -2648,7 +2663,7 @@ class PersonRig {
         }
       }
       if (this.soleFloor && airB < .05) {
-        const lift = soleLift(ankle, footYaw, pitch, toe, s, this.soleFloor);
+        const lift = soleLift(ankle, footYaw, pitch, toe, s, this.soleFloor, this.stairGrade !== 0);
         if (lift > .006 && lift < .48) {
           _target.copy(ankle);
           _target.y = Math.min(ankleCap, ankle.y + lift);

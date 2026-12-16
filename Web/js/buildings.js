@@ -37,6 +37,7 @@ import {
 } from './tsl-materials.js';
 import { GEO } from './city-geodata.js';
 import { REAL_BUILDINGS } from './building-geodata.js';
+import { AIRPORT_BLOCKS } from './airport-district-data.js';
 
 // Lamp: the University's old collegiate core, 600 m round the Diag (State St to Washtenaw, the Law Quad to the Union
 // and Angell), where its own buildings are red-brown collegiate brick and limestone. Its other buildings (North
@@ -67,6 +68,24 @@ const LAWN_Y = LIFT.lawn;
 import { LIFT } from './ground-lifts.js';
 
 // Surveyed footprints define buildings and collisions; architectural details stream around the player.
+
+// The airport and the retail/industrial blocks opposite it extend
+// beyond the city survey. Use its usual facade, roof and collision
+// pipeline without changing indices in the city's LiDAR roof file.
+function airportBuildings() {
+  return AIRPORT_BLOCKS.map(([, height, kind, ring]) => {
+    const outer = [];
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let i = 0; i < ring.length; i += 2) {
+      const x = ring[i], z = ring[i + 1];
+      outer.push({ x, z });
+      minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+      minZ = Math.min(minZ, z); maxZ = Math.max(maxZ, z);
+    }
+    return { height, kind, year: 0, polygons: [{ outer, holes: [] }],
+      minX, maxX, minZ, maxZ, cx: (minX + maxX) / 2, cz: (minZ + maxZ) / 2 };
+  });
+}
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -368,7 +387,7 @@ async function buildCityBlocks(scene, landmarkColliders = [], addresses = null, 
   const NOT_BUILDINGS = [[196.75, 107.75]];
   const notBuilding = (b) => NOT_BUILDINGS.some(([x, z]) => x > b.minX && x < b.maxX && z > b.minZ && z < b.maxZ
     && b.polygons.some((p) => polygonContains({ outer: p.outer, holes: [] }, x, z)));
-  const surveyedBuildings = REAL_BUILDINGS.filter((b) => !replaced.has(b) && !notBuilding(b)
+  const surveyedBuildings = REAL_BUILDINGS.concat(airportBuildings()).filter((b) => !replaced.has(b) && !notBuilding(b)
     && !GRANDSTANDS.some(([x, z]) => b.polygons.some((p) => polygonContains({ outer: p.outer, holes: [] }, x, z)))).map((b) => reshaped.get(b) || b).filter((b) => !LANDMARK_RESERVE.some((h) =>
     b.polygons.some((p) => polygonContains({ outer: p.outer, holes: [] }, h.x, h.z)))
     && !clearers.some((c) => b.minX < c.maxX && b.maxX > c.minX && b.minZ < c.maxZ && b.maxZ > c.minZ

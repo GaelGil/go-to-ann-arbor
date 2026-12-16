@@ -42,7 +42,8 @@ import {
   SUSPENSION_BRIDGES,
   CUT_Z,
   WATER_POLYGONS,
-  PARKING_LOTS
+  PARKING_LOTS,
+  PARKING_PAVING
 } from './city-config.js';
 import {
   createRoadSurfaceMaterial,
@@ -65,6 +66,7 @@ import { createRoadPaintChunkBuilder } from './road-paint.js';
 import { GEO } from './city-geodata.js';
 import { TRAILS } from './hiking-trails.js';
 import { woodsTrees, curbCuts, squareYards, yardSquares, yardsVersion } from './yards.js';
+import { AIRPORT_TREES } from './airport-district-data.js';
 import { tagLot, createStripeMaterial } from './parking-stripes.js';
 import { buildPlaygrounds } from './playgrounds.js';
 import { buildGolf, buildTrails } from './golf.js';
@@ -2378,8 +2380,8 @@ async function buildCityGrid(scene, yards = null) {
   }
   const lotGeos = [];
   const stripeGeos = [];
+  for (const rings of PARKING_PAVING) lotGeos.push(flatGeo(rings, LAWN_Y + 0.004));
   for (const rings of PARKING_LOTS) {
-    lotGeos.push(flatGeo(rings, LAWN_Y + 0.004));
     stripeGeos.push(tagLot(flatGeo(rings, LAWN_Y + 0.014), rings[0]));
   }
   mergeInto(lotGeos, roadMat);
@@ -2398,6 +2400,12 @@ async function buildCityGrid(scene, yards = null) {
       : kind === 1 ? (r < 0.3 ? 3 : r < 0.55 ? 4 : r < 0.65 ? 0 : r < 0.72 ? 1 : r < 0.86 ? 6 : 2)
         : (r < 0.35 ? 3 : r < 0.55 ? 5 : r < 0.7 ? 6 : r < 0.82 ? 4 : r < 0.88 ? 1 : 2);
     treeSites.push({ x, y: LAWN_Y, z, scale: (kind === 0 ? 1.35 : 1.15) + prand(x, z, 3) * 0.5, species, likeStreet: true, wild: kind !== 2 });
+  }
+
+  // Canopy samples around Airport Blvd, outside the city's tree survey.
+  for (const [x, z, height] of AIRPORT_TREES) {
+    const r = prand(x, z, 2);
+    treeSites.push({ x, y: LAWN_Y, z, height, species: r < .45 ? 3 : r < .73 ? 4 : r < .9 ? 2 : 6, likeStreet: true });
   }
 
   // Park playgrounds (playgrounds.js, GEO.playgrounds)

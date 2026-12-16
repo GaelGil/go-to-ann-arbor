@@ -7,6 +7,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { Fn, attribute, float, vec2, vec3, log2, color, fract, floor, abs, clamp, max, min, mix, step, smoothstep, sin, fwidth, uv, texture, pow, mod, varying, positionGeometry, positionWorld, normalWorldGeometry, cameraPosition, normalize, dot, length } from 'three/tsl';
 import { bumpNormal, cityUniforms, filteredPulse, menorahNodes } from './tsl-materials.js';
 import { localReflections } from './street-reflections.js';
+import { detachedGarage } from './detached-garages.js';
 import { houseGlass } from './house-glass.js';
 import { houseSign, fasciaHeight } from './house-signs.js';
 import { postbox } from './postbox.js';
@@ -97,6 +98,7 @@ const DOOR_NEED = 2.3;
 // Wall materials (houseStyle.x)
 const M_CLAP = 0, M_BRICK = 1, M_STONE = 2, M_STUCCO = 3, M_SHAKE = 4;
 const FASCIA = 0.2; // how deep the fascia boards are
+const GARAGE_HEAD = 2.36, GARAGE_RETURN = .18; // panel height and clearance for the casing
 
 function hash(x, z, k) {
   const v = Math.sin(x * 12.9898 + z * 78.233 + k * 37.719) * 43758.5453;
@@ -670,17 +672,19 @@ function createHouseWallMaterial() {
   const r1 = fract(seed.mul(1.913)), r2 = fract(seed.mul(3.171)), r3 = fract(seed.mul(5.337));
   const r4 = fract(seed.mul(7.719)), r5 = fract(seed.mul(2.713));
 
-  // A garage door where the city's driveway meets this wall (GEO.garageDoors): white panels, 2.2 m high
+  // Standalone garages use four full courses under their lower eaves.
+  // Leave the taller attached openings and their upstairs windows in place.
   const gd0 = house.z, gd1 = house.w;
   const hasGarage = step(0.0, gd0);
-  const garageDoor = box(u, gd0, gd1, fwU).mul(box(v, -0.6, 2.75, fwV)).mul(hasGarage);
-  const garageTrim = box(u, gd0.sub(0.15), gd1.add(0.15), fwU).mul(box(v, -0.6, 2.9, fwV)).mul(hasGarage);
+  const head = mix(2.75, eave.sub(GARAGE_RETURN).clamp(1.8, GARAGE_HEAD), isBlank);
+  const garageDoor = box(u, gd0, gd1, fwU).mul(box(v, -0.6, head, fwV)).mul(hasGarage);
+  const garageTrim = box(u, gd0.sub(0.15), gd1.add(0.15), fwU).mul(box(v, -0.6, head.add(0.15), fwV)).mul(hasGarage);
   let doorFinish;
   if (TIER.name === 'full' || TIER.name === 'light') {
     const width = gd1.sub(gd0).max(2.2);
     const s = u.sub(gd0).div(width).mul(step(4.5, width).add(1));
-    const down = float(2.75).sub(v);
-    const t = down.div(3.35).clamp(0.006, 0.994).add(step(0.42, r3)).mul(0.5);
+    const down = head.sub(v);
+    const t = down.div(head.mul(3.35 / 2.75)).clamp(0.006, 0.994).add(step(0.42, r3)).mul(0.5);
     const enamel = texture(garagePanels(), vec2(s, t)).rgb;
     const jamb = min(u.sub(gd0), gd1.sub(u));
     const reveal = smoothstep(0.0, 0.075, jamb).mul(smoothstep(0.0, 0.2, down));
@@ -1103,6 +1107,44 @@ function doorsNear(x, z) {
   for (let a = ix - 2; a <= ix + 2; a++) for (let b = iz - 2; b <= iz + 2; b++) out.push(...(doorGrid.get(a * 100000 + b) || []));
   return out;
 }
+// Leave room below the overhang for the panels and their casing, even on
+// low sheds where the survey gives an average roof height rounded to metres.
+function detachedEave(h, lidar) {
+  const measured = lidar ? Math.min(h - .5, lidar.eave) : Math.min(3, h - 1);
+  const slope = lidar ? (lidar.shape === 3 ? 0 : Math.min(1.35, Math.max(.18, lidar.pitch))) : .45;
+  return Math.max(measured, 2.22 + FASCIA + .45 * slope);
+}
+
+// The wall shader supplies the inset panels. Give the opening depth in
+// the nearby trim batch. Tall gables get a louvred attic vent.
+function garageCasing(hc, a, b, [l, r], base, eave, rise) {
+  const { c, g, trimRGB: trim, soffitRGB: edge } = hc;
+  const width = Math.hypot(b.x - a.x, b.z - a.z), u = (b.x - a.x) / width, v = (b.z - a.z) / width;
+  const p = (x, y, d) => [a.x + u * x + v * d, y, a.z + v * x - u * d];
+  const face = (x, y, w, h, d, rgb) =>
+    fQuad(c, p(x, y, d), p(x, y + h, d), p(x + w, y + h, d), p(x + w, y, d), rgb);
+  const head = g + Math.min(GARAGE_HEAD, eave - GARAGE_RETURN);
+  const reveal = trim.map(t => t * .38);
+  const jamb = (x, w) => {
+    face(x, base, w, head - base, .092, trim);
+    for (const s of [x, x + w]) fQuad(c, p(s, base, .092), p(s, head, .092), p(s, head, 0), p(s, base, 0), reveal);
+  };
+  jamb(l - .15, .15);
+  jamb(r, .15);
+  if (r - l >= 4.5 && hc.seed % 1 < .55) jamb((l + r) / 2 - .068, .136);
+  face(l - .15, head, r - l + .3, .15, .092, trim);
+  fQuad(c, p(l - .15, head, 0), p(l - .15, head, .092), p(r + .15, head, .092), p(r + .15, head, 0), reveal);
+  fQuad(c, p(l - .15, head + .15, .092), p(l - .15, head + .15, 0), p(r + .15, head + .15, 0), p(r + .15, head + .15, .092), edge);
+  if (rise < 1.5) return;
+  const x = width / 2, y = g + eave + rise * .34;
+  face(x - .37, y - .39, .74, .78, .034, trim);
+  face(x - .29, y - .31, .58, .62, .045, reveal);
+  for (let i = 0; i < 7; i++) {
+    const t = y - .29 + i * .085;
+    fQuad(c, p(x - .29, t, .098), p(x - .29, t + .061, .045), p(x + .29, t + .061, .045), p(x + .29, t, .098), edge);
+  }
+}
+
 // The garage door on the wall a to b, as meters along it, or null
 function doorOnWall(doors, a, b) {
   const dx = b.x - a.x, dz = b.z - a.z, L = Math.hypot(dx, dz);
@@ -1203,6 +1245,7 @@ function pushWall(hc, a, b, y0, y1, kind, eaveRel) {
   }
   c.info.push(0, y0 - g, L, kind, L, y0 - g, L, kind, 0, y1 - g, L, kind, L, y1 - g, L, kind);
   c.idx.push(o, o + 2, o + 1, o + 1, o + 2, o + 3);
+  return gd;
 }
 
 // A flat convex wall face (a gable, a dormer's face or cheek) facing (nx, nz): its points [x, y, z], v measured up
@@ -1590,7 +1633,8 @@ function buildHouses(records, addresses = null, { quiet = false, streamed = fals
     const ring = ringArea(ring0) < 0 ? [...ring0].reverse() : ring0; // counter-clockwise in x, z: walls face out
     const fb = orientedBox(ring);
     const area = Math.abs(ringArea(ring));
-    const garage = r.garage || area < 45;
+    const detached = detachedGarage(r);
+    const garage = detached || r.garage || area < 45;
     const id = (k) => hash(r.cx, r.cz, k);
     // what the assessor and a street photo say about it, where they do
     const look = garage ? 0 : taggedRoof(ring, r.cx, r.cz, houseLooks);
@@ -1724,7 +1768,7 @@ function buildHouses(records, addresses = null, { quiet = false, streamed = fals
     // The main roof: as mapped, or as the photo shows it, else from the house's shape and age
     const mapped = garage ? 0 : taggedRoof(ring, r.cx, r.cz) || (look >> 15 & 7);
     // (and the LiDAR's fit: its shape where nothing's mapped, its ridge and heights where it agrees with the map)
-    const lid = garage ? null : lidarRoof(r, fb.ax, fb.az);
+    const lid = garage && !detached ? null : lidarRoof(r, fb.ax, fb.az);
     const lidar = lid && (!mapped || mapped === lid.shape) ? lid : null;
     const tag = mapped || (lidar ? lidar.shape : 0);
     if (tag) tagged++;
@@ -1736,7 +1780,7 @@ function buildHouses(records, addresses = null, { quiet = false, streamed = fals
     const ratio = Math.max(mL, mW) / Math.max(1, Math.min(mL, mW));
     const rr = id(11);
     let type = 'gable', along = longer;
-    if (garage) { type = 'gable'; along = longer; }
+    if (garage && !lidar) { type = 'gable'; along = longer; }
     else if (tag === 3) type = 'flat';
     else if (tag === 2) { type = 'hip'; along = longer; }
     else if (tag === 4) { type = 'gambrel'; along = frontAlong; }
@@ -1761,7 +1805,7 @@ function buildHouses(records, addresses = null, { quiet = false, streamed = fals
     // (Lamp: a newer house's roof is a 5/12 or 6/12 one, lower than the old town's, and no gambrel unless mapped)
     const pitch = lidar && type !== 'flat' ? Math.min(1.35, Math.max(0.18, lidar.pitch))
       : garage ? 0.45 : apt ? (type === 'hip' ? 0.33 : 0.36) : type === 'hip' ? (ranch ? 0.4 : modern ? 0.45 : 0.55) : storeys === 1.5 ? 0.95 : ranch ? 0.42 : historic ? 0.85 : modern ? 0.5 : 0.7;
-    const mainTop = lidar ? g + Math.min(h - 0.5, Math.max(2.4, lidar.eave))
+    const mainTop = detached ? g + detachedEave(h, lidar) : lidar ? g + Math.min(h - 0.5, Math.max(2.4, lidar.eave))
       : garage ? g + Math.max(2.4, Math.min(3, h - 1)) : g + fh + (storeys === 1.5 ? 3.25 : Math.floor(storeys) * 2.8 + 0.2);
     const hbM = (along === 'u' ? mW : mL) / 2;
     // (a measured roof rises with its pitch over the main block, no higher than the LiDAR's peak saw it)
@@ -2200,7 +2244,12 @@ function buildHouses(records, addresses = null, { quiet = false, streamed = fals
             const kind = midT > door.t0 && midT < door.t1 ? (entry === 'gable' ? K_ENTRY : K_FRONT) : door.cov.some(([a, b]) => midT > a && midT < b) ? K_WALL : K_FACADE;
             pushWall(hc, at(t0), at(t1), base, wallTop, kind, eaveRel);
           }
-        } else pushWall(hc, A, at(S.L), base, wallTop, kindOf, eaveRel);
+        } else {
+          const end = at(S.L), opening = pushWall(hc, A, end, base, wallTop, kindOf, eaveRel);
+          if (detached && richHomes && opening) {
+            garageCasing(hc, A, end, opening, base, eaveRel, isEnd && spec.type === 'gable' ? spec.rh : 0);
+          }
+        }
         // the gable over an end wall
         if (isEnd && F.ends) {
           const sa = i === 1 || i === 2 ? 1 : -1;
@@ -2880,7 +2929,8 @@ export function houseFarLook(r) {
   const ring = ringArea(ring0) < 0 ? [...ring0].reverse() : ring0;
   const fb = orientedBox(ring);
   const area = Math.abs(ringArea(ring));
-  const garage = r.garage || area < 45;
+  const detached = detachedGarage(r);
+  const garage = detached || r.garage || area < 45;
   const id = (k) => hash(r.cx, r.cz, k);
   const look = garage ? 0 : taggedRoof(ring, r.cx, r.cz, houseLooks);
   const year = look >> 21 & 127 ? (look >> 21 & 127) * 2 + 1800 : 0;
@@ -2906,14 +2956,14 @@ export function houseFarLook(r) {
   const wall = seen ? LOOK_PALETTES[matKind][seen - 1]
     : matKind === M_BRICK ? pick(modern ? MODERN_BRICKS : BRICKS, id(3)) : matKind === M_STONE ? pick(STONES, id(3))
     : matKind === M_STUCCO ? pick(STUCCO, id(3)) : matKind === M_SHAKE ? pick(SHAKES, id(3))
-    : pick(historic && id(12) < 0.5 ? HERITAGE : modern ? MODERN_SIDING : SIDING, id(3));
+    : pick(historic && id(12) < 0.5 ? HERITAGE : modern ? MODERN_SIDING : detached ? SIDING_PICK : SIDING, id(3));
   const mapped = garage ? 0 : taggedRoof(ring, r.cx, r.cz) || (look >> 15 & 7);
   // (the LiDAR's fit as buildHouses takes it: its ridge across the box where it runs so, a hip's ends sloped)
-  const lid = garage ? null : lidarRoof(r, fb.ax, fb.az);
+  const lid = garage && !detached ? null : lidarRoof(r, fb.ax, fb.az);
   const lidar = lid && (!mapped || mapped === lid.shape) ? lid : null;
   const tag = mapped || (lidar ? lidar.shape : 0);
   const across = !!lidar && tag !== 3 && lidar.along === 'v';
-  const eave = lidar ? Math.min(h - 0.5, Math.max(2.4, lidar.eave))
+  const eave = detached ? detachedEave(h, lidar) : lidar ? Math.min(h - 0.5, Math.max(2.4, lidar.eave))
     : garage ? Math.max(2.4, Math.min(3, h - 1)) : fh + (storeys === 1.5 ? 3.25 : Math.floor(storeys) * 2.8 + 0.2);
   const pitch = lidar ? Math.min(1.35, Math.max(0.18, lidar.pitch))
     : garage ? 0.45 : apt ? 0.36 : storeys === 1.5 ? 0.95 : ranch ? 0.42 : historic ? 0.85 : modern ? 0.5 : 0.7;

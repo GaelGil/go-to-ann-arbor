@@ -1,4 +1,4 @@
-import { Fn, vec2, vec3, float, mix, smoothstep, fract, sin, dot, floor, abs, max, clamp, mod, positionWorld, normalWorldGeometry, materialColor, vertexColor, texture, uniform } from 'three/tsl';
+import { Fn, vec2, vec3, float, mix, smoothstep, fract, sin, dot, floor, abs, max, clamp, mod, positionWorld, cameraPosition, normalWorldGeometry, materialColor, vertexColor, texture, uniform } from 'three/tsl';
 import { log } from '../lamp-game.js';
 import { cityUniforms } from './tsl-materials.js';
 import { TIER } from './device-tier.js';
@@ -47,6 +47,7 @@ const SLUSH = vec3(0.56, 0.575, 0.6);
 function plowedSlush(frame) {
   const cover = cityUniforms.uSnow;
   const wp = positionWorld.xz;
+  const far = smoothstep(48, 200, positionWorld.sub(cameraPosition).length());
   const broad = vnoise(wp.mul(0.07)).mul(0.55).add(vnoise(wp.mul(0.31).add(17.3)).mul(0.3)).add(vnoise(wp.mul(1.7).add(5.1)).mul(0.15));
   let lie = float(0.55);
   if (frame) {
@@ -61,19 +62,27 @@ function plowedSlush(frame) {
   }
   const lane = laneWearAt(wp);
   if (lane) {
-    const powder = texture(powderTile(), wp.mul(0.31));
-    const ice = texture(powderTile(), vec2(wp.y.negate(), wp.x).mul(0.069));
+    // Distort both reads in world space. A straight repeat of the larger
+    // tile made a 14.5 m checkerboard across every lot seen from the air.
+    const bend = texture(powderTile(), vec2(wp.x.add(wp.y.mul(.47)), wp.y.sub(wp.x.mul(.47))).mul(.0054)).rg.sub(.5);
+    const powder = texture(powderTile(), wp.mul(.31).add(bend.mul(.73)));
+    const iceUV = vec2(wp.x.mul(.32).sub(wp.y), wp.y.mul(.32).add(wp.x)).mul(.063);
+    const ice = texture(powderTile(), iceUV.add(bend.mul(.39)));
     const patches = ice.r.mul(0.42).add(ice.g.mul(0.24)).add(powder.r.mul(0.24)).add(powder.g.mul(0.1));
     const flecks = powder.b.sub(0.5);
     const bank = clamp(lie.mul(0.86).add(lane.g.mul(0.68)).sub(lane.r.mul(0.59)), 0, 1);
-    const layer = patches.mul(0.61).add(bank.mul(0.39)).add(flecks.mul(0.23)).add(cover.mul(0.48));
-    const mask = smoothstep(0.93, 1.075, layer).mul(smoothstep(0.55, 0.85, normalWorldGeometry.y))
+    const drifts = bend.x.mul(.22).add(bend.y.mul(.17)).add(patches.mul(.32)).add(.34);
+    const layer = mix(patches, drifts, far).mul(.61).add(bank.mul(.39)).add(flecks.mul(.23)).add(cover.mul(.48));
+    // At a distance a pixel covers wet asphalt and ice together. Widen
+    // the transition continuously, leaving the close wheel tracks alone.
+    const mask = smoothstep(far.mul(-.04).add(.93), far.mul(.215).add(1.075), layer)
+      .mul(smoothstep(0.55, 0.85, normalWorldGeometry.y))
       .mul(smoothstep(0, 0.06, cover));
     const dirty = mix(vec3(0.31, 0.327, 0.35), vec3(0.79, 0.84, 0.91), smoothstep(0.39, 0.94, bank));
     return { mask, color: dirty.mul(flecks.mul(0.39).add(0.94)) };
   }
   const t = float(1).sub(cover.mul(0.42));
-  const mask = smoothstep(t.sub(0.12), t.add(0.08), broad.mul(0.62).add(lie.mul(0.38)))
+  const mask = smoothstep(t.sub(0.12), t.add(0.08).add(far.mul(.16)), broad.mul(0.62).add(lie.mul(0.38)))
     .mul(smoothstep(0.55, 0.85, normalWorldGeometry.y)).mul(smoothstep(0.0, 0.05, cover)).mul(0.88);
   return { mask, color: mix(SLUSH, SNOW, smoothstep(0.7, 1.0, lie).mul(0.65)) };
 }

@@ -54,7 +54,7 @@ import { pierPush } from './river.js';
 import { pedalBoatGeometry } from './gallup-livery.js';
 import { FEEL, OPEN_BOATS, buildOpenBoat } from './player-boats.js';
 import { vehicleContact, resolveVehicleContact } from './vehicle-physics.js';
-import { STADIUM, bowlSurface, carSurface, onStands, radiiAt } from './stadium-shape.js';
+import { STADIUM, stadiumTread, bowlSurface, carSurface, onStands, radiiAt } from './stadium-shape.js';
 import { hot, log, rumble } from '../lamp-game.js';
 import { createNosFlames } from './nos-flame.js';
 import { roadCondition, surfaceAt, SURFACE } from './road-feel.js';
@@ -2546,9 +2546,10 @@ class ThirdPersonControllerManager {
     if (lawn && x > lawn.minX && x < lawn.maxX && z > lawn.minZ && z < lawn.maxZ) {
       return lawn.top;
     }
-    // on foot inside Michigan Stadium's wall: on its field, its rows (as one slope) and its parapet, as a car is
+    // The body and chase camera travel smoothly up the bowl. The shoes
+    // and contact shadows land on its individual concrete treads.
     if (mode === 'person') {
-      const st = carSurface(x, z);
+      const st = (visual ? stadiumTread(x, z) : null) ?? carSurface(x, z);
       if (st !== null) return stadiumGround() + st;
       // up the bleachers' rows, a step at a time (bleachers.js top), and a house's front steps, landings and porch
       // (houses.js entryTop)

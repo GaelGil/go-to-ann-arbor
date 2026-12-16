@@ -5,6 +5,7 @@
 // small enough to read whole (data/woods.bin.gz, data/curb-cuts.bin.gz). loadYardData() reads the small ones and the
 // squares' index once, before the city is built; the whole city's yards are read at once only where it's built whole.
 import { asset } from './city-asset.js';
+import { ACCESS_CUTS, ACCESS_VERSION } from './airport-district-data.js';
 
 const SQUARE = 500;
 // Houses, ground layers and grass ask for the same tiles, often before
@@ -38,7 +39,10 @@ export async function loadYardData() {
   for (let i = 0; i < n; i++) { trees[i * 3] = xz[i * 2]; trees[i * 3 + 1] = xz[i * 2 + 1]; trees[i * 3 + 2] = kinds[i]; }
   files.woods = trees;
   // CUT1: n, then x, z, the way to the street (x, z) and the width of each
-  files.cuts = new Float32Array(cuts.slice(8, 8 + new Uint32Array(cuts, 4, 1)[0] * 20));
+  const count = new Uint32Array(cuts, 4, 1)[0] * 5;
+  files.cuts = new Float32Array(count + ACCESS_CUTS.length);
+  files.cuts.set(new Float32Array(cuts, 8, count));
+  files.cuts.set(ACCESS_CUTS, count);
   return files;
 }
 
@@ -52,7 +56,7 @@ export const yardSquares = () => Object.keys(files.index?.tiles || {}).map((k) =
   return x * 100000 + z;
 });
 // (the red garage's drive at Oakland and Arbor, its walk and its apron are set right in the data: build-annarbor.py)
-export const yardsVersion = () => files.index?.version || '';
+export const yardsVersion = () => files.index ? files.index.version + '.' + ACCESS_VERSION : '';
 export const squareBounds = (key) => {
   const x = Math.round(key / 100000), z = key - x * 100000;
   return { x0: x * SQUARE, z0: z * SQUARE, x1: (x + 1) * SQUARE, z1: (z + 1) * SQUARE };
