@@ -2,7 +2,8 @@ import * as THREE from 'three/webgpu';
 import { rumble } from '../lamp-game.js';
 import { SLED_HILLS, grade, newRun, slide } from './sled-run.js';
 import { makeSled } from './sled-gear.js';
-import { openSnow, pathLift, runnerTracks, snowHeight } from './sled-snow.js';
+import { BANKS, openSnow, pathLift, rideHeight, runnerTracks, snowHeight } from './sled-snow.js';
+import { bankMesh, planBanks } from './sled-banks.js';
 
 function remove(group) {
   if (!group) return;
@@ -19,6 +20,7 @@ export class Sledding {
     Object.assign(this, { scene, cm, cameraSystem, onChange, skids });
     this.collide = this.collide.bind(this);
     this.tip = new THREE.Vector3();
+    this.banks = new Map();
     this.pose = { hip: [0, .21, -.26], shoulder: [0, .73, -.2], hand: [.252, .272, -.12],
       grip: [0, 0, 1], handRoll: .1, foot: [.122, .244, .396], knees: [[.23, 1, .4], [-.23, 1, .4]], head: [0, 0] };
   }
@@ -32,6 +34,27 @@ export class Sledding {
     this.clearHill();
     this.waiting = null;
     if (this.root) this.root.visible = false;
+    for (const meshes of this.banks.values()) meshes.forEach(remove);
+    this.banks.clear();
+    BANKS.length = 0;
+  }
+
+  // A hill's banks, once the player is near enough to see down it.
+  planNear(pos) {
+    for (const h of SLED_HILLS) {
+      if (this.banks.has(h.id) || !near(pos, h, 400)) continue;
+      const p = this.cm.entities.person;
+      const blocked = (x, z) => {
+        this.tip.set(x, snowHeight(x, z), z);
+        this.cm.resolveHorizontalCollision(this.tip, 1.2, null, p);
+        return Math.hypot(this.tip.x - x, this.tip.z - z) > .01;
+      };
+      const banks = planBanks(h, blocked);
+      BANKS.push(...banks);
+      const meshes = banks.map(bankMesh);
+      this.scene.add(...meshes);
+      this.banks.set(h.id, meshes);
+    }
   }
 
   clearHill() {
@@ -77,7 +100,7 @@ export class Sledding {
     p.position.set(h.x, 0, h.z);
     p.prevX = h.x;
     p.prevZ = h.z;
-    grade(this.run, p.position, snowHeight);
+    grade(this.run, p.position, rideHeight);
     this.tracks.clear();
     this.place(p);
     this.cameraSystem.setCameraPreset(this.cameraSystem.activePresetId, true);
@@ -101,6 +124,8 @@ export class Sledding {
       }
     }
     p.sled = null;
+    p.airborne = false;
+    p.vy = p.flightTime = 0;
     p.shadow.visible = true;
     p.speed = 0;
     p.rig.placed = false;
@@ -122,8 +147,12 @@ export class Sledding {
       pos.x += dx;
       pos.z += dz;
       const loss = Math.max(0, -(s * dx + c * dz) / delta);
-      if (loss * run.speed > 2.5) rumble(0, .45, .7, .12);
+      const hit = loss * (run.air ? run.hs : run.speed);
+      if (hit > 2.5) rumble(0, .45, .7, .12);
+      // Square into a trunk or a bench fast: the rider goes on without the sled.
+      if (hit > 6.5) run.crash = Math.max(run.crash || 0, run.air ? Math.hypot(run.hs, run.vy) : run.speed);
       run.speed *= Math.max(0, 1 - loss * 1.15);
+      run.hs *= Math.max(0, 1 - loss * 1.15);
       run.slide = 0;
     }
   }
@@ -131,7 +160,11 @@ export class Sledding {
   place(p) {
     const r = this.run, pose = this.pose;
     p.heading = r.heading;
-    p.speed = r.speed;
+    p.speed = r.air ? r.hs : r.speed;
+    // (the jump camera follows a big flight as it does a car's)
+    p.airborne = r.air;
+    p.vy = r.air ? r.vy : 0;
+    p.flightTime = r.air ? r.flight : 0;
     this.root.position.copy(p.position);
     this.root.position.y += pathLift(p.position.x, p.position.z);
     this.root.rotation.set(r.pitch, r.heading, r.roll, 'YXZ');
@@ -139,7 +172,7 @@ export class Sledding {
     // Lean into the turn, tuck low behind raised knees and drop the
     // boots outside the runners to drag them through the snow.
     const lift = THREE.MathUtils.smoothstep(r.pushAge, .12, .62);
-    const boots = Math.max(1 - lift, r.brake);
+    const boots = r.air ? 0 : Math.max(1 - lift, r.brake);
     const shove = Math.sin(Math.PI * Math.min(1, r.pushAge / .42));
     pose.shoulder[2] = -.22 + .18 * r.tuck - .12 * r.brake + .055 * shove;
     pose.lean = -.31 * r.steer;
@@ -154,6 +187,7 @@ export class Sledding {
   update(dt) {
     if (!this.open) return;
     const cm = this.cm, p = cm.entities.person, pos = p.position;
+    this.planNear(pos);
     if (this.run && (cm.activeMode !== 'person' || p.fallen || p.chute || p.onBus || !near(pos, this.root.position, 2))) this.quit();
     if (!this.run) {
       if (this.hill) {
@@ -164,7 +198,7 @@ export class Sledding {
       if (h && this.waiting !== h) {
         const root = this.sled(), r = newRun(h);
         root.position.set(h.x, 0, h.z);
-        grade(r, root.position, snowHeight);
+        grade(r, root.position, rideHeight);
         root.position.y += pathLift(h.x, h.z);
         root.rotation.set(r.pitch, h.heading, r.roll, 'YXZ');
         root.updateMatrixWorld(true);
@@ -175,15 +209,31 @@ export class Sledding {
     if (cm.keys.up && !this.held) { this.retry(); return; }
     this.held = !!cm.keys.up;
     const r = this.run;
-    slide(r, pos, cm.keys, dt, snowHeight, this.collide, openSnow);
+    slide(r, pos, cm.keys, dt, rideHeight, this.collide, openSnow);
+    if (r.crash) { this.crash(); return; }
+    if (r.land > 3) rumble(0, Math.min(1, r.land / 9), Math.min(1, r.land / 7), .18);
+    r.land = 0;
     this.place(p);
-    if (r.started) {
+    if (r.started && !r.air) {
       this.tracks.trace(pos, r);
       this.skids.powder(dt, pos, r);
     }
   }
 
+  // Thrown forward off the sled, which stays where it stopped.
+  crash() {
+    const p = this.cm.entities.person, r = this.run, v = r.crash;
+    const s = Math.sin(r.heading), c = Math.cos(r.heading), up = r.air ? Math.max(0, r.vy) : 0;
+    const x = p.position.x, z = p.position.z;
+    this.quit();
+    this.root.position.set(x, rideHeight(x, z) + pathLift(x, z), z);
+    this.root.updateMatrixWorld(true);
+    rumble(0, 1, 1, .35);
+    this.cm.knockDown(s * v * .8, 1.6 + v * .12 + up, c * v * .8, (Math.random() - .5) * 3, 1.4 + v * .2);
+  }
+
   dispose() {
+    this.setOpen(false);
     this.quit();
     this.clearHill();
     remove(this.root);

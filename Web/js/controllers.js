@@ -73,6 +73,7 @@ import { doorLayout } from './car-door.js';
 import { PEDALLED, startPickup, mountPose } from './cycle-transfer.js';
 import { beginTransfer, advanceTransfer, poseTransfer } from './door-transfer.js';
 import { touringKayak } from './touring-kayak.js';
+import { BANKS, bankLift } from './sled-snow.js';
 import { playerBicycle, crankSet, RADIUS as CYCLE_RADIUS, HALF_BASE } from './player-bicycle.js';
 import { MOTO_SPECS, HELMET_OF, buildMotoGeometry, buildMotoWheel, buildHelmetGeometry, createMotoMaterial, motoRiderPose } from './motorcycles.js';
 
@@ -4864,6 +4865,7 @@ class ThirdPersonControllerManager {
   // What the player on foot stands on at (x, z): the ground (getGroundHeight), or the roof they came down on
   personFloor(x, z, visual = false) {
     let y = this.getGroundHeight(x, z, 'person', undefined, visual);
+    if (BANKS.length) y += bankLift(x, z); // (up and over a sledding hill's snow bank)
     if (this._personStanding?.size) for (const k of this._personStanding) y = Math.max(y, roofHeightAt(k, x, z));
     return y;
   }

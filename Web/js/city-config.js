@@ -503,7 +503,7 @@ export function setSledHills(open) {
     const { id, name, x, z, heading } = hill;
     const index = LANDMARKS.findIndex(l => l.id === id);
     if (open && index < 0) {
-      LANDMARKS.push({ id, name: name + ' sledding', short: name + ' sledding', x, z, art: 'sled', district: districtLabel(districtAt(x, z)) });
+      LANDMARKS.push({ id, name, short: name, x, z, art: 'sled', district: districtLabel(districtAt(x, z)) });
       TELEPORT_LOCATIONS[id] = { x, z, heading, lookUp: 0, foot: true, hill };
     } else if (!open && index >= 0) {
       LANDMARKS.splice(index, 1);

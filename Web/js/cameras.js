@@ -244,8 +244,8 @@ class CameraSystem {
     }
     if (!jc) {
       const launch = rag && entity.fallen.launch;
-      if (!launch && (entity.type !== 'car' || !entity.airborne)) { this._jumpLooked = false; return false; }
-      if (launch ? launch.looked || rag.time > 0.2 : this._jumpLooked || (entity.flightTime || 0) < 0.3) return false;
+      if (!launch && ((entity.type !== 'car' && !entity.sled) || !entity.airborne)) { this._jumpLooked = false; return false; }
+      if (launch ? launch.looked || rag.time > 0.2 : this._jumpLooked || (entity.flightTime || 0) < (entity.sled ? 0.12 : 0.3)) return false;
       if (!followView) return false;
       if (launch) launch.looked = true; else this._jumpLooked = true;
       // the ground a car lands on there (the stadium's stands and field included)
@@ -256,8 +256,8 @@ class CameraSystem {
       else {
         const sn = Math.sin(entity.heading), cs = Math.cos(entity.heading);
         vy = entity.vy || 0;
-        vx = sn * entity.speed + (entity.vx || 0);
-        vz = cs * entity.speed + (entity.vz || 0);
+        vx = sn * entity.speed + (entity.sled ? 0 : entity.vx || 0);
+        vz = cs * entity.speed + (entity.sled ? 0 : entity.vz || 0);
       }
       const h = Math.max(0, p.y - surface(p.x, p.z));
       let tLeft = (vy + Math.sqrt(vy * vy + 19.6 * h)) / 9.8;
@@ -272,7 +272,8 @@ class CameraSystem {
       // only the big ones: well over a second still to fly, or a body flung fast and far (it tumbles on past where it
       // first comes down, so the camera's mark is a little farther along)
       const hv = Math.hypot(vx, vz);
-      if (launch ? hv < 9 || hv * tLeft < 6 : tLeft < 1.1 || hv < 8) return false;
+      // (a sled off a bank: smaller and slower than a car's, but worth the same shot)
+      if (launch ? hv < 9 || hv * tLeft < 6 : entity.sled ? tLeft < .45 || hv < 5 : tLeft < 1.1 || hv < 8) return false;
       const reach = launch ? tLeft * 0.75 + 0.35 : tLeft * 0.62;
       // beside the arc, a little past its middle, on whichever side has open ground
       const ax = p.x + vx * reach, az = p.z + vz * reach;
@@ -383,7 +384,7 @@ class CameraSystem {
         s.told = true;
         const q = entity.position, air = s.done + (s.air || 0);
         const ft = Math.hypot(q.x - s.x0, q.z - s.z0) * 3.281;
-        this.onJumpStats?.({ air, distanceFt: ft, heightFt: s.high * 3.281 });
+        this.onJumpStats?.({ air, distanceFt: ft, heightFt: s.high * 3.281, sled: !!entity.sled });
         log(`[jump cam] landed: ${air.toFixed(1)} s in the air, ${Math.round(ft)} ft, ${Math.round(s.high * 3.281)} ft up`);
       }
     }

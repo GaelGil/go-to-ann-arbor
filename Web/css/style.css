@@ -1766,10 +1766,10 @@ body.touch-enabled .pop-item { min-height: 44px; }
    main.js showNotice sets its `bottom` from where the controls are. A dark rounded box under it, as the person likes */
 .notice {
   position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom, 0px) + 120px); transform: translateX(-50%);
-  padding: 14px 28px; border-radius: 14px; background: rgba(12, 16, 22, 0.78); color: #fff;
-  font: 600 30px/1.2 system-ui, sans-serif; pointer-events: none; opacity: 0; transition: opacity 0.25s; z-index: 50;
+  padding: 12px 24px; border-radius: 14px; background: rgba(12, 16, 22, 0.78); color: #fff;
+  font: 600 24px/1.2 system-ui, sans-serif; pointer-events: none; opacity: 0; transition: opacity 0.25s; z-index: 50;
 }
-@media (max-width: 700px) { .notice { font-size: 20px; padding: 10px 18px; } }
+@media (max-width: 700px) { .notice { font-size: 17px; padding: 9px 16px; } }
 .notice.show { opacity: 1; }
 
 /* Recording mode: the button turns red with the time running while a video records */

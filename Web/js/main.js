@@ -1533,9 +1533,9 @@ async function initApp() {
   // (and it goes on the player's driving record, as reckless driving: traffic.js offence)
   // the cruisers chasing the player, for the jump camera to keep one that follows them off a jump in the shot
   cameraSystem.pursuers = () => trafficSystem.pursuers ?? [];
-  cameraSystem.onJumpStats = ({ air, distanceFt, heightFt }) => {
+  cameraSystem.onJumpStats = ({ air, distanceFt, heightFt, sled }) => {
     showNotice(`${air.toFixed(1)} s airtime · ${Math.round(distanceFt)} ft · ${Math.round(heightFt)} ft high`, 3.5);
-    trafficSystem.offence?.('airtime', `${air.toFixed(1)} s in the air`);
+    if (!sled) trafficSystem.offence?.('airtime', `${air.toFixed(1)} s in the air`);
   };
   // something beside the road knocked down by the player's car, on their record too
   controllerManager.onFelled = (kind) => trafficSystem.offence?.('fixture', kind);
@@ -1973,7 +1973,7 @@ async function initApp() {
   const dialScale = { max: 0 };
   function buildDial(mode, drive = null) {
     // a car whose top speed is past the usual scale (the sports car, the performance EV) gets a bar that reaches it
-    if (sledding.active) { dialScale.max = 35; return; }
+    if (sledding.active) { dialScale.max = 50; return; }
     dialScale.max = Math.max((mode === 'kayak' && controllerManager.entities.kayak.boat === 'motorboat' ? 50 : topSpeedMph[mode]) || 80, mode === 'car' && drive?.speed ? drive.speed * 2.237 : 0);
   }
 
@@ -2166,7 +2166,6 @@ async function initApp() {
     selectCamera('chase', true);
     savePlayerState();
     log('[reset] game reset to its start');
-    showNotice('Back to the start');
   }
   document.getElementById('reset-confirm')?.addEventListener('click', () => {
     closePopovers();

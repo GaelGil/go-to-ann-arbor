@@ -12,6 +12,29 @@ export const openSnow = (x, z) => blockAt(x, z)?.lawn && riverDepth(x, z) < .06;
 export const snowHeight = (x, z) => groundHeight(x, z) + LIFT.lawn + .009;
 export const pathLift = (x, z) => Math.max(0, blockLift(x, z) - LIFT.lawn);
 
+// Banks of packed snow set across a hill's usual line (sled-banks.js places them). Local +u runs up the ramp, which
+// curls steeper to a lip and drops away behind it; v is across it. BANKS holds those on open hills.
+export const BANK = { L: 5, H: 1.15, W: 3.6, back: 2.2 };
+export const BANKS = [];
+const ease = t => t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t);
+export function bankProfile(u, v) {
+  const { L, H, W, back } = BANK;
+  if (u <= 0 || u >= L + back) return 0;
+  const side = 1 - ease((Math.abs(v) - (W / 2 - .7)) / 1);
+  if (side <= 0) return 0;
+  return H * side * (u <= L ? (u / L) ** 2 : 1 - ease((u - L) / back));
+}
+export function bankLift(x, z) {
+  let y = 0;
+  for (const b of BANKS) {
+    const dx = x - b.x, dz = z - b.z;
+    if (dx * dx + dz * dz > 81) continue;
+    y = Math.max(y, bankProfile(b.s * dx + b.c * dz, b.c * dx - b.s * dz));
+  }
+  return y;
+}
+export const rideHeight = (x, z) => snowHeight(x, z) + bankLift(x, z);
+
 // One ribbon follows both runners. The two grooves are pressed into
 // the snow at the runner spacing, with a small lip and a wider scuff
 // when the rider digs their heels in. No texture uploads while moving.
@@ -58,7 +81,7 @@ export function runnerTracks() {
     const tilt = Math.sin(run.roll), rise = Math.sin(run.pitch) * Math.cos(run.roll);
     for (let j = 0; j < 2; j++) {
       const u = j - .5, a = x + c * u, b = z - s * u;
-      vertices.setXYZ(count * 2 + j, a, snowHeight(a, b) + pathLift(a, b) + .007, b);
+      vertices.setXYZ(count * 2 + j, a, rideHeight(a, b) + pathLift(a, b) + .007, b);
       normals.setXYZ(count * 2 + j, s * rise - c * tilt, Math.cos(run.pitch) * Math.cos(run.roll), c * rise + s * tilt);
       marks.setXY(count * 2 + j, u, run.brake);
     }
