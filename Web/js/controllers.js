@@ -3243,10 +3243,10 @@ class ThirdPersonControllerManager {
     p.vx -= hit.nx * hit.depth * (1 - share) * 20;
     p.vz -= hit.nz * hit.depth * (1 - share) * 20;
     this.parkedCars.wake(p);
-    this.parkedCars.shake?.(p, closing);
     if (closing <= 0) return;
     // hit hard, it rides the hit out as a rigid body too (parked-cars.js tumble): its tail up, onto two wheels or over
     const dvP = hit.impulse / p.mass;
+    this.parkedCars.shake?.(p, dvP, hit.x, hit.z, car.kind || this.carLook?.kind, car.chassisPivot?.matrixWorld);
     // a tree on its roof stays where it was as the car's shoved out from under it, and drops off (holidays.js)
     if (p.deco === 1 && dvP > TREE_OFF_DV && this.flyingTrees) {
       const mat = this.parkedCars.dropDeco?.(p);
@@ -3377,6 +3377,7 @@ class ThirdPersonControllerManager {
       o.cx += nx * depth; o.cz += nz * depth;
       const vn = p.vx * nx + p.vz * nz;
       if (vn < 0) {
+        this.parkedCars?.shake?.(p, -vn * 1.15, o.cx - nx * p.halfW, o.cz - nz * p.halfW);
         p.vx -= nx * vn * 1.15; p.vz -= nz * vn * 1.15;
         p.w *= 0.6;
       }

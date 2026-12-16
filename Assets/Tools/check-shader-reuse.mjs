@@ -133,9 +133,13 @@ const moving = car(), parked = car(1);
 assert.equal(parked.material, moving.material);
 assert.equal(dressForSnow(parked), 1);
 assert.equal(dressForSnow(moving), 0);
-parked.geometry.attributes.carSnow.setX(1, .25);
-assert.deepEqual([...parked.geometry.attributes.carSnow.array], [1, .25, 1]);
-assert.deepEqual([...moving.geometry.attributes.carSnow.array], [0, 0, 0]);
+const coat = parked.geometry.attributes.carSnow;
+assert.equal(coat.itemSize, 4);
+assert.ok(coat.array.every(x => x === 65535));
+assert.equal(coat.array.BYTES_PER_ELEMENT, 2);
+coat.setX(1, 255 / 65535);
+assert.deepEqual([coat.getX(0), coat.getX(1), coat.getY(1), coat.getX(2)], [1, 255 / 65535, 1, 1]);
+assert.ok(moving.geometry.attributes.carSnow.array.every(x => x === 0));
 assert.notEqual(createLoftedCarMaterial(BODY_SPECS.pickup, 0x334455), moving.material);
 
 for (const forceWebGL of [true, false]) {

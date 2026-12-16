@@ -616,6 +616,7 @@ function bladeShove(c, p, cm) {
     // (where the blade scrapes it, at the blade's foot over whatever the plow's on: the sparks are placed over the
     // ground there, traffic.js)
     const sx = px - nx * rN * 0.8, sz = pz - nz * rN * 0.8;
+    parked.shake?.(p, hard, sx, sz);
     c.lastCollisionSpark = { x: sx, y: c.position.y + 0.35 - groundHeight(sx, sz), z: sz, nx: -nx, nz: -nz, speed: Math.min(18, 3 + hard) };
     if (!p._plowed) { p._plowed = true; log(`[plow] shoved a parked ${p.kind} aside at ${(v * 2.237).toFixed(0)} mph`); }
   }

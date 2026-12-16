@@ -2140,7 +2140,10 @@ function ambulanceDecalTexture() {
 function carAttributes(geometry, count, snow = 0) {
   geometry.setAttribute('paintColor', new THREE.InstancedBufferAttribute(new Float32Array(count * 3), 3));
   geometry.setAttribute('carState', new THREE.InstancedBufferAttribute(new Float32Array(count * 4), 4));
-  if (snow !== null) geometry.setAttribute('carSnow', new THREE.InstancedBufferAttribute(new Float32Array(count).fill(snow), 1));
+  // One attribute for both sides of the hood, cabin and rear. Each pair
+  // occupies a single normalized 16-bit component (see carSnowAt).
+  if (snow !== null) geometry.setAttribute('carSnow',
+    new THREE.InstancedBufferAttribute(new Uint16Array(count * 4).fill(Math.round(snow * 255) * 257), 4, true));
 }
 
 /**
@@ -2965,7 +2968,7 @@ function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, styl
   const mat = new THREE.MeshStandardNodeMaterial();
   mat.envMapIntensity = localReflections ? 0.68 : 1.15;
   if (fixed) { mat.userData.carState = stateUniform; mat.userData.paint = paintUniform; mat.userData.style = styleUniform; }
-  else mat.userData.snow = attribute('carSnow', 'float');
+  else mat.userData.carSnow = attribute('carSnow', 'vec4');
   mat.colorNode = colorFn();
   mat.roughnessNode = mix(roughFn(), finish.y, hardware);
   mat.metalnessNode = mix(metalFn(), finish.y.oneMinus(), hardware);

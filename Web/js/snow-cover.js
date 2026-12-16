@@ -1,4 +1,4 @@
-import { Fn, vec2, vec3, float, mix, smoothstep, fract, sin, dot, floor, abs, max, clamp, mod, positionWorld, cameraPosition, normalWorldGeometry, materialColor, vertexColor, texture, uniform } from 'three/tsl';
+import { Fn, If, attribute, vec2, vec3, vec4, float, mix, smoothstep, fract, sin, dot, floor, abs, max, clamp, mod, positionWorld, cameraPosition, normalWorldGeometry, materialColor, vertexColor, texture, uniform } from 'three/tsl';
 import { log } from '../lamp-game.js';
 import { cityUniforms } from './tsl-materials.js';
 import { TIER } from './device-tier.js';
@@ -38,6 +38,34 @@ const snowAt = Fn(([share]) => {
   const patch = vnoise(wp.mul(0.12)).mul(0.6).add(vnoise(wp.mul(0.9)).mul(0.4));
   const edge = float(1).sub(cover);
   return smoothstep(edge.sub(0.12), edge.add(0.04), patch).mul(up).mul(smoothstep(0.0, 0.05, cover));
+});
+
+// The two sides of four strips along the vehicle, rear to front. Each
+// component holds two bytes. Distort the boundaries in body space so
+// the broken edges stay on the same panels when the car slides or rolls.
+const carSnowAt = Fn(([packed]) => {
+  const mask = float(0).toVar();
+  // Skip the noise and unpacking on dry days and for moving traffic.
+  If(cityUniforms.uSnow.greaterThan(0).and(dot(packed, vec4(1)).greaterThan(0)), () => {
+    const p = attribute('position', 'vec3');
+    const uv = p.xz.add(attribute('paintColor', 'vec3').rg.mul(17.6));
+    const crust = vnoise(uv.mul(2.86)).sub(.5);
+    const grain = vnoise(uv.mul(11.2)).sub(.5);
+    const warp = crust.mul(.52).add(grain.mul(.21));
+    // Interpolation can put a whole-byte value just below its boundary.
+    const bytes = floor(packed.mul(65535).add(.5));
+    const left = floor(bytes.div(256));
+    const right = bytes.sub(left.mul(256));
+    const q = mix(left, right, smoothstep(-.4, .4, p.x.add(warp)));
+    const z = p.z.add(warp);
+    const back = mix(q.x, q.y, smoothstep(-1.56, -.68, z));
+    const front = mix(q.z, q.w, smoothstep(.68, 1.56, z));
+    const layer = mix(back, front, smoothstep(-.46, .46, z)).div(255).mul(cityUniforms.uSnow);
+    const patch = crust.mul(.94).add(grain.mul(.54)).clamp(-.43, .43);
+    mask.assign(smoothstep(.4, .56, patch.add(layer)).mul(smoothstep(.55, .85, attribute('normal', 'vec3').y))
+      .mul(smoothstep(0, .09, layer)));
+  });
+  return mask;
 });
 
 // One field over the plowed road and its paint. The local map adds
@@ -110,6 +138,8 @@ function dressForSnow(root, streamed) {
       if (mat.userData.plowed) {
         const slush = plowedSlush(mat.userData.roadFrame || null);
         mat.colorNode = mix(base, slush.color, slush.mask);
+      } else if (mat.userData.carSnow) {
+        mat.colorNode = mix(base, SNOW, carSnowAt(mat.userData.carSnow));
       } else if (mat.userData.snowSurface && (TIER.name === 'full' || TIER.name === 'light')) {
         settleSnow(mat, base, cityUniforms.uSnow.mul(share));
       } else mat.colorNode = mix(base, SNOW, snowAt(snowShare(share)));

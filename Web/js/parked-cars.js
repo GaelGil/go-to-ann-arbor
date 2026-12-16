@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { cameraPosition, positionWorld, smoothstep, uniform } from 'three/tsl';
+import { createCarSnow, writeCarSnow } from './car-snow.js';
 import { carCasters, shadeCapacity, SHADE_REACH } from './car-shade.js';
 import { SHADOW_PROXY_LAYER } from './scene-culling.js';
 import { footprint, instancedFootprints, parkedFootprint } from './axle-contact.js';
@@ -502,15 +503,10 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
     // wreck knocked out of traffic (`lit`) keeps the lamps it was driving with
     st[n * 4] = set.moto || c.lit ? (c.lamps?.[0] ?? 0) : -1; st[n * 4 + 1] = c.lamps?.[1] ?? 0; st[n * 4 + 2] = c.lamps?.[2] ?? 0; st[n * 4 + 3] = c.style;
     const sn = mesh.geometry.attributes.carSnow;
-    if (sn) { sn.array[n] = c.snow ?? 1; sn.needsUpdate = true; }
+    if (sn) writeCarSnow(sn, n, c);
   };
-  // Lamp: a car hit (a change of speed `dv`, m/s) shakes the snow off it: a tap a little, a hit of 10 mph or so all of it
-  function shake(c, dv) {
-    if (!(dv > 0.4) || (c.snow ?? 1) <= 0) return;
-    c.snow = Math.max(0, (c.snow ?? 1) - dv / 4.5);
-    const sn = c.slot?.geometry.attributes.carSnow;
-    if (sn) { sn.array[c.n] = c.snow; sn.needsUpdate = true; }
-  }
+  const looseSnow = createCarSnow(group);
+  const { shake } = looseSnow;
   // streamed: the cells within reach made, those well out of it let go; each set's cars are then its cells' and the ones
   // left by the player. `onColliders(added, removed)` hands the boxes to the player's colliders.
   const builtCells = new Map();
@@ -527,7 +523,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
     };
     for (const [k, cars] of builtCells) {
       if (cellDist(k) < LET_GO) continue;
-      for (const c of cars) rolling.delete(c);
+      for (const c of cars) { rolling.delete(c); c.slot = null; }
       builtCells.delete(k);
       changed = true;
     }
@@ -640,6 +636,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
         flagRange(m.instanceMatrix, m.count);
         flagRange(m.geometry.attributes.paintColor, m.count);
         flagRange(m.geometry.attributes.carState, m.count);
+        if (!set.moto) flagRange(m.geometry.attributes.carSnow, m.count);
       }
     }
     decor.end();
@@ -762,7 +759,6 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
     else c.tumble = createTumble(c.kind, { x: c.x, y: c.g + c.y, z: c.z, yaw: c.yaw, pitch: c.pitch, roll: c.roll, vx: c.vx, vz: c.vz, w: c.w });
     c.tumble.shoved = true;
     c.neutral = false;
-    shake(c, dv);
     spill(c, c.vx + nx * dv * 0.7, 1.5 + dv * 0.12, c.vz + nz * dv * 0.7);
     kickTumble(c.tumble, nx, nz, dv, hx, hz, atY);
     rolling.add(c);
@@ -831,8 +827,8 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
         // (the change in its velocity, not only its speed: a car moving already, knocked sideways)
         const dv = Math.hypot(o.vx - bvx, o.vz - bvz);
         // (a wreck lying still is knocked on from as it lies)
-        shake(o, dv);
-        shake(c, dv * (o.mass / (c.mass + o.mass)));
+        shake(o, dv, hit.x, hit.z, c.kind, c.mat);
+        shake(c, hit.impulse / c.mass, hit.x, hit.z, o.kind, o.mat);
         if (dv > OTHER_TUMBLE_DV && (!o.tumble || o.tumble.rested)) tumble(o, -hit.nx, -hit.nz, dv, hit.x, hit.z);
       }
       moved.push(o.collider);
@@ -842,7 +838,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
     moved.length = 0;
     // (the cars a driver is pulling out or in this frame, parked-life.js: drive)
     for (const c of driven) if (c.dirty && !c.gone) moved.push(c.collider);
-    if (!rolling.size && !moved.length) return moved;
+    if (!rolling.size && !moved.length) { looseSnow.update(dt); return moved; }
     for (const c of rolling) {
       if (c.gone) { rolling.delete(c); continue; }
       if (driven.has(c)) driven.delete(c); // (knocked: its driver gives up, parked-life.js finds)
@@ -924,6 +920,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
         wheelR.instanceMatrix.needsUpdate = true;
       }
     }
+    looseSnow.update(dt);
     return moved;
   }
 
@@ -1088,6 +1085,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
   // boxes handed on as they change (`onColliders`). Streamed, the cells are made afresh, which also puts the shoved cars
   // back; otherwise a car shoved stays where it was shoved to.
   function reset() {
+    looseSnow.reset();
     rolling.clear();
     driven.clear();
     goneAt.clear();
@@ -1109,6 +1107,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
         if (set.left.length) set.cars = set.cars.filter((c) => !set.left.includes(c));
         set.left.length = 0;
         for (const c of set.cars) {
+          if (c.snowPatches) { c.snowPatches = null; c.snow = 1; }
           if (c.gone) { c.gone = false; c.collider.maxY = c.g + c.y + 1.6; }
           if (c.cargo) c.cargoOn = true; // (what was thrown off is gone from the ground: main.js looseCargo.reset)
         }
