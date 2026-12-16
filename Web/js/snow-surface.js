@@ -52,12 +52,13 @@ export function powderTile() {
 
 export function settleSnow(mat, base, cover) {
   const kind = mat.userData.snowSurface;
+  const trail = kind === 'trail';
   const grass = kind === 'grass' || kind === 'bank';
   const paving = kind === 'walk' || kind === 'drive' || kind === 'step';
   // drawOver biases the vertices along a camera ray to separate
   // ground layers. A track must stay at the original terrain point
   // when the viewer moves, even at grazing angles.
-  const pulled = mat.positionNode && (kind === 'walk' || kind === 'drive' || kind === 'dirt');
+  const pulled = mat.positionNode && (kind === 'walk' || kind === 'drive' || kind === 'dirt' || trail);
   const p = pulled ? varying(modelWorldMatrix.mul(vec4(positionGeometry, 1)).xz) : positionWorld.xz;
   const broad = p.mul(BROAD);
   const fine = vec2(p.x.add(p.y.mul(SHEAR)), p.y.sub(p.x.mul(SHEAR))).mul(FINE);
@@ -97,7 +98,13 @@ export function settleSnow(mat, base, cover) {
       scrub = mix(scrub, tyres.mul(0.41).add(0.12), drive);
     }
   }
-  const mark = grass || kind === 'dirt' || kind === 'walk' || kind === 'drive' ? printsAt(p) : null;
+  // Foot traffic compacts the centre of a trail. Keep soft snow along
+  // the verge, with a shallower, darker tread that still takes prints.
+  if (trail) {
+    const edge = abs(attribute('walk', 'vec2').x).add(clusters.mul(.28)).add(grain.mul(.14));
+    scrub = smoothstep(.21, .98, edge).oneMinus().mul(.46);
+  }
+  const mark = grass || trail || kind === 'dirt' || kind === 'walk' || kind === 'drive' ? printsAt(p) : null;
   const packed = mark ? mark.x : float(0);
   const rim = mark ? mark.y : float(0);
   const depth = field.add(cover).sub(1).sub(scrub).sub(sheltered.mul(0.37))
@@ -111,7 +118,8 @@ export function settleSnow(mat, base, cover) {
   const snow = mix(vec3(0.51, 0.57, 0.66), vec3(0.75, 0.8, 0.86), smoothstep(0.01, 0.33, depth)).mul(bright);
   const hard = smoothstep(.34, .5, crystals.y.add(grain.mul(.17))).mul(.18);
   const damp = smoothstep(-0.29, -0.08, depth).mul(dust);
-  const ice = snow.mul(mix(vec3(1), vec3(.46, .53, .66), packed)).add(rim.mul(.07));
+  const crustColor = trail ? snow.mul(scrub.mul(-1.08).add(1)) : snow;
+  const ice = crustColor.mul(mix(vec3(1), vec3(.46, .53, .66), packed)).add(rim.mul(.07));
   mat.colorNode = mix(base.mul(damp.mul(-0.2).add(1)), ice.add(hard), mask);
 
   const wind = texture(slopes, broad).rg.mul(255).sub(128).div(480);
@@ -119,7 +127,8 @@ export function settleSnow(mat, base, cover) {
   const gradient = wind.add(vec2(grit.x.sub(grit.y.mul(SHEAR)), grit.y.add(grit.x.mul(SHEAR))))
     .add(crystals.mul(.23));
   const slope = cameraViewMatrix.mul(vec4(gradient.x, 0, gradient.y, 0)).xyz;
-  const relief = sheltered.mul(-.026).sub(packed.mul(.021)).add(rim.mul(.006));
+  let relief = sheltered.mul(-.026).sub(packed.mul(.021)).add(rim.mul(.006));
+  if (trail) relief = relief.sub(scrub.mul(.096));
   const old = mat.normalNode || normalViewGeometry;
   const face = bumpNormal(relief).sub(slope.mul(packed.mul(-.49).add(1)));
   mat.normalNode = normalize(mix(old, face, mask));

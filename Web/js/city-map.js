@@ -1,4 +1,5 @@
 import { GEO } from './city-geodata.js';
+import { TRAILS, HIKING_PATHS } from './hiking-trails.js';
 import {
   ROADS,
   BLOCKS,
@@ -89,6 +90,7 @@ const MAP = {
   streets: '#363f4b', // the town inside its edge: the roadway left between the blocks
   shore: '#4f5b6b',
   park: '#19301f',
+  hikingPath: '#c3ad79',
   fairway: '#21402a', // golf: fairways a shade brighter than the park, greens brighter still, bunkers sand
   green: '#2f5c3a',
   bunker: '#5d5640',
@@ -297,6 +299,8 @@ function mapLayers() {
   L.bikeLanes = new TiledLayer(1000);
   L.bikeShared = new TiledLayer(1000);
   L.bikePaths = new TiledLayer(1000);
+  L.hikingPaths = new TiledLayer(500);
+  for (const t of HIKING_PATHS) L.hikingPaths.line(t.slice(2));
   const RG = GEO.roadGraph;
   if (RG) {
     const at = (i) => ({ x: RG.nodes[i * 2], z: RG.nodes[i * 2 + 1] });
@@ -308,7 +312,7 @@ function mapLayers() {
       (bike & 3 ? (bike & 112 ? L.bikeStrong : L.bikeLanes) : L.bikeShared).line(pts);
     }
   }
-  for (const t of GEO.trails || []) {
+  for (const t of TRAILS) {
     if (t[0] === 1 || t[0] === 4 || (t[0] === 0 && t[1] < 2.4)) continue; // dirt, steps, or a footpath
     const pts = [];
     for (let k = 2; k + 1 < t.length; k += 2) pts.push({ x: t[k], z: t[k + 1] });
@@ -1494,6 +1498,13 @@ class CityMapSystem {
 
     // 7b. On the big map always, on the radar while on the bike: the protected and buffered lanes (solid, stronger),
     // bike lanes (solid), shared lanes and signed routes (dashed) and the paved paths (thin)
+    // Follow the actual forks under the canopy on foot. The town-wide
+    // view keeps just the pine markers and the main cycling network.
+    if (isMinimap || s >= .28) {
+      ctx.strokeStyle = MAP.hikingPath;
+      ctx.lineWidth = Math.max(px(isMinimap ? 1.45 : 1.35), 1.6);
+      L.hikingPaths.each(v, (p) => ctx.stroke(p));
+    }
     if (!isMinimap || this.controllerManager?.activeMode === 'cyclist') {
       ctx.strokeStyle = MAP.bikePath;
       ctx.lineWidth = Math.max(px(1.4), 2.5);

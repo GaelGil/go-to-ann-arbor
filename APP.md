@@ -493,6 +493,16 @@ mountain bike trails and off streets, buildings, golf and water; plus its Shared
 1.9 m past the curb, 3 m wide over the sidewalk) are flat ribbons from `buildTrails` in `golf.js`: kind 0 pale concrete,
 1 dirt or gravel, 2 dark asphalt; kind 3 boardwalks (32 cm over the lawn, ramped at the ends, plank texture, walked
 and ridden on through `top` in controllers.js rampTop) and 4 steps are `bike-routes.js`'s.
+
+The six Hikes share `TRAILS` in `hiking-trails.js` with both maps, the ground, traffic and planting.
+The city's Non-Motorized Routes and OpenStreetMap supply the missing forks, boardwalks and steps.
+The [Arb map](https://mbgna.umich.edu/sites/default/files/2026-02/Arb%20Sign%20Final_18x24%20Blank.pdf)
+distinguishes the broad gravel paths. [Eberwhite](https://www.eberwhitepto.com/about-5) and
+[Pioneer Woods](https://friendsofgreenview.org/pioneerwoods/) use woodchips. Widths and the extent of
+each finish are estimates. `forest-tread.js` puts gravel, bark and dirt in one batch, with relief disabled
+on phones and Xbox. Trail snow takes footprints. `pathTreeFilter` in `tree-placements.js` leaves room
+for flared roots before trees and their colliders are placed. Run `node Assets/Tools/check-hiking.mjs`.
+
 Golf courses (`golf.js`, `GEO.golf`): fairways, tees and greens are the park lawn's own grass mown a little lighter in soft stripes (`createParkLawnMaterial(false, { width, lift })`), their outlines rounded off (`smooth`), greens with pins, bunkers, cart paths. Huron Hills has only its outline in the city's data: its 18 holes are OpenStreetMap's golf=hole lines (golf-holes.js, Assets/Tools/build-golf-holes.py), laid out by `layOutHoles` as a tee, a fairway strip (holes over 190 m), a green with its pin and bunkers; the course's open grass round them is rough. A fairway with no mapped green or tee near it stays a fairway: no hole is made up for it. The full map draws fairways, greens (and tees) and bunkers (city-map.js, using `layOutHoles` too). Railways
 (`railways.js`, `GEO.rail`) lay track with ties and run trains that sound their horn at every crossing and crossings whose bells ring (`rail-sounds.js`, see Railroad crossings below); cars and people ride on top of the
 track (`trackTop`, used by `getGroundHeight` in controllers.js) and trains are solid, immovable bodies to the car

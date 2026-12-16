@@ -2,7 +2,9 @@ import * as THREE from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { drawOver, footbridgeTop } from './terrain.js';
 import { TRAIL_RISE, TRAIL_PULL } from './ground-lifts.js';
-import { createParkLawnMaterial, createTrailMaterials, treeWind } from './tsl-materials.js';
+import { trailFinish } from './hiking-trails.js';
+import { earthMaterial } from './forest-tread.js';
+import { createParkLawnMaterial, createTrailMaterials, treeWind, cityUniforms } from './tsl-materials.js';
 import { TIER } from './device-tier.js';
 import { uv, vec3, float, sin, cos, time, clamp, mix, positionGeometry, positionLocal, instanceIndex, transformNormalToView, varying, normalize, frontFacing } from 'three/tsl';
 import { GOLF_HOLES } from './golf-holes.js';
@@ -46,7 +48,7 @@ function tagged(geo, angle) {
 
 // A strip `w` wide along a line of flat x, z pairs, at height y: mitred at each bend (capped where it turns sharply)
 // and cut every couple of metres along its length, so it follows the ground it's laid on
-function ribbon(flat, w, y, trail = false) {
+function ribbon(flat, w, y, trail = false, finish = null) {
   const h = w / 2;
   const P = [];
   for (let i = 0; i + 1 < flat.length; i += 2) {
@@ -100,9 +102,10 @@ function ribbon(flat, w, y, trail = false) {
       put(ax + lx0, az + lz0); put(bx - lx1, bz - lz1); put(ax - lx0, az - lz0);
       put(ax + lx0, az + lz0); put(bx + lx1, bz + lz1); put(bx - lx1, bz - lz1);
       if (walk) {
-        // Across the path (-1 to 1), and metres along it. The terrain cutter
-        // interpolates these too, so a joint stays straight over a slope.
-        const a = length + t0 * span, b = length + t1 * span;
+        // Across the path (-1 to 1), and metres along a paved walk.
+        // Earth has no joints. Carry its finish in the same channel so
+        // chips, dirt and gravel share one material and draw call.
+        const a = finish ?? length + t0 * span, b = finish ?? length + t1 * span;
         walk.set([1, a, -1, b, -1, a, 1, a, 1, b, -1, b], v);
         v += 12;
       }
@@ -373,11 +376,11 @@ function buildTrails(group, trails, lawnY) {
     if (t.length < 6 || !paths[k]) continue;
     const strip = groundTrail(t);
     if (!strip) continue;
-    const geo = ribbon(strip, t[1], lawnY + TRAIL_RISE[k], fine);
+    const geo = ribbon(strip, t[1], lawnY + TRAIL_RISE[k], fine || k === 1, k === 1 ? trailFinish.get(t) ?? 0 : null);
     if (geo) paths[k].push(geo);
   }
   const [paved, dirt, asphalt] = paths;
-  const mats = fine ? createTrailMaterials() : [overlay(0xa29e96), overlay(0x8f7c5e), overlay(0x55575a)];
+  const mats = fine ? createTrailMaterials() : [overlay(0xa29e96), earthMaterial(cityUniforms.uRoadWetness, false), overlay(0x55575a)];
   addMerged(group, dirt, drawOver(mats[1], TRAIL_PULL[1]), 'TrailsDirt');
   addMerged(group, paved, drawOver(mats[0], TRAIL_PULL[0]), 'TrailsPaved');
   addMerged(group, asphalt, drawOver(mats[2], TRAIL_PULL[2]), 'TrailsAsphalt');

@@ -30,12 +30,12 @@ import {
   LANDMARK_SITES
 } from './city-config.js';
 import { bakeWoodsFloor, treeWind, cityUniforms, createSteamMaterial, createTreeGrateMaterial } from './tsl-materials.js';
-import { createTreeField, createShrubs } from './trees.js';
+import { createTreeField, createShrubs, TREE_SPECIES } from './trees.js';
 import { treePits } from './tree-pits.js';
 import { b2bNearest, B2B_TREAD } from './b2b-route.js';
 import { log } from '../lamp-game.js';
 import { REAL_TREES, REAL_TREE_KINDS, REAL_TREE_HEIGHTS } from './tree-geodata.js';
-import { placeStreetTrees, dropCanopyFill } from './tree-placements.js';
+import { placeStreetTrees, dropCanopyFill, pathTreeFilter } from './tree-placements.js';
 import { yardTreeSites, yardLeaves } from './drafted-yards.js';
 import { woodsTrees } from './yards.js';
 import { LIFT } from './ground-lifts.js';
@@ -45,6 +45,7 @@ import { createFoodCartParts } from './street-props.js';
 import { pavedPlazaRects, bigParkClearings, parkTreeSites, parkLampSites, parkLampMeshes } from './city-grid.js';
 import { bryantParkLawn } from './landmarks.js';
 import { GEO } from './city-geodata.js';
+import { TRAILS, HIKING_PATHS } from './hiking-trails.js';
 import { trailGrid } from './trail-grid.js';
 import { railGrid } from './rail-grid.js';
 import { createParkLampPoolMaterial } from './tsl-materials.js';
@@ -1009,7 +1010,7 @@ async function buildStreetDetails(scene, colliders = [], streetFurniture = null,
   const orient = (x, z) => isOnCurbIsland(x, z, 0) ? Math.PI / 2 - towardStreet(x, z)
     : (Math.abs(Math.sin(x * 12.9898 + z * 78.233) * 43758.5453) % 1) * Math.PI * 2;
   const AM = settleParkSeats(streetFurniture?.amenities || [], groundHeight, riverDepth, waterLevel,
-    blockAt, trailGrid(GEO.trails).clearance, orient);
+    blockAt, trailGrid(TRAILS).clearance, orient);
   for (let i = 0; i < AM.length; i += 4) {
     const x = AM[i], z = AM[i + 1], kind = FURN_KINDS[AM[i + 2]];
     if (!kind || !blockAt(x, z)) continue; // a point in a street is a slip of the map
@@ -1481,10 +1482,13 @@ async function buildStreetDetails(scene, colliders = [], streetFurniture = null,
   const beforeRail = keptTrees.length;
   keepWhere(keptTrees, t => t.champion || !nearTrack(t.x, t.z, 2.55));
   log(`[trees] ${beforeRail - keptTrees.length} trunks kept off the railway`);
-  // On paths remove only woodland fill. Preserve surveyed trees.
-  const { clearance } = trailGrid(GEO.trails);
+  const { clearance } = trailGrid(TRAILS);
   const beforeWalks = keptTrees.length;
-  keepWhere(keptTrees, (t) => !t.wild || !t.likeStreet || t.height || t.surveyedPark || t.champion || clearance(t.x, t.z) >= 0.6);
+  keepWhere(keptTrees, pathTreeFilter(clearance, trailGrid(HIKING_PATHS).clearance, TREE_SPECIES, (x, z) => {
+    if (!blockAt(x, z) || nearTrack(x, z, 2.55) || !clearOfShelters(x, z, 1.33) || riverDepth(x, z) > .05) return false;
+    const b = b2bNearest(x, z, 4, true);
+    return !b || b.d >= (b.way.width || B2B_TREAD) / 2 + .6;
+  }));
   log(`[trees] ${beforeWalks - keptTrees.length} fill trees kept off park paths`);
   // every tree's crown from above (x, z, radius), for the town's picture under the far ground (outskirts.js paintTown)
   const canopy = new Float32Array(keptTrees.length * 3);

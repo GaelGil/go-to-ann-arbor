@@ -68,11 +68,12 @@ export function trailGrid(trails = empty) {
     return found;
   }
   const top = TRAIL_RISE.map((y, i) => LIFT.lawn + y + TRAIL_PULL[i]);
-  function sample(x, z, base, planting) {
+  function sample(x, z, base, planting, hardOnly = false) {
     const c = cell(x, z);
     if (c < 0) return base;
     for (let k = start[c]; k < start[c + 1]; k++) {
       const p = trails[ids[k] % trails.length], i = Math.floor(ids[k] / trails.length);
+      if (hardOnly && p[0] === 1) continue;
       // Raised boardwalks and stairs supply their own floor.
       const y = top[p[0]] || 0;
       if (!planting && y <= base) continue;
@@ -91,7 +92,8 @@ export function trailGrid(trails = empty) {
   }
   const clearance = (x, z) => sample(x, z, 6, true);
   const lift = (x, z, base) => sample(x, z, base, false);
-  const grid = { near, clearance, lift };
+  const hardClearance = (x, z) => sample(x, z, 6, true, true);
+  const grid = { near, clearance, hardClearance, lift };
   grids.set(trails, grid);
   return grid;
 }

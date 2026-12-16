@@ -458,7 +458,7 @@ for (const { name, holes } of [{ name: 'Huron Hills Golf Course', holes: GOLF_HO
 // The hikes (the Teleport menu's Hikes, the map's trail signs): each nature area's main trailhead, where its path leaves
 // the road or the lot, and the first stretch of that path into the woods ([x, z, ...]: the mountain bike trails',
 // data/mtb-trails.json, or the parks' paths, GEO.trails). You arrive on foot `at` metres in, facing along it, and a
-// trail buggy waits a little further on (special-vehicles.js). The Arb keeps its old view into its woods.
+// trail buggy waits a little further on (special-vehicles.js).
 const alongPath = (path, d) => {
   for (let i = 2; i < path.length; i += 2) {
     const dx = path[i] - path[i - 2], dz = path[i + 1] - path[i - 1], l = Math.hypot(dx, dz) || 1;
@@ -471,12 +471,14 @@ const alongPath = (path, d) => {
   return { x: path[0], z: path[1], tx: 0, tz: 1 };
 };
 const HIKES = [
-  { id: 'arb', name: 'Nichols Arboretum', short: 'The Arb', at: 0, path: [2100, -100, 2250, -220] },
+  // North from the Geddes gate, past the trail fork onto the main gravel walk.
+  { id: 'arb', name: 'Nichols Arboretum', short: 'The Arb', at: 19,
+    path: [1943, 432.4, 1946.2, 430.1, 1948.2, 420.1, 1950, 386, 1946.9, 362.4, 1947.1, 353.1] },
   // the lot on Newport Rd, the path east into the woods
   { id: 'birdhills', name: 'Bird Hills Nature Area', short: 'Bird Hills', at: 8, path: [-1412.9, -2224.5, -1397.4, -2229.2, -1370.7, -2234.2] },
-  // off Huron River Dr, down toward Barton Pond
-  { id: 'barton', name: 'Barton Nature Area', short: 'Barton', at: 12,
-    path: [56.3, -2404.7, 53.9, -2412.3, 40.5, -2420.8, 35.5, -2431.7, 27.6, -2421.6, -2.3, -2406.2, -13, -2402.8] },
+  // On the oxbow beyond the west footbridge at Barton Dam, facing down the riverside trail.
+  { id: 'barton', name: 'Barton Nature Area', short: 'Barton', at: 17,
+    path: [-558.3, -3063.3, -562.1, -3062.5, -567.6, -3065.9, -571.3, -3064.9, -578.1, -3059.3, -609, -3037.6, -625.7, -3033.1] },
   // the mountain bike loop's start off Dhu Varren Rd
   { id: 'olson', name: 'Olson Park', short: 'Olson Park', at: 12,
     path: [1312.6, -4096.2, 1308, -4097.4, 1292.4, -4099.5, 1281.6, -4108.3, 1279.8, -4116.1, 1286.1, -4130.6, 1286.2, -4144.3, 1280.4, -4154.5] },

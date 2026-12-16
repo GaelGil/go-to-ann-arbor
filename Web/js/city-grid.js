@@ -63,6 +63,7 @@ import {
 } from './tsl-materials.js';
 import { createRoadPaintChunkBuilder } from './road-paint.js';
 import { GEO } from './city-geodata.js';
+import { TRAILS } from './hiking-trails.js';
 import { woodsTrees, curbCuts, squareYards, yardSquares, yardsVersion } from './yards.js';
 import { tagLot, createStripeMaterial } from './parking-stripes.js';
 import { buildPlaygrounds } from './playgrounds.js';
@@ -2403,7 +2404,7 @@ async function buildCityGrid(scene, yards = null) {
   const playgrounds = buildPlaygrounds(group, GEO.playgrounds, flatGeo, toRing, LAWN_Y + 0.01);
   // Golf courses' fairways, greens, tees, bunkers, cart paths and pins (golf.js, GEO.golf)
   buildGolf(group, GEO.golf, flatGeo, toRing, LAWN_Y + 0.006);
-  buildTrails(group, GEO.trails, LAWN_Y);
+  buildTrails(group, TRAILS, LAWN_Y);
 
   // Instanced plaza & park furniture: NYC Parks slatted benches (seat facing +z) & cast-iron lampposts with globes
   if (benchMatrices.length) {

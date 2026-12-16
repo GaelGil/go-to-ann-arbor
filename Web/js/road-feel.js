@@ -8,7 +8,7 @@
 //   and dirt lanes and lots, the parks' dirt and gravel trails and the boardwalks (GEO.trails kinds 1 and 3) and the
 //   footbridges' planks (GEO.riverBridges kind 2), and the
 //   mountain bike trails (data/mtb-trails.json). Everything else is plain pavement.
-import { GEO } from './city-geodata.js';
+import { TRAILS } from './hiking-trails.js';
 import { bridgeDecks } from './terrain.js';
 import { cityUniforms } from './tsl-materials.js';
 import { log } from '../lamp-game.js';
@@ -64,7 +64,7 @@ async function load() {
   loading = true;
   // the parks' dirt and gravel trails and the boardwalks
   let n = 0;
-  for (const t of GEO.trails || []) {
+  for (const t of TRAILS) {
     if (t.length < 6 || (t[0] !== 1 && t[0] !== 3)) continue;
     addLine(t[0] === 3 ? SURFACE.boards : SURFACE.dirt, t[1] / 2 + 0.2, t, 2);
     n++;

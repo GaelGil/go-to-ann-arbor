@@ -41,7 +41,7 @@ export function trailFinish(map, concrete, weather) {
   return mat;
 }
 
-function limestone(lean, weather) {
+export function limestone(lean, weather) {
   // Broken, mostly flat caps. Retain some of the original sphere
   // normals along the fractures to give the sharp edges a bevel.
   const geo = new THREE.IcosahedronGeometry(1, lean ? 0 : 1);

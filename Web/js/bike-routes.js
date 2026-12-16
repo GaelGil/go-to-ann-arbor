@@ -5,6 +5,7 @@ import { timberMaterial } from './timber.js';
 import { cityUniforms } from './tsl-materials.js';
 import { groundHeight } from './terrain.js';
 import { GEO } from './city-geodata.js';
+import { TRAILS } from './hiking-trails.js';
 import { LIFT } from './ground-lifts.js';
 import { nearestRoads } from './city-config.js';
 
@@ -213,7 +214,7 @@ function buildBikeRoutes(group, network) {
   const steps = [];
   const buckets = new Map(), bkey = (x, z) => Math.floor(x / 16) * 100003 + Math.floor(z / 16);
   const walks = [];
-  for (const t of GEO.trails || []) {
+  for (const t of TRAILS) {
     if ((t[0] !== 3 && t[0] !== 4) || t.length < 6) continue;
     if (followsLivery(t)) continue;
     const w = walker(t.slice(2)), half = t[1] / 2;

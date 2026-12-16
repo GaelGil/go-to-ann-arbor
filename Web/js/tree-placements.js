@@ -153,4 +153,29 @@ function dropCanopyFill(sites, reach = 2.5) {
   });
 }
 
+// Give the walking surface room for a flared trunk, including at forks.
+// Apply before the tree instances, canopy and collision bodies are built.
+export function pathTreeFilter(clearance, hikeClearance, species, canStand) {
+  return t => {
+    const gap = clearance(t.x, t.z);
+    if (gap >= 6) return true;
+    const fill = t.wild && t.likeStreet && !t.height && !t.surveyedPark && !t.champion;
+    // A woodland tree can grow 1.21 × 1.35 wider at maturity.
+    // The collar and buttresses at grade reach 1.75 × 1.47 radii.
+    const trunk = (species[t.species] || species[0]).trunk.r;
+    const margin = Math.max(1.12, trunk * (t.scale || 1) * 1.21 * 1.35 * 1.75 * 1.47 + .08);
+    if (gap >= margin || hikeClearance(t.x, t.z) >= margin) return !fill || gap >= .6;
+    if (fill) return false;
+    // Where survey alignments differ, keep the measured tree beside
+    // the trail. Test all adjoining ribbons at forks and switchbacks.
+    for (let r = .5; r <= 4; r += .5) for (let i = 0; i < 12; i++) {
+      const x = t.x + r * Math.cos(i * Math.PI / 6), z = t.z + r * Math.sin(i * Math.PI / 6);
+      if (clearance(x, z) < margin || !canStand(x, z)) continue;
+      t.x = x; t.z = z;
+      return true;
+    }
+    return !!t.champion;
+  };
+}
+
 export { placeStreetTrees, dropCanopyFill };

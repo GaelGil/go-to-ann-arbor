@@ -1,4 +1,4 @@
-import { GEO } from './city-geodata.js';
+import { TRAILS } from './hiking-trails.js';
 import { trailGrid } from './trail-grid.js';
 import { nearestRoads } from './city-config.js';
 import { polygonBoxOverlaps } from './building-collision.js';
@@ -111,7 +111,7 @@ export function fitRacks(racks, colliders, trees = []) {
     }
   }
   offsets.sort((a, b) => a.d - b.d);
-  const paths = trailGrid(GEO.trails);
+  const paths = trailGrid(TRAILS);
   for (const [i, { rack, nearby }] of candidates.entries()) {
     const others = placed.filter((r, j) => j !== i && Math.abs(r.x - rack.x) < 27 && Math.abs(r.z - rack.z) < 27);
     const clear = b => {

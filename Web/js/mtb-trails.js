@@ -4,6 +4,11 @@ import { asset } from './city-asset.js';
 import { groundHeight } from './terrain.js';
 import { splitByCell } from './merge-static.js';
 import { nearestRoads } from './city-config.js';
+import { trailGrid } from './trail-grid.js';
+import { TRAILS } from './hiking-trails.js';
+import { limestone } from './trail-finish.js';
+import { cityUniforms } from './tsl-materials.js';
+import { TIER } from './device-tier.js';
 
 // Lamp: what's on Ann Arbor's mountain bike trails (data/mtb-trails.json, Assets/Tools/build-mtb-trails.py), the dirt
 // singletrack itself being drawn already with the town's other trails (golf.js buildTrails). Along each: rocks off its
@@ -58,6 +63,7 @@ function walker(t) {
 function createMtbTrails(group, data) {
   group.name = 'MtbTrails';
   const T = data?.trails || [];
+  const { clearance, hardClearance } = trailGrid(TRAILS);
   const rocks = [], roots = [], logs = [], posts = [], blazes = [], jumps = [], berms = [];
   for (const t of T) {
     const scale = t[0], w = walker(t);
@@ -80,8 +86,11 @@ function createMtbTrails(group, data) {
       if (r > 0.45) continue;
       const p = w.at(s), side = r < 0.22 ? 1 : -1, size = 0.14 + hash(s, seed) * 0.42, off = HW + 0.25 + size + hash(seed, s * 1.3) * 1.4;
       const x = p.x + p.tz * side * off, z = p.z - p.tx * side * off;
-      if (onRoad(x, z, size)) continue;
-      rocks.push({ x, y: groundHeight(x, z) + SURF - size * 0.35, z, yaw: hash(x, z) * 6.28, sx: size * (1 + hash(z, x) * 0.6), sy: size * 0.7, sz: size, color: 0.36 + hash(x * 2, z) * 0.2 });
+      // The path can run right alongside pavement, or double back.
+      // Check the footprint against every neighbouring tread.
+      const sx = size * (1 + hash(z, x) * .6);
+      if (onRoad(x, z, size) || clearance(x, z) < sx * 1.14) continue;
+      rocks.push({ x, y: groundHeight(x, z) + SURF - size * .27, z, yaw: hash(x, z) * 6.28, sx, sy: size * .7, sz: size });
     }
     // roots across it
     if (scale >= 1) for (let s = 6; s < w.len - 3; s += 11) {
@@ -89,8 +98,11 @@ function createMtbTrails(group, data) {
       const p = w.at(s);
       for (let k = 0; k < 2 + Math.floor(hash(s, seed * 3) * 2); k++) {
         const a = (hash(s + k, seed) - 0.5) * 0.9, u = k * 0.35, x = p.x + p.tx * u, z = p.z + p.tz * u;
-        if (onRoad(x, z, HW + 0.7)) continue;
-        roots.push({ x, y: groundHeight(x, z) + SURF + 0.012, z, yaw: p.h + Math.PI / 2 + a, s: HW * 2 + 0.6 + hash(k, s) * 0.8 });
+        const width = HW * 2 + .6 + hash(k, s) * .8, yaw = p.h + a;
+        if (onRoad(x, z, HW + .7) || hardClearance(x, z) < width * .5) continue;
+        const dx = Math.cos(yaw) * width * .5, dz = -Math.sin(yaw) * width * .5;
+        const rise = groundHeight(x + dx, z + dz) - groundHeight(x - dx, z - dz);
+        roots.push({ x, y: groundHeight(x, z) + SURF + .021, z, yaw, tilt: Math.atan2(rise, width), s: width });
       }
     }
     // rock gardens on the harder trails: a few metres of stones set in its tread
@@ -98,14 +110,14 @@ function createMtbTrails(group, data) {
       for (let k = 0; k < 9; k++) {
         const p = w.at(s + hash(s, k) * 4.5), size = 0.1 + hash(k, s) * 0.12, o = (hash(k * 3, s) - 0.5) * HW * 1.8;
         const x = p.x + p.tz * o, z = p.z - p.tx * o;
-        if (onRoad(x, z, size)) continue;
-        rocks.push({ x, y: groundHeight(x, z) + SURF - size * 0.45, z, yaw: hash(x, z) * 6.28, sx: size * 1.3, sy: size * 0.65, sz: size, color: 0.42 + hash(z, x) * 0.15 });
+        if (onRoad(x, z, size) || hardClearance(x, z) < size * 1.5) continue;
+        rocks.push({ x, y: groundHeight(x, z) + SURF - size * .28, z, yaw: hash(x, z) * 6.28, sx: size * 1.3, sy: size * .65, sz: size });
       }
     }
     // logs to roll over, and on the rated trails a tabletop now and then
     if (scale >= 1) for (let s = 55; s < w.len - 10; s += 170) {
       const p = w.at(s + hash(seed, s) * 30);
-      if (onRoad(p.x, p.z, HW + 0.8)) continue;
+      if (onRoad(p.x, p.z, HW + 0.8) || hardClearance(p.x, p.z) < HW + .8) continue;
       logs.push({ x: p.x, z: p.z, tx: p.tx, tz: p.tz, r: 0.13 + hash(s, seed) * 0.05, l: HW * 2 + 1.2, g: groundHeight(p.x, p.z) + SURF });
     }
     if (scale >= 1) for (let s = 120; s < w.len - 20; s += 260) {
@@ -173,9 +185,7 @@ function createMtbTrails(group, data) {
     list.forEach((it, k) => {
       set(it);
       m.setMatrixAt(k, m4.compose(v, q, sc));
-      // (Lamp: a grey given as a plain 0-1 shade is an sRGB one, as a colour picker's: read as linear it came out
-      // nearly white, the trail rocks looking like patches of snow on the leaves)
-      if (it.color !== undefined) m.setColorAt(k, typeof it.color === 'number' && it.color < 1 ? col.setRGB(it.color, it.color * 0.98, it.color * 0.94, THREE.SRGBColorSpace) : col.setHex(it.color));
+      if (it.color !== undefined) m.setColorAt(k, col.setHex(it.color));
     });
     m.castShadow = m.receiveShadow = true;
     m.userData.cullDistance = cull;
@@ -184,15 +194,23 @@ function createMtbTrails(group, data) {
     group.add(m);
     return m;
   };
-  const rockGeo = new THREE.IcosahedronGeometry(1, 1);
-  { // knobbly: each vertex pushed in or out a little
-    const p = rockGeo.attributes.position;
-    for (let i = 0; i < p.count; i++) { const f = 0.8 + hash(p.getX(i) * 3.1 + p.getY(i), p.getZ(i) * 2.3) * 0.35; p.setXYZ(i, p.getX(i) * f, p.getY(i) * f, p.getZ(i) * f); }
-    rockGeo.computeVertexNormals();
-  }
+  const stone = limestone(TIER.name === 'phone', cityUniforms);
+  stone.mat.userData.snow = .55;
+  inst(stone.geo, stone.mat, rocks, 140, (r) => { v.set(r.x, r.y, r.z); q.setFromAxisAngle(up, r.yaw); sc.set(r.sx, r.sy, r.sz); });
   const bark = new THREE.MeshStandardNodeMaterial({ color: 0x5b4632, roughness: 0.95 });
-  inst(rockGeo, new THREE.MeshStandardNodeMaterial({ color: 0xffffff, roughness: 0.9 }), rocks, 140, (r) => { v.set(r.x, r.y, r.z); q.setFromAxisAngle(up, r.yaw); sc.set(r.sx, r.sy, r.sz); });
-  inst(new THREE.CylinderGeometry(0.035, 0.05, 1, 6).rotateZ(Math.PI / 2), bark, roots, 70, (r) => { v.set(r.x, r.y, r.z); q.setFromAxisAngle(up, r.yaw - Math.PI / 2); sc.set(r.s, 1, 1); });
+  // Narrow at one end, bent across the slope, both tips below grade.
+  const root = new THREE.CylinderGeometry(.022, .051, 1, 6, 8, true).rotateZ(-Math.PI / 2);
+  const pos = root.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    pos.setY(i, pos.getY(i) + .021 * Math.sin(x * 12) - .16 * (2 * x) ** 6);
+    pos.setZ(i, pos.getZ(i) + .053 * Math.sin(x * 10) + .022 * Math.cos(x * 22));
+  }
+  root.computeVertexNormals();
+  const rotation = new THREE.Euler(0, 0, 0, 'YXZ');
+  inst(root, bark, roots, 70, (r) => {
+    v.set(r.x, r.y, r.z); q.setFromEuler(rotation.set(0, r.yaw, r.tilt)); sc.set(r.s, 1, 1);
+  });
   inst(new THREE.CylinderGeometry(1, 1, 1, 12).rotateZ(Math.PI / 2), bark, logs, 160, (l) => { v.set(l.x, l.g + l.r * 0.85, l.z); q.setFromAxisAngle(up, Math.atan2(l.tx, l.tz)); sc.set(l.l, l.r, l.r); });
   inst(new THREE.BoxGeometry(0.1, 1.25, 0.1).translate(0, 0.625, 0), new THREE.MeshStandardNodeMaterial({ color: 0x7a5a3c, roughness: 0.9 }), posts, 180, (p) => { v.set(p.x, p.y, p.z); q.setFromAxisAngle(up, p.yaw); sc.set(1, 1, 1); });
   inst(new THREE.BoxGeometry(0.1, 0.1, 0.012), new THREE.MeshStandardNodeMaterial({ color: 0xffffff, roughness: 0.6 }), blazes, 120, (b) => { v.set(b.x, b.y, b.z); q.setFromAxisAngle(up, b.yaw); sc.set(1, 1, 1); });

@@ -6,7 +6,7 @@ import { blockAt } from './city-config.js';
 import { LIFT } from './ground-lifts.js';
 import { curbCuts } from './yards.js';
 import { drivewayCuts } from './driveway-cuts.js';
-import { GEO } from './city-geodata.js';
+import { TRAILS } from './hiking-trails.js';
 import { trailGrid } from './trail-grid.js';
 import { yardBounds } from './lawn-patches.js';
 
@@ -47,7 +47,7 @@ export function blockLift(x, z, paved, radius = 0) {
   const pad = forecourtAt(x, z);
   if (pad) return Math.max(LIFT.paving + LIFT.over, pad.lift(x, z, radius));
   const top = !b ? 0 : paved?.(x, z, true) ? LIFT.paving + LIFT.over : b.lawn ? LIFT.lawn : LIFT.slab;
-  return trailGrid(GEO.trails).lift(x, z, top);
+  return trailGrid(TRAILS).lift(x, z, top);
 }
 
 // The tyre starts climbing a curb when its circumference touches the

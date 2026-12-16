@@ -5,7 +5,7 @@ import { blockLift } from './wheel-support.js';
 import { seatFooting, seatInPlace } from './seats.js';
 import { LIFT } from './ground-lifts.js';
 import { paved } from './houses.js';
-import { GEO } from './city-geodata.js';
+import { TRAILS } from './hiking-trails.js';
 import { onB2B } from './b2b-route.js';
 import { b2bTop } from './b2b-trail.js';
 import { createPedestrianRoutes } from './pedestrian-routes.js';
@@ -247,7 +247,7 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
 
   const KERB = 1.6; // how far along a crosswalk track pedestrians wait to cross (the curb is 2 m along)
   for (const p of peds) p.baseSpeed = p.speed;
-  const pedRoutes = createPedestrianRoutes(network, blockAt, GEO.trails);
+  const pedRoutes = createPedestrianRoutes(network, blockAt, TRAILS);
   const nearTrails = [];
   let trailSum = 0, edgeSum = 0;
   const nearSeats = [], seatScratch = [];

@@ -1,4 +1,5 @@
 import { bumpNormal, gravel } from './surface-tile.js';
+import { earthMaterial } from './forest-tread.js';
 import { asphaltTile, sewerTile } from './road-finish.js';
 import { pitTile, PIT_SIZE } from './tree-pits.js';
 import * as THREE from 'three/webgpu';
@@ -2883,20 +2884,13 @@ function createTrailMaterials() {
     .mul(band.mul(0.13).add(1).sub(joint.mul(0.84)));
   const concrete = surface(mix(slab, color(0x584c36), rim.mul(0.7)),
     grit.mul(0.0026).sub(joint.mul(0.006)), 0.43);
-  // Packed soil worn pale down the middle, with darker broken margins;
-  // asphalt loses binder at the edges and darkens in the wheel tracks.
-  const earth = mix(color(0x675039), color(0x98805c), patch)
-    .mul(grit.mul(1.15).add(fleck.mul(0.37)).add(1));
-  const dirt = surface(mix(earth, color(0x51452e), smoothstep(0.47, 1.07, edge.add(fleck.mul(0.39)))),
-    grit.mul(0.009).add(fleck.mul(0.012)), 0.21);
-  // Let a ragged fringe of the underlying grass show through up close.
-  dirt.maskNode = edge.add(fleck.mul(0.12)).lessThan(1.0);
+  const dirt = earthMaterial(cityUniforms.uRoadWetness, true);
+  // Asphalt loses binder at the edges and darkens in the wheel tracks.
   const worn = float(1).sub(smoothstep(0.04, 0.28, abs(side.sub(0.36))));
   const tar = mix(color(0x3a3a3b), color(0x525150), patch)
     .mul(grit.mul(0.87).add(fleck.mul(0.17)).add(1).sub(worn.mul(0.15)));
   const asphalt = surface(mix(tar, color(0x70685b), rim.mul(0.72)), grit.mul(0.005), 0.55);
   concrete.userData.snowSurface = asphalt.userData.snowSurface = 'walk';
-  dirt.userData.snowSurface = 'dirt';
   return [concrete, dirt, asphalt];
 }
 
