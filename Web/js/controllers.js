@@ -117,15 +117,15 @@ function riverStillness(x, z) {
   const t = Math.max(0, Math.min(1, (0.6 - fall) / 0.4));
   return t * t * (3 - 2 * t);
 }
-// The player's own car: a maize sports car with GO BLU plates
-const OWN_CAR = { kind: 'sports', hex: 0xffcb05, style: 0, nos: true };
-// Nitrous: about one in three of the fast cars (and the player's own) has a bottle in the trunk. Held (Shift, the
+// The player's own car: a maize supercar with GO BLU plates
+const OWN_CAR = { kind: 'supercar', hex: 0xffcb05, style: 0, nos: true };
+// Nitrous: only the supercar has it, every one of them (the player's own among them), a bottle in the trunk. Held (Shift, the
 // controller's right stick click), it gives the engine about 60% more pull and a quarter more top end, for about six
 // seconds in all; the bottle fills again slowly by itself, in about two minutes, or in about a second stopped or
 // creeping under a gas station's canopy (`nos.pump`, set by main.js)
 // Lamp: a car into a wall faster than this (m/s into it, about 25 mph) is a big hit: smashWall
 const WALL_SMASH = 11;
-const NOS_KINDS = new Set(['sports', 'coupe', 'gt', 'muscle', 'supercar', 'roadster', 'sportbike', 'adventure']);
+const NOS_KINDS = new Set(['supercar']);
 // On a motorbike the flame is a single one from its can ([x, y, z, rise]: motorcycles.js draws the can there), and the
 // nitrous lifts the front into a wheelie (wheelie)
 const BIKE_NOS_TIPS = { sportbike: [[-0.17, 0.627, -0.585, 0.59]], adventure: [[-0.222, 0.94, -0.745, 0.62]] };
@@ -142,7 +142,7 @@ const POPS = {
   // (and from the sport bike's can)
   sportbike: { n: 3, chance: 0.6, size: 0.42, rowdy: false }
 };
-const nosOf = (look) => NOS_KINDS.has(look.kind) && look.nos ? { left: 1, on: 0, used: 0 } : null;
+const nosOf = (look) => NOS_KINDS.has(look.kind) ? { left: 1, on: 0, used: 0 } : null;
 const isOwnCar = (look) => look.kind === OWN_CAR.kind && look.hex === OWN_CAR.hex;
 // A police cruiser (cars.js livery 1, AAPD's electric car 6) or the ambulance (5) taken by the player: its light bar
 // and siren, switched on and off with L (main.js toggleSiren); 'police', 'ambulance' or null
@@ -1815,8 +1815,6 @@ class ThirdPersonControllerManager {
     const car = this.entities.car;
     if (look?.kind) look = { ...look, kind: kindNow(look.kind) }; // (a look saved under a kind's old name)
     if (!look || !(BODY_SPECS[look.kind] || MOTO_SPECS[look.kind] || MACHINES[look.kind] || SPECIALS[look.kind] || look.kind === 'semi')) return;
-    // a fast car taken for the first time has a bottle or not, and keeps it (carLook.nos)
-    if (NOS_KINDS.has(look.kind) && look.nos === undefined) look = { ...look, nos: isOwnCar(look) || Math.random() < 1 / 3 };
     // (a train they had is left where it stands: railways.js)
     if (car.train) this.leaveTrain();
     const root = car.mesh;

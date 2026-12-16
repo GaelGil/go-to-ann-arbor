@@ -1255,7 +1255,8 @@ async function initApp() {
   controllerManager.speedHumps = humpsPart.made;
   controllerManager.railways = railways;
   // the maize sports car, or the black Forester it was before (an older save's own car)
-  const isOwnLook = (look) => (look.kind === 'sports' && look.hex === 0xffcb05) || (look.kind === 'wagon' && look.hex === 0x16181b);
+  // (the maize sports car was the player's own before the supercar: a game saved with it comes back in the supercar)
+  const isOwnLook = (look) => ((look.kind === 'supercar' || look.kind === 'sports') && look.hex === 0xffcb05) || (look.kind === 'wagon' && look.hex === 0x16181b);
   // The cars taken from parking spots and left in them in earlier plays (a part kept over a change has them still)
   // (a save that can't be played again, from a version that kept them otherwise, is forgotten rather than stopping the start)
   if (!parkedCars.history.length) {
@@ -2104,7 +2105,7 @@ async function initApp() {
     p.riding = null;
     cm.setMode('person');
     if (GROUND_KINDS.has(cm.entities.car.machine)) { const c = cm.entities.car; airportPart.made.leaveGround(c.position.x, c.position.z, c.heading, cartYaws(c)); }
-    if (!isOwnLook(cm.carLook)) cm.restyleCar({ kind: 'sports', hex: 0xffcb05, style: 0 });
+    if (!isOwnLook(cm.carLook)) cm.restyleCar({ kind: 'supercar', hex: 0xffcb05, style: 0 });
     // (and a train they drove or left standing back on its timetable: railways.js)
     railways.home?.();
     roadWork.home();
