@@ -113,8 +113,8 @@ function solveLeg(d, i, s) {
   const reach = s*(d.breed.leg ?? 1);
   if (front && d.play?.ride?.packed) {
     // The bag supports both elbows. Rest the wrists on its padded lip.
-    lower.set(end.x,.295,.451);
-    middle.set(end.x*1.12,.212,.35);
+    lower.set(end.x,.365,-.124);
+    middle.set(end.x*.91,.225,-.209);
   } else knee(upper, lower, (front ? .204 : .205)*reach, (front ? .196 : .189)*reach, front, middle);
   link(d, j, rest[0], rest[1], upper, middle, scale);
   link(d, j + 1, rest[1], rest[2], middle, lower, scale);
@@ -319,8 +319,11 @@ function pose(d, dt, s, move) {
   // short-legged swimmer. The window sill sets its own absolute height.
   if (!r?.ride) y += .389*((d.breed.leg ?? 1)-1)*(1-(r?.swim ?? 0));
   yaw.setFromAxisAngle(Y, d.yaw);
-  const q = rot.copy(yaw).multiply(delta.setFromAxisAngle(X, bodyTilt));
-  q.multiply(delta.setFromAxisAngle(Z, roll));
+  const q = rot.copy(yaw);
+  // A carrier dog leans over one shoulder with its ribs, not just its head.
+  if (r?.ride?.packed) q.multiply(delta.setFromAxisAngle(Z, roll));
+  q.multiply(delta.setFromAxisAngle(X, bodyTilt));
+  if (!r?.ride?.packed) q.multiply(delta.setFromAxisAngle(Z, roll));
   const origin = a.set(d.x, d.baseline + y * s, d.z);
   anchor(d.torso, q, b.set(s*(d.breed.chest ?? 1), s, s * d.breed.long), centre, origin);
   write(d, BODY, d.torso);
@@ -349,6 +352,8 @@ function pose(d, dt, s, move) {
   if (r?.ride?.packed) {
     // An upright torso tips the throat back into the ruff. Reach the
     // neck over the rim, leaving room for a panting jaw above the bib.
+    q.multiply(delta.setFromAxisAngle(Z,-.88*roll));
+    a.x -= .041;
     a.y -= .088;
     a.z += .115;
   } else if (r?.ride && !r.ride.mode) a.z += .117*r.ride.out;

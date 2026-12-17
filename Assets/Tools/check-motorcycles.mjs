@@ -336,5 +336,40 @@ for (const [kind, spec] of Object.entries(MOTO_SPECS)) {
     cm.setMode('person');
     assert(!b.fall, 'An ordinary dismount leaves it upright');
   }
-  console.log('Crashed bicycles and motorbikes, ground contact, lift and reset');
+  // A dog riding in the pack follows the same throw and recovery as the
+  // rider. Test the real BMX and motorcycle rigs, including side impacts.
+  const { PlayerDog } = await import('../../Web/js/player-dog.js');
+  for (const [kind,hz] of [['bmx',24],['ebike',60],['superbike',120]]) {
+    const { cm, c } = track(kind);
+    const p = cm.entities.person = cm.createPersonEntity();
+    cm.personFloor = () => 0;
+    cm.solidAt = () => false;
+    const dog = new PlayerDog({cm, scene:cm.scene, traffic:{dogs:{},dogService:{vehicles:[]},peds:[]},
+      sound(){}, notice(){}, select:mode=>cm.setMode(mode)});
+    dog.active = true;
+    c.position.set(-2357,0,667);
+    c.mesh.position.copy(c.position);
+    c.mesh.rotation.y = c.heading = .41;
+    dog.board('car',true);
+    cm.setMode('car');
+    cm.poseCharacters(1/hz);
+    dog.companion.update(1/hz);
+    const heading = new THREE.Vector3(Math.sin(c.heading),0,Math.cos(c.heading));
+    const muzzle = new THREE.Vector3(0,0,1).transformDirection(dog.rig.head);
+    assert(muzzle.dot(heading) > .4, kind+' dog faces forward');
+    cm.throwMotoRider(14,4,-1);
+    assert(p.fallen && c.fall && !c.dogRider);
+    let peak = 0;
+    for (let i=0; i<8*hz && p.fallen; i++) {
+      cm.updatePerson(1/hz,i/hz);
+      if (!p.fallen) break;
+      cm.poseCharacters(1/hz);
+      dog.companion.update(1/hz);
+      peak = Math.max(peak,dog.position.y);
+    }
+    assert(peak>1.25 && !dog.airborne && !p.fallen && !dog.riding && dog.active);
+    assert.equal(cm.activeMode,'dog');
+    assert(dog.position.distanceTo(c.position)>2 && dog.rig.pose.every(Number.isFinite));
+  }
+  console.log('Crashed bicycles and motorbikes, dog flight, ground contact, lift and reset');
 }

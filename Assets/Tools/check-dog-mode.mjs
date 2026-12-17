@@ -563,7 +563,7 @@ for (const b of breeds) {
 {
   const { dog, cm, car, p } = setup(), ride = dog.companion;
   const bike = cm.entities.cyclist = { type:'cyclist', position:v(-10,0,112), heading:0,
-    speed:0, mesh:new THREE.Group(), riderRig:new PersonRig(), leanPivot:new THREE.Group(), bikeFrame:PEDALLED.bicycle };
+    speed:0, pedalPhase:0, mesh:new THREE.Group(), riderRig:new PersonRig(), leanPivot:new THREE.Group(), bikeFrame:PEDALLED.bicycle };
   const k = cm.entities.kayak = { type:'kayak', position:v(-10,0,125), heading:0, speed:0,
     boat:'kayak', tiltPivot:new THREE.Group(), ripples:[] };
   cm.updateRipples = () => {};
@@ -602,7 +602,13 @@ for (const b of breeds) {
         h.set(0,.83,.37).applyMatrix4(d.head).applyMatrix4(inv.copy(ride.matrix).invert());
         if (mode === 'cyclist') {
           assert.ok(ride.gear.wear.matrixWorld.equals(d.head), 'Goggles follow the head');
-          assert.ok(h.y > .4 && h.z > .21 && d.paws[0].p.z > .46, 'Over the rim ' + b.name);
+          const nose = v(0,.716,.564).applyMatrix4(d.head);
+          const gaze = v(0,0,1).transformDirection(d.head);
+          const forward = v(0,0,1).transformDirection(bike.leanPivot.matrixWorld);
+          assert.ok(gaze.dot(forward) > .42, 'Looking along the road ' + b.name);
+          assert.ok(h.y > .4 && h.x < -.12 && nose.distanceTo(bike.riderRig.headPosition) > .18,
+            'Clear the helmet over the right shoulder ' + b.name);
+          assert.ok(d.paws[0].p.y > .25 && d.paws[1].p.z < 0, 'Over the rim ' + b.name);
         } else {
           assert.ok(h.z > .95 && h.y > .56 && d.paws.every(f => f.p.y === .35), 'Bow ' + b.name);
         }
@@ -640,9 +646,41 @@ for (const b of breeds) {
   dog.board('cyclist');
   cm.setMode('cyclist');
   cm.solidAt = () => false;
+  p.cameraTargetOffset = v();
+  p.chaseDistance = p.chaseHeight = 1;
+  bike.leanPivot.rotation.set(0,0,0);
+  p.prevX = 661; p.prevZ = -912; // last on foot at Broadway
   cm.throwRider(9);
-  assert.ok(dog.active && !dog.riding && !car.dogRider && !bike.dogRider && !p.fallen);
+  assert.ok(p.prevX === p.position.x && p.prevZ === p.position.z);
+  assert.ok(dog.active && dog.riding && !car.dogRider && !bike.dogRider && p.fallen);
+  assert.equal(cm.activeMode,'person');
+  let high = 0, down = false;
+  for (let i=0; i<210 && p.fallen; i++) {
+    const {x,z} = p.position;
+    cm.updatePerson(.025,i*.025);
+    assert.ok(p.prevX === x && p.prevZ === z);
+    if (!p.fallen) break;
+    ride.update(.025);
+    high = Math.max(high,dog.position.y);
+    down ||= !dog.airborne;
+    assert.ok(dog.rig.pose.every(Number.isFinite) && ride.pack.wear.visible);
+  }
+  assert.ok(high > 1.1 && down && dog.position.z > bike.position.z+2, 'Flying, then safely on paws');
+  assert.ok(dog.active && !dog.riding && !p.fallen && !ride.pack.base.visible && !ride.pack.wear.visible);
   assert.equal(cm.activeMode,'dog');
+
+  // A second impact with a wall deflects the airborne dog. Its snout
+  // should clear the wall and its new velocity point away from it.
+  const resolve = cm.dogContact;
+  cm.dogContact = (at,radius) => { at.z = Math.min(118-radius,at.z); };
+  dog.position.set(0,1,117.3);
+  dog.heading = 0;
+  dog.riding = dog.airborne = true;
+  dog.vy = 2; dog.speed = 20;
+  dog.advance(.08,9.81);
+  assert.ok(dog.position.z < 118-.62*dog.rig.breed.scale && Math.cos(dog.heading) < 0 && dog.speed < 3);
+  cm.dogContact = resolve;
+  dog.riding = dog.airborne = false;
   for (const level of [.91,2]) {
     setPools({ wet: () => ({level}) });
     k.position.y = level;

@@ -854,6 +854,7 @@ class ThirdPersonControllerManager {
   }
 
   teleportActiveTo(x, z, heading = Math.PI, savedAltitude = null) {
+    if (this.dog?.companion?.mode === 'person') this.setMode('dog');
     this.finishDoor();
     if (this.entities.person.onBus) { this.traffic?.leaveBus(); this.getOffBus(null); }
     const ent = this.getActiveEntity();
@@ -3920,6 +3921,9 @@ class ThirdPersonControllerManager {
       return;
     }
     if (!p.rig.placed && !p.rig.perched) p.rig.reset(p.position.x, p.position.z, p.heading, personGround, this);
+    // Swept contacts start at the impact, not the last place this rider
+    // walked before mounting up (which can be across town).
+    p.prevX = p.position.x; p.prevZ = p.position.z;
     p.rig.startRagdoll(vx, vy, vz, spin, tip);
     // how it was flung, for the jump camera to cut to the side of a big one
     p.fallen = { getUp: -1, launch: { vx, vy, vz, looked: false } };
@@ -3928,21 +3932,10 @@ class ThirdPersonControllerManager {
     if (p.mesh) p.mesh.visible = true;
   }
 
-  // With a dog in the carrier, a bike can still fall. Set the pair
-  // down together on the clear side instead of dropping Dog Mode when
-  // control would normally transfer to a fallen human.
-  dismountPair(bike,speed,hx,hz) {
-    dropBike(this,bike,speed,hx,hz);
-    if (bike.type === 'car') this.stopCar(bike);
-    else bike.speed = bike.leanAngle = bike.leanPivot.rotation.z = 0;
-    this.setMode('dog');
-  }
-
   // Thrown over the handlebars of a bike that hit something hard at `speed` (or off it the way (hx, hz) a car hit
   // it): the bike stays where it stopped and the player lands on foot
   throwRider(speed, hx = 0, hz = 0) {
     const b = this.entities.cyclist, p = this.entities.person;
-    if (b.dogRider) return this.dismountPair(b,speed,hx,hz);
     const sn = Math.sin(b.heading), cs = Math.cos(b.heading);
     p.riding = null;
     b.leftEmpty = true;
@@ -3952,6 +3945,7 @@ class ThirdPersonControllerManager {
     // The cycle has its own rider. Start the walking rig on the same
     // saddle with feet still on the pedals, before removing the lean.
     p.rig.ride(b.leanPivot, b.pedalPhase, b.bikeFrame);
+    if (b.dogRider) this.dog.companion.thrown();
     dropBike(this, b, speed, hx, hz);
     b.leanAngle = b.leanPivot.rotation.z = 0;
     this.setMode('person');
@@ -3967,7 +3961,6 @@ class ThirdPersonControllerManager {
   throwMotoRider(speed, hx = 0, hz = 0, bailing = false) {
     const c = this.entities.car, p = this.entities.person;
     if (!c?.bike || (this.activeMode !== 'car' && !bailing)) return;
-    if (c.dogRider) return this.dismountPair(c,speed,hx,hz);
     const sn = Math.sin(c.heading), cs = Math.cos(c.heading);
     p.riding = null;
     c.leftEmpty = true;
@@ -3978,6 +3971,7 @@ class ThirdPersonControllerManager {
     if (!p.rig.perched || Math.hypot(p.rig.x - c.position.x, p.rig.z - c.position.z) > 3) {
       p.rig.reset(p.position.x, p.position.z, p.heading, personGround, this);
     }
+    if (c.dogRider) this.dog.companion.thrown();
     if (!bailing) dropBike(this, c, speed, hx, hz);
     this.stopCar(c);
     if (this.activeMode !== 'person') this.setMode('person');
@@ -4561,6 +4555,7 @@ class ThirdPersonControllerManager {
       p.cameraTargetOffset.y += ((down ? -1.3 : WALK_CAMERA.y) - p.cameraTargetOffset.y) * e;
     }
     if (p.fallen) {
+      p.prevX = p.position.x; p.prevZ = p.position.z;
       if (p.fallen.getUp < 0) {
         // Lamp: up again soon once the body comes to rest (0.4 s still), a splat a moment longer (`wait`), so the player
         // isn't left lying there waiting
@@ -4571,7 +4566,10 @@ class ThirdPersonControllerManager {
         }
         p.position.x = p.rig.x;
         p.position.z = p.rig.z;
-      } else if ((p.fallen.getUp += dt) > PEDESTRIAN_DIVE_DURATION - DIVE_GET_UP) p.fallen = null;
+      } else if ((p.fallen.getUp += dt) > PEDESTRIAN_DIVE_DURATION - DIVE_GET_UP) {
+        p.fallen = null;
+        if (this.dog?.companion?.mode === 'person') this.setMode('dog');
+      }
       p.speed = p.verticalVel = 0;
       this.personRoof(p.position.x, p.position.z, p.position.y);
       p.position.y = this.personFloor(p.position.x, p.position.z);

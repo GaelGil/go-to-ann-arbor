@@ -258,24 +258,46 @@ export class PlayerDog {
     if (this.nose.mark) this.desired = drive;
     this.speed = smooth(this.speed, drive, this.airborne ? 1.25 : (sprint ? 7.62 : 11.53), dt);
     if (Math.abs(this.speed) < .018) this.speed = 0;
+    this.advance(dt,17);
+  }
+
+  advance(dt, gravity) {
+    const p = this.position, d = this.rig, r = d.play, scale = d.breed.scale;
     const fx = Math.sin(this.heading), fz = Math.cos(this.heading);
-    const vx = fx*this.speed, vz = fz*this.speed;
+    let vx = fx*this.speed, vz = fz*this.speed;
+    const radius = this.riding ? Math.max(this.radius,.62*scale) : this.radius;
     const n = Math.max(1, Math.ceil(Math.abs(this.speed)*dt/.18)), t = dt/n;
     let floor = p.y;
     for (let i = 0; i < n; i++) {
       p.x = clamp(p.x+vx*t,TOWN_BOUNDS.minX+4,TOWN_BOUNDS.maxX-4);
       p.z = clamp(p.z+vz*t,TOWN_BOUNDS.minZ+4,TOWN_BOUNDS.maxZ+760);
-      if (!this.park) this.control.clearTraffic(p,this.radius);
-      this.people.contact(fx,fz);
-      const hit = this.cm.dogContact(p,this.radius,.79*scale);
-      if (hit?.knock?.kind === 'chair' && this.speed > 7.3) this.tipChair(hit,vx,vz);
+      const tx = p.x, tz = p.z;
+      if (!this.park) this.control.clearTraffic(p,radius);
+      if (!this.riding) this.people.contact(fx,fz);
+      const hit = this.cm.dogContact(p,radius,.79*scale);
+      // Passive flight after a bike impact. Keep glancing momentum along a
+      // wall, with a small rebound instead of pushing the muzzle into it.
+      if (this.riding && (p.x !== tx || p.z !== tz)) {
+        const distance = Math.hypot(p.x-tx,p.z-tz);
+        const nx = (p.x-tx)/distance, nz = (p.z-tz)/distance;
+        const into = -(nx*vx+nz*vz);
+        if (into > 0) {
+          const bounce = Math.min(2.2,into*.22);
+          vx = (vx+nx*into)*.82+nx*bounce;
+          vz = (vz+nz*into)*.82+nz*bounce;
+          this.speed = Math.hypot(vx,vz);
+          this.heading = Math.atan2(vx,vz);
+          if (this.vy > 0) this.vy *= .72;
+        }
+      }
+      if (!this.riding && hit?.knock?.kind === 'chair' && this.speed > 7.3) this.tipChair(hit,vx,vz);
       floor = this.ground(p.x,p.z);
       const level = waterLevel(p.x,p.z);
       const water = level != null && riverDepth(p.x,p.z) > .34*scale && floor < level-.32*scale;
       const surface = water ? level : floor;
       if (this.airborne) {
-        p.y += this.vy * t - 8.5*t*t;
-        this.vy -= 17*t;
+        p.y += this.vy * t - .5*gravity*t*t;
+        this.vy -= gravity*t;
       }
       if (!this.airborne || p.y <= surface) {
         if (this.airborne && !water) r.land = 1;

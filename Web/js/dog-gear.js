@@ -106,6 +106,8 @@ export function dogGear(scene,material,boat) {
     const b = metalwork();
     build(b);
     const m = new Mesh(b.geometry(),material);
+    // The pocket faces out behind the rider. The dog uses chest-forward axes.
+    if (build === carrier) m.geometry.rotateY(Math.PI);
     m.name = name;
     m.castShadow = m.receiveShadow = true;
     m.visible = m.matrixAutoUpdate = false;

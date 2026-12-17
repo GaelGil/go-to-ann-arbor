@@ -7,7 +7,6 @@ import { dogParkAt } from './dog-park-sites.js';
 import { stepDog } from './dog-stride.js';
 import { dogGear } from './dog-gear.js';
 
-const back = new Quaternion(0,1,0,0);
 const unit = new Vector3(1,1,1);
 const clamp = (x,a,b) => Math.max(a,Math.min(b,x));
 
@@ -53,17 +52,89 @@ export class DogCompanion {
     r.interest = 1;
     // Rest the front paws on the padded rim. The small breeds sit
     // higher in the carrier. On the bow, fold the legs onto the mat.
-    d.z = this.packed ? .266 : .843;
-    r.base = this.packed ? .186-.339*s : .35-.177*s;
+    d.x = this.packed ? -.042 : 0;
+    d.z = this.packed ? -.31 : .843;
+    r.base = this.packed ? .216+.14*(.79-s)-.339*s : .35-.177*s;
     for (let i=0; i<4; i++) {
       const front = i < 2, side = i%2 ? -1 : 1;
       const foot = this.paws[i];
-      if (this.packed) foot.set(side*s*.116,front ? .225 : -.08,front ? .5 : .296);
+      if (this.packed) foot.set(front ? (side>0 ? -.055 : -.206) : side*s*.116,
+        front ? .318 : -.08,front ? -.072 : -.29);
       else foot.set(side*s*(front ? .103 : .125),.35,d.z+s*(front ? .374 : -.09));
     }
   }
 
+  // The rider's ragdoll owns the crash camera. Keep the pack on their chest
+  // transform and carry the same dog through the temporary person mode.
+  thrown() {
+    this.vehicle.dogRider = false;
+    this.mode = 'person';
+  }
+
+  flight(dt) {
+    const g = this.game, human = g.owner.human, d = g.rig, r = d.play;
+    human.rig.chestTransform(this.at,this.rotation);
+    this.matrix.compose(this.at,this.rotation,unit);
+    const launch = human.fallen?.launch;
+    if (r.ride && launch) {
+      // Release at the carrier, sharing the rider's momentum. A small sideways
+      // push toward the open shoulder separates their landing paths.
+      g.position.set(d.x,.22,d.z).applyMatrix4(this.matrix);
+      g.position.y -= .33*d.breed.scale*r.size;
+      const vx = launch.vx - 1.48*Math.cos(this.heading);
+      const vz = launch.vz + 1.48*Math.sin(this.heading);
+      d.yaw = this.heading;
+      g.heading = Math.atan2(vx,vz);
+      g.speed = Math.hypot(vx,vz);
+      g.vy = launch.vy + .66;
+      g.airborne = true;
+      g.turn = 0;
+      d.active = false;
+      r.ride = null;
+      r.look = r.up = r.lean = 0;
+      g.trail.end = 0;
+    }
+    // Use the same swept collisions, ledges and water entry as a normal jump.
+    // Slow to a stop on landing, then look back at the rider getting up.
+    const p = g.position;
+    g.speed *= Math.exp(-dt*(g.airborne ? .13 : 7));
+    g.advance(dt,9.81);
+    g.trail.record(p);
+    if (!g.airborne && g.speed < 1) {
+      const angle = Math.atan2(human.position.x-p.x,human.position.z-p.z)-g.heading;
+      g.heading += clamp(Math.atan2(Math.sin(angle),Math.cos(angle)),-4*dt,4*dt);
+    }
+    d.x = p.x; d.z = p.z;
+    const diff = g.heading-d.yaw;
+    d.yaw += clamp(Math.atan2(Math.sin(diff),Math.cos(diff)),-9*dt,9*dt);
+    d.speed = Math.min(10,g.speed);
+    d.vx = d.speed*Math.sin(g.heading); d.vz = d.speed*Math.cos(g.heading);
+    r.base = p.y;
+    r.sit *= Math.exp(-dt*12);
+    r.size += (1-r.size)*(1-Math.exp(-dt*6));
+    r.wind = Math.min(.6,g.speed*.05);
+    r.swim += ((g.swim ? 1 : 0)-r.swim)*(1-Math.exp(-dt*16));
+    stepDog(d,dt,0,0,0,1,g.ground,true,1,true);
+    if (this.gear) {
+      place(this.gear.base,this.matrix);
+      place(this.gear.wear,d.head);
+    }
+  }
+
+  recover() {
+    const g = this.game;
+    this.stop();
+    g.riding = false;
+    g.rig.play.sit = g.rig.play.wind = 0;
+    g.rig.play.size = 1;
+    g.owner.start();
+    // Never draw a leash through an obstacle or across the whole street.
+    if (!g.park) g.owner.change(g.owner.distance < 2.65 && g.owner.canReach() ? 'led' : 'approach');
+    g.overShoulder = 0;
+  }
+
   update(dt) {
+    if (this.mode === 'person') return this.flight(dt);
     const g = this.game, d = g.rig, r = d.play, v = this.vehicle;
     const speed = Math.abs(v.speed);
     const delta = v.heading-this.heading;
@@ -75,18 +146,19 @@ export class DogCompanion {
     r.bark = Math.sin(Math.PI*g.barkTime/.33);
     const t = d.age+d.breed.index*2.1;
     const glance = .46*Math.sin(t*1.53)+.21*Math.cos(t*2.84);
-    this.look += (glance + this.turn*(this.packed ? -.36 : .42)-this.look)*(1-Math.exp(-dt*4));
-    r.look = this.look;
+    this.look += (glance + this.turn*(this.packed ? .31 : .42)-this.look)*(1-Math.exp(-dt*4));
+    r.look = this.packed ? this.look*.68-.115 : this.look;
     if (this.packed) {
       const rider = this.mode === 'cyclist' ? v.riderRig : g.owner.human.rig;
       rider.chestTransform(this.at,this.rotation);
-      this.matrix.compose(this.at,this.rotation.multiply(back),unit);
+      this.matrix.compose(this.at,this.rotation,unit);
       // Level the gaze as the rider leans over the bars.
       const slope = Math.asin(clamp(this.matrix.elements[9],-.9,.9));
-      r.pitch = -.34;
-      r.up = -.316 - slope*.86 + .053*Math.cos(t*4.1);
+      r.pitch = -.27;
+      r.up = -.26 - slope*.9 + .053*Math.cos(t*4.1);
       r.wind = Math.min(.67,speed*.066);
-      r.lean = -.083*this.turn;
+      // Offset the head to the rider's right so the muzzle clears the helmet.
+      r.lean = .46 - .053*this.turn;
     } else {
       v.tiltPivot.updateWorldMatrix(true,false);
       this.matrix.copy(v.tiltPivot.matrixWorld);
@@ -105,6 +177,7 @@ export class DogCompanion {
   // Stay on the side where the player dismounted. Prefer a dry spot
   // alongside them, or swim together when out on open water.
   leave() {
+    if (this.mode === 'person') return this.recover();
     const g = this.game, v = this.vehicle, human = g.owner.human;
     const at = human.position, p = g.position, wet = human.swimming;
     // The handler can still stand in water deep enough for the dog
