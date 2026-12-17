@@ -299,7 +299,8 @@ function createBikeRacks(group, data, colliders, trees, paved) {
 
   // Pull the front wheel free and turn out of a dock. A bike locked
   // beside a U sits too close to it to pedal, so centre it in the gap.
-  function mount(s, clear) {
+  const runs = [2, 1.5, .8], sideSteps = [.4, -.4, .76, -.76];
+  function mount(s, clear, out) {
     let { x, z, yaw } = s;
     if (!s.rest && s.dock != null) {
       yaw += Math.PI;
@@ -308,26 +309,28 @@ function createBikeRacks(group, data, colliders, trees, paved) {
       const step = (STAND_GAP / 2 - .24) * Math.sign(s.lean);
       x += step * Math.cos(yaw); z -= step * Math.sin(yaw);
     }
-    if (!clear) return { x, z, yaw };
-    const free = (x, z, reach = 0) => clear(x, z, yaw, s.kind, reach);
-    if (free(x, z)) {
+    if (clear && clear(x, z, yaw, s.kind, 0)) {
       // Face away from a wall if the frame fits but there's no
       // room to roll forward. Test the swept path, not just its end.
-      for (const d of [2, 1.5, .8]) {
-        if (free(x, z, d)) break;
-        if (free(x, z, -d)) { yaw += Math.PI; break; }
+      for (const d of runs) {
+        if (clear(x, z, yaw, s.kind, d)) break;
+        if (clear(x, z, yaw, s.kind, -d)) { yaw += Math.PI; break; }
       }
-      return { x, z, yaw };
+    } else if (clear) {
+      // A bicycle may have come to rest against a post or a vehicle.
+      let found = false;
+      for (const d of sideSteps) {
+        const u = x + Math.cos(yaw) * d, v = z - Math.sin(yaw) * d;
+        if (clear(u, v, yaw, s.kind, 0)) { x = u; z = v; found = true; break; }
+      }
+      if (!found) return null;
     }
-    // A bicycle may have come to rest against a post or a vehicle.
-    for (const d of [.4, -.4, .76, -.76]) {
-      const u = x + Math.cos(yaw) * d, v = z - Math.sin(yaw) * d;
-      if (free(u, v)) return { x: u, z: v, yaw };
-    }
-    return null;
+    const at = out ?? {};
+    at.x = x; at.z = z; at.yaw = yaw;
+    return at;
   }
 
-  function nearest(x, z, reach, facing = () => 1, clear) {
+  function nearest(x, z, reach, facing = () => 1, clear, out) {
     let best = null, score = Infinity;
     for (const s of shownSlots) {
       if (s.fly || taken.has(s)) continue;
@@ -335,10 +338,10 @@ function createBikeRacks(group, data, colliders, trees, paved) {
       if (d >= reach) continue;
       const sc = (d / reach) * facing(s.x, s.z);
       if (!(sc < score)) continue;
-      const at = mount(s, clear);
+      const at = mount(s, clear, out);
       if (!at) continue;
       score = sc;
-      best = { slot: s, ...at, d };
+      best = at; best.slot = s; best.d = d;
     }
     return best;
   }

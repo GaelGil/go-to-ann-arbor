@@ -149,6 +149,30 @@
       "url": "https://content.amtrak.com/content/gtfs/GTFS.zip"
     },
     {
+      "adapted": true,
+      "author": "michorvath",
+      "files": ["Web/assets/dog-barks.wav"],
+      "license": "CC0-1.0",
+      "name": "Small Dog Barking",
+      "url": "https://freesound.org/people/michorvath/sounds/270586/"
+    },
+    {
+      "adapted": true,
+      "author": "UnderlinedDesigns",
+      "files": ["Web/assets/dog-barks.wav"],
+      "license": "CC0-1.0",
+      "name": "Dog Barks.wav",
+      "url": "https://freesound.org/people/UnderlinedDesigns/sounds/191687/"
+    },
+    {
+      "adapted": true,
+      "author": "iccleste",
+      "files": ["Web/assets/dog-barks.wav"],
+      "license": "CC0-1.0",
+      "name": "Throaty dog bark.wav",
+      "url": "https://freesound.org/people/iccleste/sounds/260773/"
+    },
+    {
       "adapted": false,
       "author": "ambientCG (Lennart Demes)",
       "files": [

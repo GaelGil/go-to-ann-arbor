@@ -1150,6 +1150,7 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
     const avoiding = clock < p.avoidUntil;
     const diving = clock - p.diveStart < PEDESTRIAN_DIVE_DURATION;
     const dodging = p.dodge !== 0 || p.dodgeTarget !== 0;
+    if (p.rig.pet?.target && !avoiding && !diving && !dodging) { p.v = 0; return; }
     const brake = avoiding ? PED_ESCAPE_BRAKE : PED_BRAKE;
     if (p.pause > 0) p.pause = Math.max(0, p.pause - dt);
     const ahead = p.dir > 0 ? p.len - p.t : p.t;
@@ -1357,7 +1358,7 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
     meetingCells.clear();
     for (let i = 0; i < peds.length; i++) {
       const p = peds[i];
-      if (!p.placed || p.node || p.seat || !(p.route?.edge || p.route?.chain) || p.conversation || clock < p.socialTime || p.t < 6 || p.t > p.len - 6) continue;
+      if (!p.placed || p.node || p.seat || !(p.route?.edge || p.route?.chain) || p.rig.pet || p.conversation || clock < p.socialTime || p.t < 6 || p.t > p.len - 6) continue;
       const ix = Math.floor(p.x * 0.5), iz = Math.floor(p.z * 0.5);
       let partner = null;
       for (let dx = -1; dx <= 1 && !partner; dx++) {
@@ -1442,7 +1443,7 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
   // Hit by something the player's car sent flying (a curb cart, a trash can...: knockdowns.js) at (x, y, z) going
   // (vx, vz): anyone it reaches within r goes limp, thrown the way it was going
   function knockBy(x, y, z, r, vx, vz) {
-    if (player.mode === 'dog' || player.entity?.dogPassenger) return;
+    if (player.mode === 'dog' || player.entity?.dogPassenger || player.entity?.dogRider) return;
     const speed = Math.hypot(vx, vz);
     let hit = false;
     for (let i = 0; i < NUM_PEDS; i++) {
@@ -1572,7 +1573,7 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
       fx += p.uz * lateral;
       fz -= p.ux * lateral;
     }
-    const heading = diving ? p.diveHeading : partner ? Math.atan2(partner.x - p.x, partner.z - p.z)
+    const heading = diving ? p.diveHeading : p.rig.pet?.target ? p.rig.pet.yaw : partner ? Math.atan2(partner.x - p.x, partner.z - p.z)
       : Math.abs(sideStep) > 0.01 ? Math.atan2(p.uz * Math.sign(sideStep), -p.ux * Math.sign(sideStep))
       : Math.atan2(fx, fz);
     // Lamp: an umbrella up in the rain (not running), near the camera only
@@ -1720,7 +1721,7 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
     for (let i = 0; i < NUM_PEDS; i++) {
       const p = peds[i];
       if (!p.placed) continue;
-      if (pedRange && !player.entity?.dogPassenger) strike(p, player);
+      if (pedRange && !player.entity?.dogPassenger && !player.entity?.dogRider) strike(p, player);
       if (!p.ragdoll && !p.seat) { react(p); avoidPlayer(p); }
     }
     meet(dt);

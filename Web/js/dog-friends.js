@@ -84,7 +84,7 @@ export class ParkDogs {
     d.rest -= dt; d.next -= dt;
     if (d.delay > 0 && (d.delay -= dt) <= 0) {
       d.delay = 0; r.bark = 1;
-      sound?.('bark', d, d.breed.scale);
+      sound?.('bark', d, d.breed.scale, d.breed.index);
     } else r.bark = Math.max(0, r.bark - dt*4);
     if (d.next <= 0) d.called = false;
     if (dist < 2.5 || d.called || (!pet && d.slot === 0 && dist < 6)) {

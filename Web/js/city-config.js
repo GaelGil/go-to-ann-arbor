@@ -527,6 +527,12 @@ export function setSledHills(open) {
   }
 }
 
+// A dog already on foot can visit other runs and trails. Only a human
+// tees off or disembarks from a vehicle at a walking destination.
+export function footArrivalMode(mode, key) {
+  return mode === 'dog' && !key.startsWith('golf-') ? 'dog' : 'person';
+}
+
 // Authored arrivals: [x, z] where you land, the heading facing the landmark (heading 0 faces south, +z), and how far
 // the camera looks up (each checked by eye for a clear view of its model)
 const view = (x, z, tx, tz, lookUp = 0) => ({ x, z, heading: Math.atan2(tx - x, tz - z), lookUp });

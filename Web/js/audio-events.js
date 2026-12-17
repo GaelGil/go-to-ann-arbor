@@ -1,3 +1,4 @@
+import { asset } from './city-asset.js';
 import { dogVoice, setControlRate } from './audio-synthesis.js';
 import { XBOX, TIER } from './device-tier.js';
 
@@ -946,6 +947,22 @@ export function createEventResources(ctx, resources) {
   return out;
 }
 
+// Nine trimmed CC0 takes, three per size, padded to equal lengths in one
+// local mono file (credits.json). Split after decode so the device sample
+// rate doesn't matter. The existing synthesized voice covers unavailable audio.
+export async function loadDogBarks(ctx, resources) {
+  const bytes = await asset('assets/dog-barks.wav');
+  const recording = await ctx.decodeAudioData(bytes);
+  const wave = recording.getChannelData(0), n = Math.floor(wave.length/9);
+  const takes = [];
+  for (let i = 0; i < 9; i++) {
+    const take = ctx.createBuffer(1,n,recording.sampleRate);
+    take.getChannelData(0).set(wave.subarray(i*n,i*n+n));
+    takes.push(take);
+  }
+  resources.barks = { takes, last: new Int8Array(32).fill(-1) };
+}
+
 export function playEvent(ctx, resources, kind, output, options = {}) {
   const random = randomSource(options.seed);
   const start = Math.max(ctx.currentTime, finite(options.when, ctx.currentTime));
@@ -1072,9 +1089,21 @@ export function playEvent(ctx, resources, kind, output, options = {}) {
   } else if (kind === 'buschime') {
     play(resources.busChime, start, 1);
   } else if (kind === 'bark') {
-    const set = resources.animals.bark;
     const size = clamp(finite(options.size, .91), .5, 1);
-    play(set[random() < .5 ? 0 : 1], start, (.89 + random()*.105)*Math.pow(1/size, .91));
+    if (resources.barks) {
+      const { takes, last } = resources.barks;
+      const breed = options.breed ?? 0;
+      const first = size < .68 ? 0 : size < .87 ? 3 : 6;
+      // Keep a dog's timbre consistent. Never repeat its previous take.
+      let i = first + Math.floor(random()*3);
+      if (last[breed] === i) i = first + (i-first+1+(random()<.5 ? 1 : 0))%3;
+      last[breed] = i;
+      const reference = first === 0 ? .59 : first === 3 ? .77 : .92;
+      const pitch = 1 + (reference-size)*.53 + ((breed*7)%17-8)*.004;
+      play(takes[i],start,pitch + (random()-.5)*.046,.94 + random()*.1);
+    } else {
+      play(resources.animals.bark[random() < .5 ? 0 : 1],start,1 + (.9-size)*.53);
+    }
   } else if (kind === 'whistle' || kind === 'praise') {
     play(resources.animals[kind], start, .97 + .06*random());
   } else if (kind === 'bounce' || kind === 'catch' || kind === 'toss') {

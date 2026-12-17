@@ -682,23 +682,29 @@ function buildLivery(group) {
       return { x: push.x, z: push.z, struck };
     },
     // the rental boat, or a boat out on the water, within `reach` of (x, z), or null
-    nearest(x, z, reach) {
+    nearest(x, z, reach, kind, out) {
       if (Math.abs(x - LIVERY.x) > 120 || Math.abs(z - LIVERY.z) > 120) return null;
-      let best = null, bd = reach * reach;
-      rentals.forEach((r, i) => {
-        if (i === taken) return;
+      let best = null, index = -1, bd = reach * reach;
+      for (let i = 0; i < rentals.length; i++) {
+        const r = rentals[i];
+        if (i === taken || (kind && r.kind !== kind)) continue;
         const d = (r.x - x) ** 2 + (r.z - z) ** 2;
-        if (d < bd) { bd = d; best = { i, kind: r.kind, x: r.x, z: r.z, d: Math.sqrt(d) }; }
-      });
-      // a boat out on the water is reached from a dock beside it, so a little further
-      // (its distance given as if within the rentals' reach, so the two compare)
+        if (d < bd) { bd = d; best = r; index = i; }
+      }
+      // A boat out on the water is reached from a dock beside it. Scale
+      // its distance into the rentals' reach so the two compare.
       const scale = reach / (reach + 0.9);
-      npcs.forEach((b, n) => {
-        if (b.taken || b.out === false) return;
+      for (let n = 0; n < npcs.length; n++) {
+        const b = npcs[n];
+        if (b.taken || b.out === false || (kind && npcKind(b) !== kind)) continue;
         const d = Math.hypot(b.x - x, b.z - z) * scale;
-        if (d * d < bd) { bd = d * d; best = { i: rentals.length + n, kind: npcKind(b), x: b.x, z: b.z, d }; }
-      });
-      return best;
+        if (d * d < bd) { bd = d * d; best = b; index = rentals.length + n; }
+      }
+      if (!best) return null;
+      const result = out ?? {};
+      result.i = index; result.kind = index < rentals.length ? best.kind : npcKind(best);
+      result.x = best.x; result.z = best.z; result.d = Math.sqrt(bd);
+      return result;
     },
     // takes it from its spot, or from the people out in it (and puts back the one taken before), saying where the
     // player's boat goes and how it faces

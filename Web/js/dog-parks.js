@@ -6,9 +6,9 @@ import { groundHeight } from './terrain.js';
 import { LIFT } from './ground-lifts.js';
 import { chainLinkMaterial } from './ball-diamonds.js';
 import { metalwork } from './metalwork.js';
-import { DOG_PARKS } from './dog-park-sites.js';
+import { DOG_PARKS, GATE_HALF as HALF, GATE_DEPTH as BAY } from './dog-park-sites.js';
 
-const H = 1.44, HALF = 1.24, BAY = 3.25;
+const H = 1.44;
 const steel = 0x808d8d, sleeve = 0x687575, pine = 0x225448;
 const yAt = (x, z) => groundHeight(x, z) + LIFT.lawn;
 
@@ -28,6 +28,68 @@ function part(group, geometry, material, name, shade = true) {
   m.receiveShadow = true;
   group.add(m);
   return m;
+}
+
+// Face the rules out toward arriving walkers, the bag station into the
+// run. Everything is baked into the same vertex-coloured hardware mesh.
+function entrance(b, colliders, site, x, z, rules) {
+  const y = yAt(x,z), dir = rules ? -1 : 1;
+  const sn = site.fx*dir, cs = site.fz*dir;
+  const point = (u,v,w) => [x+cs*u+sn*w, y+v, z-sn*u+cs*w];
+  const panel = (u,v,w,width,height,depth,color) => {
+    const ring = d => [point(u-width/2,v-height/2,d), point(u+width/2,v-height/2,d),
+      point(u+width/2,v+height/2,d), point(u-width/2,v+height/2,d)];
+    const front = ring(w+depth/2);
+    if (depth) {
+      const back = ring(w-depth/2);
+      b.skin([back,front],color);
+      b.cap(back,color,undefined,true);
+    }
+    b.cap(front,color);
+  };
+  const bone = 0xf3f0dc, enamel = 0x216044, dark = 0x102f2a;
+  const height = rules ? 1.76 : 1.48;
+  b.rod(point(0,-.16,0),point(0,height-.05,0),.041,sleeve,undefined,8);
+  if (rules) {
+    panel(0,1.40,.06,.50,.72,.035,steel);
+    panel(0,1.40,.08,.476,.696,0,bone);
+    panel(0,1.64,.084,.45,.16,0,pine);
+    // Five small block letters cut out of the green header.
+    const letters = [0b111_101_111_110_101,0b101_101_101_101_111,0b100_100_100_100_111,
+      0b111_100_110_100_111,0b111_100_111_001_111]; // RULES, 3 by 5
+    for (let k = 0; k < letters.length; k++) for (let j = 0; j < 15; j++) {
+      if (letters[k] & (1 << (14-j))) panel((k-2)*.079+(j%3-1)*.019,
+        1.64+(2-Math.floor(j/3))*.021,.088,.019,.021,0,bone);
+    }
+    for (let j = 0; j < 3; j++) {
+      const h = 1.471-j*.145;
+      panel(-.164,h,.084,.047,.047,0,enamel);
+      panel(.038,h+.012,.084,.29,.015,0,pine);
+      panel(.009-j*.017,h-.026,.084,.232-j*.034,.012,0,sleeve);
+    }
+    panel(0,1.09,.084,.438,.023,0,enamel);
+  } else {
+    // Donation box with a rolled rain lip, a bundle showing in the slot
+    // and a separate hinged, tapered bin below it.
+    panel(0,1.24,.131,.368,.434,.156,enamel);
+    panel(0,1.456,.14,.404,.044,.206,pine);
+    panel(0,1.349,.214,.29,.073,0,bone);
+    panel(0,1.178,.214,.244,.083,0,0x101f1e);
+    panel(.014,1.139,.222,.106,.112,.009,0xc5d7c6);
+    panel(.028,1.102,.23,.077,.086,.008,0xe0eadc);
+    const center = point(0,0,.289);
+    const post = (low,high,r,color,top=r) =>
+      b.rod([center[0],y+low,center[2]],[center[0],y+high,center[2]],r,color,undefined,16,top);
+    post(.09,.708,.207,enamel,.252);
+    post(.655,.716,.26,dark);
+    post(.716,.775,.276,pine,.251);
+    post(.775,.82,.251,enamel,.134);
+    panel(0,.836,.29,.144,.043,.05,dark);
+    panel(0,.69,.542,.126,.064,.048,steel);
+  }
+  const c = solid(colliders,x+sn*(rules ? .03 : .25),z+cs*(rules ? .03 : .25),
+    Math.atan2(sn,cs),rules ? .25 : .28,rules ? .07 : .32,y,height);
+  c.dogFixture = true;
 }
 
 function waterDish(b, x, y, z) {
@@ -182,6 +244,8 @@ function buildRun(scene, site, colliders, pipe, metal, trim, link, leaf) {
   part(group, fabricRoll.geometry(), link, 'Dog park links', false);
   const x = xAt(-1.83, BAY + .78), z = zAt(-1.83, BAY + .78);
   waterDish(detail, x, yAt(x,z), z);
+  entrance(detail, colliders, site, xAt(2.45,-.176), zAt(2.45,-.176), true);
+  entrance(detail, colliders, site, xAt(-2.89,.175), zAt(-2.89,.175), false);
   for (let i = 0; i < site.logs.length; i++) timber(detail, colliders, ...site.logs[i], i === 1);
   part(group, detail.geometry(), trim, 'Dog run hardware');
   scene.add(group);
@@ -218,5 +282,5 @@ export function buildDogParks(scene, colliders) {
       }
     }
   }
-  return { update, runs };
+  return { update, runs, hardwareMaterial: trim };
 }

@@ -265,18 +265,22 @@ function createBoatDocks(group, data) {
       return push.x || push.z ? { x: push.x, z: push.z, struck: 0 } : null;
     },
     // a boat tied up at a dock within `reach` of (x, z), or null
-    nearest(x, z, reach) {
+    nearest(x, z, reach, kind, out) {
       let best = null, bd = reach * reach;
       const i0 = Math.floor((x - reach) / 64), i1 = Math.floor((x + reach) / 64), j0 = Math.floor((z - reach) / 64), j1 = Math.floor((z + reach) / 64);
       for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
         const b = buckets.get(key(i, j));
         if (!b) continue;
         for (const m of b.boats) {
-          if (m.taken) continue;
+          if (m.taken || (kind && m.kind !== kind)) continue;
           // the nearest point along its hull
           const dx = x - m.x, dz = z - m.z, along = Math.max(-m.L, Math.min(m.L, dx * m.tx + dz * m.tz));
           const d = (dx - m.tx * along) ** 2 + (dz - m.tz * along) ** 2;
-          if (d < bd) { bd = d; best = { i: moored.indexOf(m), kind: m.kind, x: m.x, z: m.z, d: Math.sqrt(d) }; }
+          if (d < bd) {
+            bd = d; best ??= out ?? {};
+            best.i = moored.indexOf(m); best.kind = m.kind;
+            best.x = m.x; best.z = m.z; best.d = Math.sqrt(d);
+          }
         }
       }
       return best;

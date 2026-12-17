@@ -1052,6 +1052,20 @@ class CameraSystem {
         // Lamp: a semi or a pickup towing (trailers.js): the view is of the whole rig, from behind its trailer, and
         // backing up it rises and pulls back over the trailer's end to show where it's going (rigChase)
         if (entity.trailer?.placed) { this.rigChase(entity, dt, back); break; }
+        if (entity.type === 'kayak' && entity.dogRider) {
+          // See past the paddler to the bow. Keep the target on the
+          // boat during a full orbit, even at the closest zoom.
+          const over = totalYaw + .34;
+          const distance = 5.65 * this.zoomMultiplier;
+          const arm = Math.cos(this.orbitPitchOffset)*distance;
+          const x = entity.position.x - Math.sin(over)*arm;
+          const z = entity.position.z - Math.cos(over)*arm;
+          const eye = entity.position.y + .72 + (.386+.85*Math.sin(this.orbitPitchOffset))*distance;
+          desiredPos.set(x,Math.max(floorUnder(x,z,entity.position.y)+.65,eye),z);
+          desiredLook.set(entity.position.x + Math.sin(ahead)*.68,
+            entity.position.y + .64 + .15*distance,entity.position.z + Math.cos(ahead)*.68);
+          break;
+        }
         // (back a little further on a car's nitrous, as it pulls away from the view)
         const dist = entity.chaseDistance * this.zoomMultiplier * (1 + Math.min(0.25, this.smoothedSpeed * 0.01) + (entity.nos?.on || 0) * 0.1);
         const height = entity.chaseHeight * this.zoomMultiplier + Math.sin(this.orbitPitchOffset) * dist * 0.85;

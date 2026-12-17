@@ -342,15 +342,20 @@ function buildRiverPeople(group) {
   }
 
   // a kayak or a tube within `reach` of (x, z), measured to its hull (a tube's rim), or null
-  function nearest(x, z, reach) {
+  function nearest(x, z, reach, kind, out) {
     let best = null;
     for (let i = 0; i < people.length; i++) {
       const p = people[i];
       if (!p.out || p.taken || p.heading === null || Math.abs(p.x - x) > reach + 3 || Math.abs(p.z - z) > reach + 3) continue;
+      const boat = p.kayak ? 'kayak' : 'tube';
+      if (kind && boat !== kind) continue;
       const sx = Math.sin(p.heading), sz = Math.cos(p.heading), dx = x - p.x, dz = z - p.z;
       const along = p.kayak ? Math.max(-1.6, Math.min(1.6, dx * sx + dz * sz)) : 0;
       const d = Math.max(0, Math.hypot(dx - sx * along, dz - sz * along) - (p.kayak ? 0.3 : 0.65));
-      if (d < reach && (!best || d < best.d)) best = { i, kind: p.kayak ? 'kayak' : 'tube', x: p.x, z: p.z, d };
+      if (d < reach && (!best || d < best.d)) {
+        best ??= out ?? {};
+        best.i = i; best.kind = boat; best.x = p.x; best.z = p.z; best.d = d;
+      }
     }
     return best;
   }

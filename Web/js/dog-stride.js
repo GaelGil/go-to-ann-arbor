@@ -105,12 +105,17 @@ function solveLeg(d, i, s) {
   // The shoulder moves forward with a reaching paw. The pastern
   // rolls off over the toes as it passes behind the hip.
   upper.addScaledVector(along.copy(Z).applyQuaternion(yaw), dz * (front ? .152 : .097) * s);
-  const angle = (front ? .092 : .192) + dz * (front ? 1.92 : 2.43) - f.pitch * .73;
+  const angle = front && d.play?.ride?.mode === 'kayak' ? 1.36 :
+    (front ? .092 : .192) + dz * (front ? 1.92 : 2.43) - f.pitch * .73;
   const ankle = (front ? .071 : .115) * s * Math.min(1,d.breed.leg ?? 1);
   lower.copy(end).addScaledVector(along.copy(Z).applyQuaternion(yaw), -ankle * Math.sin(angle));
   lower.y += ankle * Math.cos(angle);
   const reach = s*(d.breed.leg ?? 1);
-  knee(upper, lower, (front ? .204 : .205)*reach, (front ? .196 : .189)*reach, front, middle);
+  if (front && d.play?.ride?.packed) {
+    // The bag supports both elbows. Rest the wrists on its padded lip.
+    lower.set(end.x,.295,.451);
+    middle.set(end.x*1.12,.212,.35);
+  } else knee(upper, lower, (front ? .204 : .205)*reach, (front ? .196 : .189)*reach, front, middle);
   link(d, j, rest[0], rest[1], upper, middle, scale);
   link(d, j + 1, rest[1], rest[2], middle, lower, scale);
   link(d, j + 2, rest[2], rest[3], lower, end, scale);
@@ -273,7 +278,10 @@ function runStride(d, dt, ground, s, close) {
     if (swing || f.swing || !d.active || r.ride || (f.p.x-tx)**2 + (f.p.z-tz)**2 > .008*s*s) {
       f.p.set(tx, y+s*h, tz);
     } else f.p.y = y;
-    if (r.ride) {
+    if (r.ride?.mode) {
+      f.p.copy(r.ride.paws[i]);
+      if (front && r.ride.packed) tilt += .76;
+    } else if (r.ride) {
       if (front) {
         f.p.lerp(r.ride.paws[i], r.ride.out);
         tilt += .44*r.ride.out;
@@ -338,7 +346,12 @@ function pose(d, dt, s, move) {
   // Only the neck reaches through the window. Keep the ribs and elbows
   // behind the door while the forepaws hook over the sill.
   a.copy(nape);
-  if (r?.ride) a.z += .117*r.ride.out;
+  if (r?.ride?.packed) {
+    // An upright torso tips the throat back into the ruff. Reach the
+    // neck over the rim, leaving room for a panting jaw above the bib.
+    a.y -= .088;
+    a.z += .115;
+  } else if (r?.ride && !r.ride.mode) a.z += .117*r.ride.out;
   const width = s*(d.breed.skull ?? 1);
   anchor(d.head, q, b.set(width,s,s), nape, a.applyMatrix4(d.torso));
   write(d, HEAD, d.head);
@@ -385,7 +398,11 @@ function pose(d, dt, s, move) {
     let lift = r?.ride ? -.16 + .19*Math.sin(t*14) : pitch + carry + (d.breed.curl ?? 0)*i + .112*Math.cos(t*5-.3*i);
     if (r?.swim) lift += (-.12 - lift)*r.swim;
     q.copy(yaw).multiply(delta.setFromAxisAngle(Y, turn)).multiply(delta.setFromAxisAngle(X, lift));
-    end.set(0, 0, -.103 * s * (d.breed.tail ?? 1)).applyQuaternion(q).add(upper);
+    if (r?.ride?.mode) {
+      // Fold around the near hip, inside the carrier or along the mat.
+      const arc = r.ride.packed ? .935 - i*.68 : .65 + i*.58;
+      end.set(Math.sin(arc),-.13,(r.ride.packed ? 1 : -1)*Math.cos(arc)).multiplyScalar(.082*s).add(upper);
+    } else end.set(0, 0, -.103 * s * (d.breed.tail ?? 1)).applyQuaternion(q).add(upper);
     link(d, TAIL + i, tail[i], tail[i + 1], upper, end, s*(d.breed.plume ?? 1));
     upper.copy(end);
   }

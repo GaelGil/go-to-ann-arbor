@@ -8,6 +8,8 @@ const MAX_RADIUS = 44;
 const TOUCH_ICONS = {
   Sled: 'i-sled', 'Sled again': 'i-sled', 'Get off sled': 'i-get-out', 'Back to top': 'i-reset',
   Jump: 'i-jump', Hop: 'i-jump', Wheelie: 'i-wheelie', Handbrake: 'i-handbrake', Ascend: 'i-ascend', Descend: 'i-descend',
+  'Ride bike': 'i-bike', 'Ride in kayak': 'i-kayak',
+  'Sniff hydrant': 'i-sniff', 'Sniff tree': 'i-sniff', 'Sniff lamppost': 'i-sniff',
   'Return to human': 'i-walk', 'Get in': 'i-get-in', 'Get out': 'i-get-out', 'Jump out': 'i-jump-out',
 };
 
@@ -27,7 +29,7 @@ class TouchControls {
     this.onGetInOut = null; // (main.js) the tap button: get in or out
     this.getInOut = this.root?.querySelector('[data-touch-tap="getinout"]') ?? null;
     this.hornHeld = false;
-    this.onHorn = null; // (main.js) the horn, shown only while driving a car
+    this.onHorn = null; // (main.js) horn or bark
     this.horn = this.root?.querySelector('[data-touch-tap="horn"]') ?? null;
     this.onSiren = null; // (main.js) lights and siren on or off, shown only in a cruiser or the ambulance (setSiren)
     this.siren = this.root?.querySelector('[data-touch-tap="siren"]') ?? null;
@@ -173,8 +175,10 @@ class TouchControls {
       this.setGetOutWords(mode === 'person' ? 'Get in' : 'Get out');
     }
     if (this.horn) {
-      this.horn.hidden = mode !== 'car' && mode !== 'dog';
-      this.horn.setAttribute('aria-label', this.controller.dog?.active ? 'Bark' : 'Horn');
+      const bark = this.controller.dog?.active;
+      this.horn.hidden = mode !== 'car' && !bark;
+      this.horn.setAttribute('aria-label', bark ? 'Bark' : 'Horn');
+      this.setIcon('horn', bark ? 'i-bark' : 'i-horn');
     }
     this.setIcon('tow', mode === 'dog' ? 'i-paw' : 'i-tow');
     this.mode = mode;

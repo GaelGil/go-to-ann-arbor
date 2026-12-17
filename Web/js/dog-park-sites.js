@@ -4,6 +4,7 @@
 // https://www.a2gov.org/parks-and-recreation/activities/dog-parks/
 // The first edge holds the entrance. Wind clockwise on the map so the
 // left-hand normal in x/z points INTO the run. Keep both gates on-site.
+export const GATE_HALF = 1.24, GATE_DEPTH = 3.25;
 export const DOG_PARKS = [
   {
     id: 'olson-dogs', name: 'Olson Park Dog Park', short: 'Olson Dog Park',
@@ -78,7 +79,8 @@ export function dogParkFixture(x, z) {
   const p = nearDogPark(x, z, 4);
   if (!p) return false;
   const ax = x - p.gateX, az = z - p.gateZ, inward = ax*p.fx + az*p.fz;
-  if (inward > -3 && inward < 10 && Math.abs(ax*p.fz - az*p.fx) < 2.6) return true;
+  // Leave room for both posts and the waste bin flanking the outer gate.
+  if (inward > -3 && inward < 10 && Math.abs(ax*p.fz - az*p.fx) < (inward < 2 ? 4.3 : 2.6)) return true;
   for (let j = 0; j < 2; j++) {
     const a = j ? p.logs : p.benches;
     for (let i = 0; i < a.length; i++) if ((x-a[i][0])**2 + (z-a[i][1])**2 < 4) return true;

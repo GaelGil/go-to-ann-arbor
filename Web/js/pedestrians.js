@@ -2187,9 +2187,17 @@ class PersonRig {
   // Lamp: where the head is now, whatever pose it's in (walking, riding, limp): its position and turn, from the pose
   // the last update wrote (for a helmet to stay on it: controllers.js)
   headTransform(outPos, outQuat) {
-    const o = BONE.HEAD * 8, a = this.pose;
+    return this.boneTransform(BONE.HEAD,outPos,outQuat);
+  }
+
+  chestTransform(outPos, outQuat) {
+    return this.boneTransform(BONE.CHEST,outPos,outQuat);
+  }
+
+  boneTransform(bone, outPos, outQuat) {
+    const o = bone * 8, a = this.pose;
     outQuat.set(a[o], a[o + 1], a[o + 2], a[o + 3]);
-    outPos.copy(this.bind[BONE.HEAD]).applyQuaternion(outQuat).multiplyScalar(a[o + 7] || this.s).add(_v2.set(a[o + 4], a[o + 5], a[o + 6]));
+    outPos.copy(this.bind[bone]).applyQuaternion(outQuat).multiplyScalar(a[o + 7] || this.s).add(_v2.set(a[o + 4], a[o + 5], a[o + 6]));
     return outPos;
   }
 
@@ -2688,8 +2696,9 @@ class PersonRig {
     this.setPelvisRotation();
     const pet = this.pet;
     const squat = pet ? (.385*pet.kneel + .045*pet.brace) * s : 0;
-    _pelvis.set(this.x + cosY*this.sway - sinY*squat*.41, this.pelvisY - squat,
-      this.z - sinY*this.sway - cosY*squat*.41);
+    const sitBack = squat * (pet?.target ? .05 : .41);
+    _pelvis.set(this.x + cosY*this.sway - sinY*sitBack, this.pelvisY - squat,
+      this.z - sinY*this.sway - cosY*sitBack);
     this.writeBone(BONE.PELVIS, _qPelvis, _pelvis);
 
     // Solve legs first so actual world knee & ankle separation drives zero-lag contralateral arm & chest motion
@@ -2754,13 +2763,13 @@ class PersonRig {
       + 0.2 * prepSquat * (1 - 0.5 * run) - 0.07 * airB * clamp01(vyNorm) + 1.15 * landNorm;
     _qChest.copy(_qPelvis)
       .multiply(qY(_q, -1.75 * this.pelvisYaw))
-      .multiply(qX(_q, chestLean + breathe + (pet ? .75*pet.kneel - .38*pet.brace : 0)))
+      .multiply(qX(_q, chestLean + breathe + (pet ? (pet.target ? .93 : .75)*pet.kneel - .38*pet.brace : 0)))
       .multiply(qZ(_q, -0.8 * this.pelvisRoll));
     this.writeBone(BONE.CHEST, _qChest, this.jointFrom(BONE.PELVIS, BONE.CHEST, _qPelvis, _pelvis, _chest));
     const look = Math.sin(this.time * 0.37 + this.seed) * 0.22 * idle * idle;
     const headPitch = 0.015 * idle - 0.02 * run * (1 - this.back) - 0.16 * prepSquat - 0.04 * airB * clamp01(vyNorm) - 0.38 * landNorm;
     qY(_qa, yaw + this.headTurn + look + this.smile*this.glanceYaw)
-      .multiply(qX(_q, headPitch + this.smile*.24 + (pet ? .22 + .17*pet.brace : 0)));
+      .multiply(qX(_q, headPitch + this.smile*.24 + (pet ? .22 + .17*pet.brace + (pet.target ? .31*pet.pat : 0) : 0)));
     this.writeBone(BONE.HEAD, _qa, this.jointFrom(BONE.CHEST, BONE.HEAD, _qChest, _chest, _v));
 
     // Arms: relaxed symmetric pendulum in walk; energetic "cheek-to-hip-pocket" pump in run; backswing -> upward punch
@@ -2834,7 +2843,15 @@ class PersonRig {
       }
       this.jointFrom(LIMB.upperArm[i], LIMB.forearm[i], _qUpper, _shoulder, _v);
       this.writeBone(LIMB.forearm[i], _q2.copy(_qUpper).multiply(qX(_q, -elbow)), _v);
-      if (lead || hold > .6) {
+      if (gesture && pet.target && pet.pat > 0) {
+        // Blend the resting palm onto the moving crown. The same two-bone
+        // solve used for the handlebars limits the reach of a short arm.
+        this.handAt(i,_target).lerp(pet.target,pet.pat);
+        _pole.set(side*.82,-.55,-.53).applyQuaternion(_qPelvis);
+        _fwd.set(sinY,0,cosY);
+        this.limb(LIMB.upperArm[i],LIMB.forearm[i],_shoulder,_target,
+          UPPER_ARM*s,(FOREARM+.06)*s,_pole,_fwd,side*ARM_BIND_ABDUCTION);
+      } else if (lead || hold > .6) {
         // Grip the handle through its centre. The same target then
         // anchors the leash or umbrella in the crowd batch.
         _knee.copy(_v);

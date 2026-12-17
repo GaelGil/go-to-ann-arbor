@@ -2,6 +2,7 @@
 // chassis space, then compose the car's sprung transform with each bone.
 import { Matrix4, Vector3 } from 'three/webgpu';
 import { BODY_SPECS } from './cars.js';
+import { MOTO_SPECS } from './motorcycles.js';
 import { doorLayout, openDoor } from './car-door.js';
 import { stepDog } from './dog-stride.js';
 import { inPark } from './outdoors.js';
@@ -16,7 +17,21 @@ const local = new Vector3();
 export class DogPassenger {
   constructor(game) {
     this.game = game;
-    this.choice = { mode: 'car', parked: null };
+    this.choice = { mode:null, label:'', parked:null, moving:null, rack:null, beach:null, boat:null, tied:null, river:null };
+    this.source = 'parked';
+    // Each source can win the comparison until all the others have
+    // been considered. Keep separate results for the next hint poll.
+    this.rack = {};
+    this.beach = {};
+    this.rental = {};
+    this.tied = {};
+    this.river = {};
+    this.bias = (x,z) => {
+      const p = game.position;
+      this.exit.set(x,game.ground(x,z),z);
+      return Math.abs(this.exit.y-p.y)<1.25 && game.trail.clear(p,this.exit,.11) ? this.facing(x,z) : Infinity;
+    };
+    this.bikeClear = (x,z,yaw,kind,reach) => game.cm.bikeClear(x,z,yaw,kind,reach);
     this.matrix = new Matrix4();
     this.paws = [new Vector3(),new Vector3()];
     this.feet = new Vector3();
@@ -25,51 +40,104 @@ export class DogPassenger {
     this.out = this.phase = this.turn = this.brake = this.window = 0;
     this.car = this.swing = null;
     this.exiting = false;
+    // nearestCar uses the same candidate set as F on foot. Reuse this
+    // callback for the HUD and check the exact vehicle again at boarding.
+    this.ratePassing = (v,y) => {
+      const p = game.position;
+      if (!(BODY_SPECS[v.bodyType]?.cabin || this.bike(v.bodyType)) || Math.abs(y-p.y) > 1.25 ||
+          !game.trail.clear(p,this.exit.set(v.x,y,v.z),.09)) return Infinity;
+      return this.facing(v.x,v.z);
+    };
   }
 
-  // Use the nearby parked colliders, including the level of a garage.
-  // The returned choice goes through the normal parkedCars.take path.
+  bike(kind) {
+    return !!MOTO_SPECS[kind] && kind !== 'hoverboard' && kind !== 'escooter';
+  }
+
+  // Reuse one F prompt and one source reference. Clearing the previous
+  // source matters when, for example, a rack stands next to a parked car.
+  offer(mode,label,score,source = 'parked',item = null) {
+    if (score >= this.best) return;
+    this.best = score;
+    const c = this.choice;
+    c[this.source] = null;
+    this.source = source;
+    c[source] = item;
+    c.mode = mode;
+    c.label = label;
+  }
+
+  launch(which,at,reach) {
+    if (!at || (which !== 'beach' && at.kind !== 'kayak')) return;
+    this.offer('kayak','Ride in kayak',at.d*this.facing(at.x,at.z)/reach,which,at);
+  }
+
+  facing(x,z) {
+    const g = this.game, dx = x-g.position.x, dz = z-g.position.z;
+    const d = Math.hypot(dx,dz);
+    return d < .3 ? 1 : 1-.45*(dx*Math.sin(g.heading)+dz*Math.cos(g.heading))/d;
+  }
+
+  // Parked, last driven or passing. As for a person, favour the one
+  // ahead of the dog when two vehicles are within reach.
   nearest() {
     const g = this.game, p = g.position, cm = g.cm, car = cm.entities.car;
-    if (g.park || g.swim || g.airborne || g.shake || this.exiting || (!g.owner.led && g.owner.distance > 3.1)) return null;
+    if (g.park || g.airborne || g.shake || this.exiting || (!g.owner.led && g.owner.distance > 3.1)) return null;
+    this.best = Infinity;
+    const k = cm.entities.kayak;
+    if (k?.boat === 'kayak') {
+      const at = k.position, d = Math.hypot(at.x-p.x,at.z-p.z);
+      if (d < 7 && Math.abs(at.y-p.y)<2 && g.trail.clear(p,at,.09))
+        this.offer('kayak','Ride in kayak',d*this.facing(at.x,at.z)/7);
+    }
+    this.launch('beach',cm.kayakLaunches?.nearest(p.x,p.z,3,this.beach),3);
+    this.launch('boat',cm.livery?.nearest(p.x,p.z,3.2,'kayak',this.rental),3.2);
+    this.launch('tied',cm.docks?.nearest(p.x,p.z,3.2,'kayak',this.tied),3.2);
+    this.launch('river',cm.riverPeople?.nearest?.(p.x,p.z,3,'kayak',this.river),3);
+    if (g.swim) return this.best < Infinity ? this.choice : null;
+    const cycle = cm.entities.cyclist;
+    if (cycle && !cycle.airborne) {
+      const at = cycle.position, d = Math.hypot(at.x-p.x,at.z-p.z);
+      if (d < 2.4 && Math.abs(at.y-p.y)<1.25 && g.trail.clear(p,at,.09,cycle))
+        this.offer('cyclist','Ride bike',d*this.facing(at.x,at.z)/2.4);
+    }
+    const rack = cm.bikeRacks?.nearest(p.x,p.z,1.8,this.bias,this.bikeClear,this.rack);
+    if (rack) this.offer('car','Ride bike',rack.d*this.facing(rack.x,rack.z)/1.8,'rack',rack);
     const list = cm.nearColliders(p.x,p.z,4.2,false);
-    let score = 4.2**2, entry = null, target = null;
+    let score = Infinity, entry = null, target = null;
     for (let i = -1; i < list.length; i++) {
       const c = i < 0 ? null : list[i].parked;
-      if (i < 0 ? !car.cockpit || car.tumble || car.airborne || Math.abs(car.speed)>1 :
-        !c || c.gone || !BODY_SPECS[c.kind]?.cabin) continue;
-      const x = c ? c.x : car.position.x, z = c ? c.z : car.position.z;
-      const y = c ? c.g+c.y : car.position.y;
-      const d = (p.x-x)**2+(p.z-z)**2;
-      if (d < score && Math.abs(y-p.y)<1.25) { score = d; entry = c; target = c || car; }
+      if (i < 0 ? !(car.cockpit || this.bike(cm.carLook?.kind)) || car.tumble || car.airborne || Math.abs(car.speed)>1 :
+        !c || c.gone || !(BODY_SPECS[c.kind]?.cabin || this.bike(c.kind))) continue;
+      const at = c || car.position;
+      const d = Math.hypot(p.x-at.x,p.z-at.z);
+      if (d >= 4.2 || Math.abs((c ? c.g+c.y : at.y)-p.y) > 1.25) continue;
+      const weight = d*this.facing(at.x,at.z)/4.2;
+      if (weight < score) { score = weight; entry = c; target = at; }
     }
-    if (!target) return null;
-    const q = this.exit;
-    if (entry) q.set(entry.x,entry.g+entry.y,entry.z);
-    else q.copy(car.position);
-    // No fetching a parked car through a wall or fence.
-    if (!g.trail.clear(p,q,.09,entry ? entry.collider : car)) return null;
-    this.choice.parked = entry;
-    return this.choice;
+    // clear() reuses the collider list, so finish scanning it first.
+    if (target) {
+      const q = this.exit;
+      if (entry) q.set(entry.x,entry.g+entry.y,entry.z);
+      else q.copy(car.position);
+      if (!g.trail.clear(p,q,.09,entry ? entry.collider : car)) score = Infinity;
+    }
+    const passing = g.traffic.nearestCar?.(p.x,p.z,5,this.ratePassing);
+    this.offer('car',this.bike(entry ? entry.kind : cm.carLook?.kind) ? 'Ride bike' : 'Ride shotgun',score,'parked',entry);
+    if (passing) this.offer('car',this.bike(passing.bodyType) ? 'Ride bike' : 'Ride shotgun',
+      Math.hypot(passing.x-p.x,passing.z-p.z)*this.facing(passing.x,passing.z)/5,'moving',passing);
+    return this.best < Infinity ? this.choice : null;
   }
 
-  board(car) {
-    const g = this.game;
-    g.owner.stop();
-    g.fetch.clear();
-    g.nose.clear();
-    g.control.reset();
-    g.mesh.visible = false;
-    g.riding = true;
+  board(car,seated = false) {
+    this.game.startRide();
     this.car = car;
     car.dogPassenger = this;
     this.out = this.window = this.turn = this.brake = this.look = this.scan = this.interest = 0;
     this.speed = car.speed;
     this.heading = car.heading;
-    this.phase = 0;
+    this.phase = seated ? 1 : 0;
     this.exiting = false;
-    const r = g.rig.play;
-    r.slip = r.swim = r.sniff = r.grab = r.raise = r.kick = r.shake = r.scramble = r.land = r.gallop = 0;
     this.fit(car.cockpit);
   }
 
@@ -136,7 +204,7 @@ export class DogPassenger {
     car.dogPassenger = null;
     g.riding = false;
     g.heading = car.heading;
-    g.teleported();
+    g.teleported(true);
     g.shoulder = side;
     this.exiting = true;
     this.out = this.window = this.turn = this.brake = 0;

@@ -59,13 +59,14 @@ export class DogControl {
     this.service.van = this.service.officer = this.service.owner = null;
     this.van.beacon.visible = false;
     this.onFoot = this.barked = this.marked = this.paddling = false;
-    this.heat = this.hidden = this.timer = this.scan = this.wait = this.pull = this.grace = 0;
+    this.heat = this.hidden = this.hideRate = this.timer = this.scan = this.wait = this.pull = this.grace = 0;
     this.range = Infinity;
   }
 
   nuisance(what) {
     const g = this.game;
     if (g.park || !g.owner.loose || this.grace > 0) return;
+    this.hidden = this.hideRate = 0;
     this.heat += what === 'bark' ? .218 : .32;
     if (what === 'bark') this.barked = true;
     if (what === 'mark') this.marked = true;
@@ -166,9 +167,11 @@ export class DogControl {
     v.speed = this.left = 0;
     const p = this.position;
     const toward = (g.position.x-v.x)*v.fz > (g.position.z-v.z)*v.fx ? 1 : -1;
-    for (let i = 0; i < 4; i++) {
-      const side = i%2 ? -toward : toward, along = i < 2 ? 1.01 : -1.83;
-      p.set(v.x + along*v.fx + 1.53*side*v.fz, 0, v.z + along*v.fz - 1.53*side*v.fx);
+    // Try both doors, a wider step onto the verge and finally the rear.
+    for (let i = 0; i < 10; i++) {
+      const side = (i%2 ? -toward : toward) * (i < 4 ? 1.53 : i < 8 ? 2.24 : .63);
+      const along = i >= 8 ? -v.halfL-.69 : i%4 < 2 ? 1.01 : -1.83;
+      p.set(v.x + along*v.fx + side*v.fz, 0, v.z + along*v.fz - side*v.fx);
       p.y = g.ground(p.x,p.z);
       if (g.cm.dogContact(p,.28,1.72,true)) continue;
       if (Math.abs(p.y - v._gy) > .68 || riverDepth(p.x,p.z) > .09) continue;
@@ -181,6 +184,8 @@ export class DogControl {
       v.prevX = v.x; v.prevZ = v.z;
       return;
     }
+    // A boxed-in van must not retry the same impossible exits forever.
+    this.escape();
   }
 
   pursue(dt) {
@@ -260,7 +265,7 @@ export class DogControl {
     const g = this.game, p = g.position, service = this.service;
     this.pull = 0;
     if (g.park || !g.owner.loose) {
-      if (this.heat || this.grace) {
+      if (this.heat || this.grace || service.van) {
         if (service.van && g.park) g.notice('Back in the dog park',1.45);
         this.reset();
       }
@@ -289,16 +294,26 @@ export class DogControl {
     this.timer += dt;
     const v = this.van;
     v.beacon.material.color.setScalar(.64+1.66*Math.max(0,Math.sin(this.timer*9.1))**4);
-    if (!this.onFoot) this.arrive(dt);
+    if (!this.onFoot) {
+      this.arrive(dt);
+      if (!service.van) return false;
+    }
     if (this.onFoot && this.pursue(dt)) { this.caught(); return true; }
     if ((this.wait -= dt) <= 0) {
       this.wait = .31;
-      const q = this.onFoot ? this.position : v;
-      const far = (q.x-p.x)**2+(q.z-p.z)**2 > 60**2;
-      if (inPark(p.x,p.z) && (far || this.onFoot && !g.trail.clear(this.position,p,.085))) this.hidden += .31;
-      else this.hidden = 0;
-      if (this.hidden >= 20) this.escape();
+      // Once the officer is out, measure the gap to the runner, not the
+      // parked van. Only sample line of sight in the intermediate range.
+      const q = this.position;
+      if (!this.onFoot) q.set(v.x,v._gy,v.z);
+      const d2 = (q.x-p.x)**2 + (q.z-p.z)**2;
+      const park = inPark(p.x,p.z);
+      const lost = d2 > (park ? 60**2 : 85**2) ||
+        ((park || d2 > 50**2) && !g.trail.clear(q,p,.085));
+      this.hideRate = lost ? (park ? 1 : .75) : 0;
+      if (!lost) this.hidden = 0;
     }
+    this.hidden += dt*this.hideRate;
+    if (this.hidden >= 20) this.escape();
     return false;
   }
 }

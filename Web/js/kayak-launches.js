@@ -144,14 +144,18 @@ function buildKayakLaunches(group) {
     get count() { return sites.length; },
     adopt,
     // the beached kayak within `reach` of (x, z), or null
-    nearest(x, z, reach) {
-      let best = null, bd = reach * reach;
-      sites.forEach((s, i) => {
-        if (i === taken) return;
-        const d = (s.x - x) ** 2 + (s.z - z) ** 2;
-        if (d < bd) { bd = d; best = { i, x: s.x, z: s.z, water: s.water, d: Math.sqrt(d), name: s.name }; }
-      });
-      return best;
+    nearest(x, z, reach, out) {
+      let index = -1, bd = reach * reach;
+      for (let i = 0; i < sites.length; i++) {
+        if (i === taken) continue;
+        const s = sites[i], d = (s.x - x) ** 2 + (s.z - z) ** 2;
+        if (d < bd) { bd = d; index = i; }
+      }
+      if (index < 0) return null;
+      const s = sites[index], result = out ?? {};
+      result.i = index; result.x = s.x; result.z = s.z;
+      result.water = s.water; result.d = Math.sqrt(bd); result.name = s.name;
+      return result;
     },
     // the one the player has (kept with the game's saves, so a reload leaves its spot empty), or -1
     get taken() { return taken; },

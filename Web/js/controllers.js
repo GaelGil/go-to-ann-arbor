@@ -412,17 +412,17 @@ function clearLogContact(car) {
 }
 
 // `box`: the car's entity, whose own size (boxW, boxL) it collides at
-function collisionBody(mode, radius, heading, margin = 0, box = null) {
+function collisionBody(mode, radius, heading, margin = 0, box = null, body = {}) {
   const car = mode === 'car';
   const sin = Math.sin(heading), cos = Math.cos(heading);
   const hx = (box?.boxW ?? 0.86) + margin, hz = (box?.boxL ?? 2.18) + margin;
-  return {
-    car, sin, cos, hx, hz, radius: radius + margin, centerZ: box?.axles?.centerZ || 0,
-    extX: car ? Math.abs(cos) * hx + Math.abs(sin) * hz : radius + margin,
-    extZ: car ? Math.abs(sin) * hx + Math.abs(cos) * hz : radius + margin,
-    bottom: mode === 'helicopter' ? -0.25 : 0,
-    top: mode === 'helicopter' ? 3.2 : car ? 1.8 : 1.9
-  };
+  body.car = car; body.sin = sin; body.cos = cos; body.hx = hx; body.hz = hz;
+  body.radius = radius + margin; body.centerZ = box?.axles?.centerZ || 0;
+  body.extX = car ? Math.abs(cos) * hx + Math.abs(sin) * hz : body.radius;
+  body.extZ = car ? Math.abs(sin) * hx + Math.abs(cos) * hz : body.radius;
+  body.bottom = mode === 'helicopter' ? -0.25 : 0;
+  body.top = mode === 'helicopter' ? 3.2 : car ? 1.8 : 1.9;
+  return body;
 }
 
 // The height of a building's roof at (x, z), or -Infinity outside it: a house's own pitched roofs (houses.js gives its
@@ -539,6 +539,7 @@ function buildingContact(c, x, y, z, body, contact) {
 // impulse at the corner or face that touched, from its weight and its spin's lever arm, with a little bounce and the
 // panels' sliding friction, so a glancing hit turns it along the wall and a hit at one corner spins it. Says the
 // closing speed and the change of velocity it gave.
+const rackBounds = {}, rackBody = {};
 const dogBody = collisionBody('person', .3, 0), dogHit = { nx: 0, nz: 0, depth: 0 };
 // After a parked car is taken, its parking collider is gone. Retain the
 // actual car as an obstacle for the dog, the owner and their sight lines.
@@ -787,10 +788,10 @@ class ThirdPersonControllerManager {
   setMode(mode, exit = null) {
     if (!this.entities[mode]) return;
     const person = this.entities.person;
-    if (this.dog?.active && mode !== 'dog' && !(this.dog.riding && mode === 'car')) this.dog.stop();
+    if (this.dog?.active && mode !== 'dog' && this.dog.rideMode !== mode) this.dog.stop();
     if (person.onBus && mode !== 'person') this.getOffBus(this.traffic?.leaveBus());
     // On foot from inside something: out beside it
-    const withDog = mode === 'dog' && this.activeMode === 'car' && this.dog?.riding;
+    const withDog = mode === 'dog' && this.dog?.riding && this.activeMode !== 'dog';
     const ridden = (withDog || mode === 'person') && person.riding ? this.entities[person.riding] : null;
     if (mode !== 'person') {
       // straight into something else (the mode keys, the bumpers): the player is in it, and what they were in is left
@@ -829,12 +830,14 @@ class ThirdPersonControllerManager {
     if (before !== mode) {
       this.cycleMove = null;
       const previous = this.doorMove;
-      const into = (before === 'person' || (before === 'dog' && this.dog?.riding)) && mode === 'car';
+      const into = (before === 'person' || (before === 'dog' && car.dogPassenger && !car.dogPassenger.phase)) && mode === 'car';
       const out = before === 'car' && (mode === 'person' || withDog) && !!exit;
       this.doorMove = (into || out) ? beginTransfer(this, car, person, out, previous) : null;
       if (previous && previous !== this.doorMove) previous.swing(0);
-      if (withDog) this.dog.passenger.leave();
-      else if (into && this.dog?.riding) this.dog.passenger.door();
+      if (withDog) {
+        if (this.dog.companion.mode) this.dog.companion.leave();
+        else this.dog.passenger.leave();
+      } else if (into && car.dogPassenger) car.dogPassenger.door();
     }
     // a car left with a bike's ways by an earlier swap loses them
     if (car?.bike && this.carLook && !MOTO_SPECS[this.carLook.kind]) { car.riderMesh?.removeFromParent(); delete car.bike; delete car.quiet; delete car.riderMesh; delete car.riderPose; }
@@ -953,15 +956,17 @@ class ThirdPersonControllerManager {
   findTeleportPosition(x, z, heading, altitude, atY) {
     if (!Number.isFinite(x) || !Number.isFinite(z)) return null;
     const heli = this.activeMode === 'helicopter';
-    const radius = heli ? 4.5 : this.activeMode === 'person' ? 0.48 : 0.65;
+    const onPaws = this.activeMode === 'dog';
+    const radius = heli ? 4.5 : onPaws || this.activeMode === 'person' ? 0.48 : 0.65;
     const sinH = Math.sin(heading), cosH = Math.cos(heading);
     const entity = this.getActiveEntity();
     const shape = collisionBody(this.activeMode, radius, heading, entity.bike && entity.quiet ? .012 : .1, entity);
     const reach = Math.max(shape.extX, shape.extZ);
     const margin = heli ? 6000 : 0;
     // Conservative body cylinders, including the taxi's corners, bicycle wheels and helicopter tail/rotor.
-    const body = { person: [0.48, 1.9], car: [2.4, 1.9], cyclist: [1.0, 1.9], helicopter: [6.2, 3.2], kayak: [1.9, 1.2] };
-    const others = Object.values(this.entities).filter(e => e !== entity).map(e => ({
+    const body = { dog: [0.48, 1.1], person: [0.48, 1.9], car: [2.4, 1.9], cyclist: [1.0, 1.9], helicopter: [6.2, 3.2], kayak: [1.9, 1.2] };
+    // The handler will move with the dog, including on a very short hop.
+    const others = Object.values(this.entities).filter(e => e !== entity && !(onPaws && e.type === 'person')).map(e => ({
       x: e.position.x, z: e.position.z, radius: body[e.type][0],
       bottom: e.position.y - (e.type === 'helicopter' ? 0.7 : 0), top: e.position.y + body[e.type][1]
     }));
@@ -982,7 +987,7 @@ class ThirdPersonControllerManager {
     };
     const clear = (p) => {
       if (!p) return false;
-      const baseY = heli ? altitude : this.getGroundHeight(p.x, p.z, this.activeMode, atY);
+      const baseY = heli ? altitude : this.getGroundHeight(p.x, p.z, onPaws ? 'person' : this.activeMode, atY);
       // Keep other player models out of both the arrival and its default chase view. A corridor also prevents a
       // parked car between camera and character from hiding the character even when the camera itself is outside it.
       const viewTop = baseY + Math.max(body[entity.type][1], cameraUp);
@@ -994,6 +999,10 @@ class ThirdPersonControllerManager {
       }
       for (const c of this.nearColliders(p.x, p.z, reach)) {
         if (buildingContact(c, p.x, baseY, p.z, shape)) return false;
+      }
+      if (onPaws) {
+        p.y = baseY;
+        return entity.owner.landing(p,heading);
       }
       return true;
     };
@@ -2251,7 +2260,9 @@ class ThirdPersonControllerManager {
   // the end of a short forward or reverse run.
   bikeClear(x, z, yaw, kind, reach = 0, width = 0) {
     const s = MOTO_SPECS[kind];
-    const body = collisionBody('car', 0, yaw, .012, { boxW: width || s.halfWidth, boxL: s.halfL + Math.abs(reach) * .5 });
+    rackBounds.boxW = width || s.halfWidth;
+    rackBounds.boxL = s.halfL + Math.abs(reach) * .5;
+    const body = collisionBody('car', 0, yaw, .012, rackBounds, rackBody);
     x += body.sin * reach * .5;
     z += body.cos * reach * .5;
     const y = this.getGroundHeight(x, z, 'car');
@@ -2403,7 +2414,7 @@ class ThirdPersonControllerManager {
     }
     // (and from one in the air or going over, at any speed: out of its door where it is, not set down on the ground)
     // (never off a train: it's stopped first, enterOrExit)
-    if (mode === 'car' && (v.train || v.dogPassenger)) return null;
+    if (this.dog?.riding || (mode === 'car' && v.train)) return null;
     if (mode === 'car' && (v.airborne || v.tumble || Math.hypot(v.speed, v.vx || 0, v.vz || 0) > EXIT_SPEED)) return 'thrown';
     return null;
   }
@@ -2426,7 +2437,7 @@ class ThirdPersonControllerManager {
       const jump = this.exitJump();
       if (jump) { p.riding = mode; return { mode: 'person', jump }; }
       const car = mode === 'car' && !v.train;
-      if (car && v.dogPassenger && (v.airborne || v.tumble)) return null;
+      if (this.dog?.riding && (v.airborne || v.tumble)) return null;
       const exit = car ? this.carExit(v) : null;
       if (car && !exit) {
         this.onExitBlocked?.();
@@ -2441,7 +2452,7 @@ class ThirdPersonControllerManager {
       if (mode === 'car') this.stopCar(v);
       if (mode === 'helicopter') v.verticalSpeed = 0;
       // alongside a kayaker or a tuber on the river: theirs is taken over, as from the bank (river-people.js)
-      const drifting = mode === 'kayak' && !v.beached ? this.riverPeople?.nearest?.(v.position.x, v.position.z, v.boat === 'motorboat' ? 2.6 : 2) : null;
+      const drifting = mode === 'kayak' && !v.beached && !this.dog?.riding ? this.riverPeople?.nearest?.(v.position.x, v.position.z, v.boat === 'motorboat' ? 2.6 : 2) : null;
       if (drifting) return { mode: 'kayak', river: drifting };
       if (mode === 'kayak') v.driftX = v.driftZ = v.turnVel = 0;
       p.riding = mode;
@@ -3917,10 +3928,21 @@ class ThirdPersonControllerManager {
     if (p.mesh) p.mesh.visible = true;
   }
 
+  // With a dog in the carrier, a bike can still fall. Set the pair
+  // down together on the clear side instead of dropping Dog Mode when
+  // control would normally transfer to a fallen human.
+  dismountPair(bike,speed,hx,hz) {
+    dropBike(this,bike,speed,hx,hz);
+    if (bike.type === 'car') this.stopCar(bike);
+    else bike.speed = bike.leanAngle = bike.leanPivot.rotation.z = 0;
+    this.setMode('dog');
+  }
+
   // Thrown over the handlebars of a bike that hit something hard at `speed` (or off it the way (hx, hz) a car hit
   // it): the bike stays where it stopped and the player lands on foot
   throwRider(speed, hx = 0, hz = 0) {
     const b = this.entities.cyclist, p = this.entities.person;
+    if (b.dogRider) return this.dismountPair(b,speed,hx,hz);
     const sn = Math.sin(b.heading), cs = Math.cos(b.heading);
     p.riding = null;
     b.leftEmpty = true;
@@ -3945,6 +3967,7 @@ class ThirdPersonControllerManager {
   throwMotoRider(speed, hx = 0, hz = 0, bailing = false) {
     const c = this.entities.car, p = this.entities.person;
     if (!c?.bike || (this.activeMode !== 'car' && !bailing)) return;
+    if (c.dogRider) return this.dismountPair(c,speed,hx,hz);
     const sn = Math.sin(c.heading), cs = Math.cos(c.heading);
     p.riding = null;
     c.leftEmpty = true;

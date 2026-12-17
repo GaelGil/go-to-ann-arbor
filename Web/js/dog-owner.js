@@ -2,6 +2,7 @@
 // player skeleton, including its planted feet and actual right-hand grip.
 import { Vector3 } from 'three/webgpu';
 import { waterLevel, riverDepth } from './terrain.js';
+import { dogParkAt, nearDogPark, GATE_HALF, GATE_DEPTH } from './dog-park-sites.js';
 
 const LINE = 2.8;
 const SAMPLES = 1024;
@@ -90,6 +91,22 @@ export class DogOwner {
     this.t = this.age = this.speed = this.effort = this.clip = 0;
   }
 
+  // Try behind the right shoulder first (the opposite side to the
+  // camera). Reject a destination if the lead would cross a barrier.
+  landing(p,heading) {
+    const park = dogParkAt(p.x,p.z);
+    for (let i = 0; i < 16; i++) {
+      const angle = heading + (i&1 ? 1 : -1) * (.63 + (i>>1)*Math.PI/4);
+      const d = i < 8 ? 1.54 : .99;
+      const x = p.x-Math.sin(angle)*d, z = p.z-Math.cos(angle)*d;
+      const y = this.cm.getGroundHeight(x,z,'person',p.y,true);
+      if (dogParkAt(x,z) !== park || Math.abs(y-p.y) > .65 || riverDepth(x,z) > .19) continue;
+      this.goal.set(x,y,z);
+      if (!this.cm.dogContact(this.goal,.3,1.74,true) && this.game.trail.clear(p,this.goal,.22)) return true;
+    }
+    return false;
+  }
+
   start() {
     const p = this.human;
     p.speed = p.verticalVel = p.jumpPrep = 0;
@@ -135,27 +152,56 @@ export class DogOwner {
     }
   }
 
+  // A greeting distance alone would let a hand reach through a panel.
+  canReach() {
+    return !this.game.airborne && this.game.trail.clear(this.position, this.game.position, .245);
+  }
+
   slip() {
     if (this.led) {
       this.change('slip');
       this.end.copy(this.game.rig.snap);
-    } else if (this.loose && this.distance < 2.35) this.change('approach');
+    } else if (this.loose && this.distance < 2.35 && this.canReach()) this.change('approach');
   }
 
   get action() {
     if (this.led) return 'Slip leash';
-    if (this.loose && this.distance < 2.35) return 'Clip leash';
+    if (this.loose && this.distance < 2.35 && this.canReach()) return 'Clip leash';
     return '';
   }
 
-  update(dt) {
+  // The handler can't follow a jump or cut diagonally across the two
+  // wings of the gate. Round the inside post, then walk down the aisle.
+  throughGate(site, leaving) {
+    const { gateX, gateZ, fx, fz } = site;
+    const dx = this.position.x-gateX, dz = this.position.z-gateZ;
+    const side = dx*fz - dz*fx, depth = dx*fx + dz*fz;
+    const outer = -.82, inner = GATE_DEPTH+.82;
+    let u = 0, v = leaving ? outer : inner;
+    if (Math.abs(side) > GATE_HALF) {
+      if (leaving && depth < GATE_DEPTH+.37) u = Math.sign(side)*(GATE_HALF+.64);
+      v = leaving ? inner : outer;
+    } else if (Math.abs(side) > GATE_HALF-.42 && (leaving ? depth > GATE_DEPTH : depth < 0)) {
+      v = leaving ? inner : outer;
+    }
+    return this.goal.set(gateX + fx*v + fz*u, this.position.y, gateZ + fz*v - fx*u);
+  }
+
+  update(dt, fromPark, wasAirborne) {
     const game = this.game, d = game.rig, pet = game.position, p = this.human, pos = p.position;
     const r = d.play, pose = this.pose;
     this.age += dt;
     this.t += dt;
     const distance = this.distance;
     if (game.park && this.state !== 'park') this.change('park');
-    if (!game.park && this.state === 'park') this.change('approach');
+    if (!game.park && this.state === 'park') {
+      // Only walking through the opening is a handoff. A dog bounding
+      // out keeps its momentum, stamina and normal off-leash chase.
+      const dx = pet.x-fromPark.gateX, dz = pet.z-fromPark.gateZ;
+      const gate = Math.abs(dx*fromPark.fz-dz*fromPark.fx) < GATE_HALF &&
+        Math.abs(dx*fromPark.fx+dz*fromPark.fz) < 1.2;
+      this.change(gate && !wasAirborne && !game.airborne ? 'approach' : 'loose');
+    }
     if (this.state === 'slip') {
       r.slip = Math.sin(Math.PI*Math.min(1, this.t/.4));
       this.clip = Math.max(0, 1-this.t/.45);
@@ -165,9 +211,12 @@ export class DogOwner {
         this.change('loose');
       }
     }
-    const close = distance < 1.29 && Math.abs(pos.y-pet.y) < 1.15;
+    const inside = dogParkAt(pos.x,pos.z);
+    const close = !inside && (this.loose || this.state === 'approach') &&
+      distance < 1.29 && Math.abs(pos.y-pet.y) < 1.15 && this.canReach();
     if (close && (this.state === 'approach' || (this.state === 'loose' && this.t > 1.05 && Math.abs(game.speed) < 5.2
         && game.control.range > 2.3))) {
+      this.speed = 0;
       this.change('clip');
     }
     if (this.state === 'clip') {
@@ -192,6 +241,13 @@ export class DogOwner {
         to.copy(game.fetch.aim); pace = 0; turnToDog = false;
       }
       if (distance > 8 && !fetching) to = game.trail.follow(this, pet, dt);
+    } else if (this.state === 'clip') {
+      // Step alongside the collar to fasten it, leaving the camera a
+      // clear view down the path even when both stop outside the gate.
+      to.x -= .64*game.shoulder*cos + .74*sin;
+      to.z += .64*game.shoulder*sin - .74*cos;
+      turnToDog = true;
+      pace = this.t < .4 && this.canReach() ? 1.6 : 0;
     } else if (this.led) {
       // Walk a little to the left of the line. At its limit the pulling
       // component depends steeply on breed size, with a skidding brace.
@@ -206,9 +262,15 @@ export class DogOwner {
       if (distance < 1.47) turnToDog = true;
       if (distance > 2.12 && !game.trail.clear(pos, to, .2)) to = game.trail.follow(this, pet, dt);
     } else {
-      pace = this.state === 'clip' ? 0 : clamp((distance-.71)*3.5, 0, this.loose ? 5.03 : 6.18);
+      pace = clamp((distance-.71)*3.5, 0, this.loose ? 5.03 : 6.18);
       if (distance < 2) turnToDog = true;
-      else to = game.trail.follow(this, pet, dt);
+      else if (!inside && !nearDogPark(pos.x,pos.z,1)) to = game.trail.follow(this, pet, dt);
+      else to = pet;
+    }
+    if (inside !== game.park && !this.led && this.state !== 'clip') {
+      to = this.throughGate(inside || game.park, !!inside);
+      pace = game.park ? 1.48 : this.loose ? 5.03 : 6.18;
+      turnToDog = false;
     }
     if (!this.led) this.effort *= Math.exp(-dt*9);
     const tx = to.x-pos.x, tz = to.z-pos.z, dist = Math.max(.001, Math.hypot(tx,tz));

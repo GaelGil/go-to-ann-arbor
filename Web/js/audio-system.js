@@ -1,5 +1,5 @@
 import { createSynthResources, createMotorVoice, setControlRate } from './audio-synthesis.js';
-import { createEventResources, playEvent, createWindVoice } from './audio-events.js';
+import { createEventResources, playEvent, createWindVoice, loadDogBarks } from './audio-events.js';
 import { CityAudioSources } from './audio-sources.js';
 import { CityAcoustics } from './audio-acoustics.js';
 import { playRailHorn, createBellVoice } from './rail-sounds.js';
@@ -240,6 +240,7 @@ class CityAudioSystem {
     const prepared = this.prepared ?? prepareResources();
     this.prepared = null;
     this.resources = prepared ? fitResources(context, prepared) : createEventResources(context, createSynthResources(context));
+    loadDogBarks(context,this.resources).catch(error => console.warn('[audio] Dog bark recording unavailable',error));
     this.mix = context.createGain();
     this.compressor = context.createDynamicsCompressor();
     this.compressor.threshold.value = -16;
@@ -550,12 +551,13 @@ class CityAudioSystem {
   }
 
   // One sound where the player is: a paddle's splash or a car door (main.js)
-  dog(kind, at, strength = 1) {
+  dog(kind, at, strength = 1, breed = 0) {
     if (!this.ready || !this.enabled || this.context?.state !== 'running' || document.hidden) return;
     const source = this.petSource, options = this.petOptions;
     source.id = kind;
     source.x = at.x; source.y = at.y + (kind === 'whistle' ? 1.53 : kind === 'bark' ? .63*strength : 0); source.z = at.z;
     source.seed = ++this.collisionSequence;
+    options.breed = breed;
     options.size = kind === 'bark' ? strength : 1;
     options.intensity = kind === 'bark' ? 1 : strength;
     this.emit(kind, source, options);

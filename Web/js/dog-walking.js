@@ -277,7 +277,7 @@ export function createDogs(walkers, lean = false, reserve = 0) {
     step(d, dt, ox, oz, fx, fz, ground, draw, hand, side = 1, distance = 0) {
       const close = !lean && distance < 19;
       if (d.answerIn > 0 && (d.answerIn -= dt) <= 0) {
-        this.play?.sound('bark', d, d.breed.scale);
+        this.play?.sound('bark', d, d.breed.scale, d.breed.index);
         d.reply = 1;
       } else if (d.reply > 0) d.reply = Math.max(0,d.reply-4*dt);
       if (d.hello > 0) d.hello = Math.max(0,d.hello-dt);
