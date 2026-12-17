@@ -11,6 +11,8 @@
 # concrete, pavers, the Diag's stone), rings of each[n], points of each ring[rings]; float32 x, z of every point.
 # Usage: python3 Assets/Tools/split-geodata.py
 import gzip, hashlib, json, math, os, struct, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from packed_data import pack  # (pack-map-data.mjs)
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..')
 JS = os.path.join(ROOT, 'Web', 'js', 'city-geodata.js')
@@ -68,3 +70,6 @@ with open(JS, 'w') as f:
     json.dump(GEO, f, separators=(',', ':'))
     f.write(';\n')
 print(f'{len(tiles)} yard squares, {n} trees, {len(C) // 5} curb cuts; geodata now {os.path.getsize(JS) // 1024} KB')
+
+# the yards and woods packed for the game's download, and the ground's files if a builder left them plain (pack-map-data.mjs)
+pack()

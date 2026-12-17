@@ -3,6 +3,7 @@ import { abs, attribute, color, dot, float, fract, mix, normalWorld, positionGeo
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { groundHeight } from './terrain.js';
 import { random, log, texture as loadTexture } from '../lamp-game.js';
+import { afterFirstFrame } from './first-frame.js';
 import { roundedBox, roundedRectShape } from './vehicles.js';
 
 // Michigan's other season: road work. A few dozen blocks around town are shut, a Type III "ROAD CLOSED" barricade
@@ -646,11 +647,12 @@ function buildRoadWork(group, closures) {
   // ---- drawing
   // its colour is worked out below from the vertex colours, so the material doesn't multiply them in again
   const mat = new THREE.MeshStandardNodeMaterial({ roughness: 0.7, metalness: 0.05 });
-  // the photographed soil (ambientCG's Ground 054), filled in once it's loaded
+  // the photographed soil (ambientCG's Ground 054), filled in once it's loaded (1.5 MB, asked for once the city is on
+  // screen: first-frame.js)
   const soilMap = new THREE.Texture();
   soilMap.wrapS = soilMap.wrapT = THREE.RepeatWrapping;
   soilMap.colorSpace = THREE.SRGBColorSpace;
-  loadTexture('assets/ambientcg/Ground054_1K-JPG_Color.jpg').then((t) => { soilMap.image = t.image; soilMap.needsUpdate = true; }).catch(() => {});
+  afterFirstFrame().then(() => loadTexture('assets/ambientcg/Ground054_1K-JPG_Color.jpg')).then((t) => { soilMap.image = t.image; soilMap.needsUpdate = true; }).catch(() => {});
   // paint is satin, glass and chrome shine; earth is the soil's grain in its own colour; and everything that works the
   // dig wears it: mud thrown up its lower half, dust on what faces up, the undersides in shade
   const shine = attribute('shine', 'float'), soil = attribute('soil', 'float'), vc = attribute('color', 'vec3');

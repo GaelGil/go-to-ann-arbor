@@ -6,6 +6,7 @@
 // squares' index once, before the city is built; the whole city's yards are read at once only where it's built whole.
 import { asset } from './city-asset.js';
 import { ACCESS_CUTS, ACCESS_VERSION } from './airport-district-data.js';
+import { unpackPoints, magicOf } from './packed-data.js';
 
 const SQUARE = 500;
 // Houses, ground layers and grass ask for the same tiles, often before
@@ -33,8 +34,10 @@ export async function loadYardData() {
   ]);
   squareData.clear();
   files.index = index;
-  // WDS1: n, then x, z of each tree, then each one's kind (0 woods, 1 parks and cemeteries, 2 yards)
-  const n = new Uint32Array(woods, 4, 1)[0], xz = new Float32Array(woods, 8, n * 2), kinds = new Uint8Array(woods, 8 + n * 8, n);
+  // WDS1: n, then x, z of each tree, then each one's kind (0 woods, 1 parks and cemeteries, 2 yards); WDS2 the same with
+  // the places packed (js/packed-data.js, the same size)
+  const n = new Uint32Array(woods, 4, 1)[0], kinds = new Uint8Array(woods, 8 + n * 8, n);
+  const xz = magicOf(woods) === 'WDS2' ? unpackPoints(woods, 8, n * 2) : new Float32Array(woods, 8, n * 2);
   const trees = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) { trees[i * 3] = xz[i * 2]; trees[i * 3 + 1] = xz[i * 2 + 1]; trees[i * 3 + 2] = kinds[i]; }
   files.woods = trees;
@@ -80,7 +83,11 @@ async function readSquare(key) {
   const buf = await read;
   const [n, rings] = new Uint32Array(buf, 4, 3);
   const ids = new Uint32Array(buf, 16, n), kinds = new Uint32Array(buf, 16 + n * 4, n), ringsOf = new Uint32Array(buf, 16 + n * 8, n);
-  const lens = new Uint32Array(buf, 16 + n * 12, rings), coords = new Float32Array(buf, 16 + n * 12 + rings * 4);
+  const lens = new Uint32Array(buf, 16 + n * 12, rings), at = 16 + n * 12 + rings * 4;
+  // (YRD2: the points packed, js/packed-data.js)
+  let points = 0;
+  if (magicOf(buf) === 'YRD2') for (const l of lens) points += l * 2;
+  const coords = points ? unpackPoints(buf, at, points) : new Float32Array(buf, at);
   const out = [];
   for (let i = 0, r = 0, at = 0; i < n; i++) {
     const list = [];

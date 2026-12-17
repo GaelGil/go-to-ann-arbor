@@ -16,6 +16,8 @@
 # Run: .lamp/reference/venv/bin/python -I Assets/Tools/build-annarbor.py <app folder>
 import gzip, io, json, math, os, re, struct, sys, urllib.request
 import numpy as np
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from packed_data import plain  # the game's packed files read as their plain formats (pack-map-data.mjs)
 import shapely
 import shapely.affinity
 import shapely.errors
@@ -2317,7 +2319,7 @@ def ease(t):
 
 
 dig = ease((dist(~wet, 9) - 0.5) / 7.5) * wet
-eb = gzip.open(os.path.join(OUT_DATA, 'elevation.bin.gz')).read()
+eb = plain(os.path.join(OUT_DATA, 'elevation.bin.gz'))
 ex0, ez0, estep, ecols, erows, _ = struct.unpack('<6f', eb[4:28])
 ecols, erows = int(ecols), int(erows)
 E = np.frombuffer(eb, '<u2', ecols * erows, 28).reshape(erows, ecols) / 100.0 + struct.unpack('<f', eb[24:28])[0]

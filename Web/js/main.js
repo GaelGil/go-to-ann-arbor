@@ -72,7 +72,7 @@ import { createLooseCargo } from './car-cargo.js';
 import { CityMapSystem } from './city-map.js';
 import { setupSceneCulling, updateSceneCulling, cullAlso, showShadowStandIns } from './scene-culling.js';
 import { installNodeFrameIds } from './node-frame-ids.js';
-import { loadTerrain, setPools, setOnTerrain, groundHeight, riverbedHeight, waterLevel, riverDepth, streamGround, updateGroundStreaming, putStreamedGround, streamNear, groundStreamCenter, streamedMaterials } from './terrain.js';
+import { loadTerrain, setPools, setOnTerrain, groundHeight, riverbedHeight, waterLevel, riverDepth, streamGround, updateGroundStreaming, putStreamedGround, streamNear, groundStreamCenter, streamedMaterials, START_REACH } from './terrain.js';
 import { loadYardData, allYards, squareYards } from './yards.js';
 import { LIFT } from './ground-lifts.js';
 import { buildCascades, CASCADE_START } from './cascades.js';
@@ -81,6 +81,7 @@ import { buildAnimals } from './animals.js';
 import { buildBandShell } from './band-shell.js';
 import { buildRestrooms } from './restrooms.js';
 import { buildDraftedHouses } from './drafted-houses.js';
+import { firstFrameDrawn } from './first-frame.js';
 import { buildHelipads } from './helipads.js';
 import { speedLimitAt } from './speed-limits.js';
 import { townTime, crowdShares, trafficShare } from './town-clock.js';
@@ -415,7 +416,7 @@ async function initApp() {
     await Promise.all([setOnTerrain(g.getObjectByName('CityGrid')), streamNear(made.yardLayers)]);
     return made;
   }, { cull: setupSceneCulling, still: true }), { inputs: [heights], from: [CITY_MAP, 'js/gallup-docks.js', 'js/cascades.js', 'js/argo-dam.js', 'js/river.js', 'js/water-reads.js', 'js/river-bed.js', 'js/river-finish.js', 'js/surface-tile.js', 'js/bridge-finishes.js', 'js/bridge-structure.js', 'js/timber.js', 'js/tsl-materials.js', 'js/playgrounds.js',
-    'js/yards.js', 'js/airport-district-data.js', 'js/transit-shelter.js', 'js/shelter-locations.js', 'data/yards/index.json', 'data/woods.bin.gz', 'data/curb-cuts.bin.gz',
+    'js/yards.js', 'js/airport-district-data.js', 'js/transit-shelter.js', 'js/shelter-locations.js', 'data/yards/index.json', 'data/woods.bin.gz', 'data/curb-cuts.bin.gz', 'js/packed-data.js',
     'js/gas-stations.js', 'data/gas-stations.json'] });
   const cityGrid = grid.made;
   restoreCityGrid(cityGrid.shared);
@@ -511,8 +512,11 @@ async function initApp() {
   // what kind of business each named storefront is (build-shop-types.py), before the shop walls are built
   const shopTypeBytes = await asset('data/shop-types.json');
   setShopTypes(shopTypeBytes ? JSON.parse(new TextDecoder().decode(shopTypeBytes)) : null);
-  // the paving of the yards round the start, read for the houses there, whose steps keep off the driveways (houses.js)
-  { const { x, z } = groundStreamCenter(); await loadDriveways(x, z, (TIER.stream || 1500) + 400); }
+  // the paving of the yards round the start, read for the houses there, whose steps keep off the driveways (houses.js):
+  // only within START_REACH (terrain.js), so a slow connection doesn't wait on the yards' files out past the streamed
+  // radius before the first frame; the houses further out are built as their paving comes in during play (streamHouses
+  // builds a square only once it's read), the far city's blocks standing in for them till then
+  { const { x, z } = groundStreamCenter(); await loadDriveways(x, z, START_REACH); }
   // Match mapped parks to the survey before the blocks close
   // their pavilions in. Their actual frames go up with the tables.
   const furnitureBytes = await asset('data/street-furniture.json');
@@ -4202,6 +4206,9 @@ async function initApp() {
     if (!warmedUp) {
       warmedUp = true;
       markInit('firstFrame');
+      // (a mark for measuring what the page fetched before its first frame: Assets/Tools/first-frame-bytes.mjs)
+      performance.mark('first-frame');
+      firstFrameDrawn();
       // The loading screen stays up until the GPU has got through the first frame (and the pipelines its warm-up
       // compiled), i.e. until the city is actually on screen
       const device = renderer.backend.device;

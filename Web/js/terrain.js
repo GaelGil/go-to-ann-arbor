@@ -25,6 +25,7 @@ import { carveCascades, cascadeDepth, cascadeLevel, cascadeCrossing } from './ca
 import { baseHeight, digAt, levelAt, onDeck, BUCKET, bucketKey, drapeLayer, CORE_SOURCE, coreHeight, inCore, splitsOf, CORE_FLOOR } from './ground-core.js';
 import { LIFT } from './ground-lifts.js';
 import { TIER, XBOX } from './device-tier.js';
+import { unpackGrid, magicOf } from './packed-data.js';
 
 let grid = null; // { x0, z0, step, cols, rows, heights: Float32Array }
 
@@ -32,7 +33,7 @@ let grid = null; // { x0, z0, step, cols, rows, heights: Float32Array }
 // read once; the parts of the city built on them name what this returns as one of their inputs.
 async function loadTerrain(url = './data/elevation.bin.gz') {
   grid = await hot(import.meta).keep('heightsAndRiver', () => readHeights(url),
-    { from: [url.replace(/^\.\//, ''), 'js/baker-commons.js', 'js/cascades.js', 'js/rail-profile.js', 'data/river.bin.gz', 'data/ground.bin.gz', 'js/ground-core.js', 'js/device-tier.js', 'js/overpass-data.js'] });
+    { from: [url.replace(/^\.\//, ''), 'js/baker-commons.js', 'js/cascades.js', 'js/rail-profile.js', 'data/river.bin.gz', 'data/ground.bin.gz', 'js/ground-core.js', 'js/device-tier.js', 'js/overpass-data.js', 'js/packed-data.js'] });
   return grid;
 }
 
@@ -50,10 +51,12 @@ async function unzipped(url) {
 async function readHeights(url) {
   try {
     const bytes = await unzipped(url);
-    if (new TextDecoder().decode(new Uint8Array(bytes, 0, 4)) !== 'ELV2') throw new Error('unknown format');
+    // (ELV3: the same packed, js/packed-data.js; ELV2 as build-annarbor.py writes it)
+    const magic = magicOf(bytes);
+    if (magic !== 'ELV2' && magic !== 'ELV3') throw new Error('unknown format');
     // lo: the lowest height (under the base, down the river east of town), which they're stored up from
     const [x0, z0, step, cols, rows, lo] = new Float32Array(bytes, 4, 6);
-    const centimetres = new Uint16Array(bytes, 28, cols * rows);
+    const centimetres = magic === 'ELV3' ? unpackGrid(bytes, 28, cols, rows) : new Uint16Array(bytes, 28, cols * rows);
     const heights = new Float32Array(cols * rows);
     for (let i = 0; i < heights.length; i++) heights[i] = centimetres[i] / 100 + lo;
     console.log(`[terrain] ${cols} × ${rows} heights at ${step} m`);
@@ -153,10 +156,18 @@ async function readCore(g, url) {
   try {
     const began = performance.now();
     const bytes = await unzipped(url);
-    if (new TextDecoder().decode(new Uint8Array(bytes, 0, 4)) !== 'GRD1') throw new Error('unknown format');
+    // (GRD2: the heights packed, js/packed-data.js; GRD1, as build-ground.py writes it, each less the one before)
+    const magic = magicOf(bytes);
+    if (magic !== 'GRD1' && magic !== 'GRD2') throw new Error('unknown format');
     const [x0, z0, step, n] = new Float32Array(bytes, 4, 4);
-    const size = Math.round(n), delta = new Int16Array(bytes, 20, size * size), heights = new Float32Array(size * size);
-    for (let i = 0, run = 0; i < heights.length; i++) { run += delta[i]; heights[i] = run / 100; }
+    const size = Math.round(n), heights = new Float32Array(size * size);
+    if (magic === 'GRD2') {
+      const cm = unpackGrid(bytes, 20, size, size);
+      for (let i = 0; i < heights.length; i++) heights[i] = cm[i] / 100;
+    } else {
+      const delta = new Int16Array(bytes, 20, size * size);
+      for (let i = 0, run = 0; i < heights.length; i++) { run += delta[i]; heights[i] = run / 100; }
+    }
     const fine = { x0, z0, step, cols: size, rows: size, heights };
     gradeBakerLot(fine);
     digBowl(fine);
@@ -195,11 +206,13 @@ async function readCore(g, url) {
 async function readRiver(g, url) {
   try {
     const bytes = await unzipped(url);
-    if (new TextDecoder().decode(new Uint8Array(bytes, 0, 4)) !== 'RIV1') throw new Error('unknown format');
+    // (RIV2: the water's level packed, js/packed-data.js; RIV1 as build-annarbor.py writes it)
+    const magic = magicOf(bytes);
+    if (magic !== 'RIV1' && magic !== 'RIV2') throw new Error('unknown format');
     const [dx0, dz0, dstep, dcols, drows, lx0, lz0, lstep, lcols, lrows] = new Float32Array(bytes, 4, 10);
     const n = dcols * drows;
     const dig = new Uint8Array(bytes, 44, n);
-    const cm = new Int16Array(bytes, 44 + n + (n % 2), lcols * lrows); // under the base east of town
+    const at = 44 + n + (n % 2), cm = magic === 'RIV2' ? unpackGrid(bytes, at, lcols, lrows) : new Int16Array(bytes, at, lcols * lrows); // under the base east of town
     const level = new Float32Array(cm.length);
     for (let i = 0; i < cm.length; i++) level[i] = cm[i] / 100;
     const r = { dx0, dz0, dstep, dcols, drows, dig, lx0, lz0, lstep, lcols, lrows, level, bridges: [], buckets: new Map() };
@@ -2377,10 +2390,15 @@ function streamFromSquares(part, { name, key, squares, make, look, tolerance = 0
   stream.layers.push(layer);
   return layer;
 }
-// Draws a part's streamed layers near the player now, before the part is shown
+// Draws a part's streamed layers near the player now, before the part is shown. A layer made from files (the yards'
+// squares: streamFromSquares) only within START_REACH, so a slow connection doesn't wait on squares out to the whole
+// radius before the first frame: the rest come in as the player plays (updateGroundStreaming), the ground under the
+// city showing there until they do. (main.js reads the houses' paving as far before the first frame too.)
+export const START_REACH = 600;
 function streamNear(layers) {
   if (layers.length) forgetOldTiles(layers[0].part, layers.map((layer) => layer.key));
-  return buildTiles(wantedTiles(stream.x, stream.z, layers), true);
+  const near = wantedTiles(stream.x, stream.z, layers).filter(([layer, k]) => !layer.make || tileDistance(k, stream.x, stream.z) < START_REACH);
+  return buildTiles(near, true);
 }
 
 // The tiles wanted near (x, z) and not drawn, nearest first, as [layer, tile key]

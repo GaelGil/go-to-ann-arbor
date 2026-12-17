@@ -6,6 +6,9 @@
   <title>Go To Ann Arbor</title>
   <link rel="icon" href="data:," />
   <meta name="description" content="A 3D drive, ride, walk and fly around Ann Arbor, Michigan, built from its real streets, buildings, trees and hills. Remixed from Mr.doob's Slop New York." />
+  <!-- every file the page fetches kept in its resource timings (250 by default; it fetches about 500), so what it
+       fetched before its first frame can be counted (Assets/Tools/first-frame-bytes.mjs) -->
+  <script>performance.setResourceTimingBufferSize && performance.setResourceTimingBufferSize(4000);</script>
   <!-- Lamp's building blocks for the page (LampAI, LampStore, LampNative). -->
   <script src="lamp.js"></script>
   <!-- Page modules resolve the names in the ./ scope. Lamp rewrites live edits
@@ -191,6 +194,9 @@
         const j = Math.floor(Math.random() * (i + 1));
         [slides[i], slides[j]] = [slides[j], slides[i]];
       }
+      // (four of them a start, shown round and round: over a slow connection a long load fetched a new picture, about
+      // 200 KB, every six seconds alongside the city's own files; these four come from the browser's cache again)
+      slides.length = Math.min(slides.length, 4);
 
       const slots = [0, 1].map(() => {
         const img = document.createElement('img');
@@ -600,7 +606,7 @@
 
     <div class="fullmap-header">
       <div class="panel fullmap-title">
-        <img class="mta-bullet app-logo" src="img/app-icon.png" alt="" aria-hidden="true">
+        <img class="mta-bullet app-logo" src="img/app-logo.png" alt="" aria-hidden="true">
         <div>
           <h2>Ann Arbor Street Atlas</h2>
           <p id="fullmap-player-info" class="fullmap-subtitle"></p>

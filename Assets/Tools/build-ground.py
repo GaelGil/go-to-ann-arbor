@@ -9,6 +9,8 @@
 # Run: .lamp/reference/venv/bin/python -I Assets/Tools/build-ground.py <app folder> [--out-suffix=-new]
 import glob, gzip, json, math, os, struct, sys
 import numpy as np
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from packed_data import plain, pack  # the game's packed files read as their plain formats, and packed again
 from PIL import Image
 
 ROOT = sys.argv[1]
@@ -29,7 +31,7 @@ SHOULDER = 6.0  # metres beyond that to where the ground is its own again
 LEVEL = WALK + STEP
 
 # --- The 10 m heights there are now (ELV2), for what the 1 m squares don't cover and for the base they're measured from
-eb = gzip.open(os.path.join(DATA, 'elevation.bin.gz')).read()
+eb = plain(os.path.join(DATA, 'elevation.bin.gz'))
 ex0, ez0, estep, ecols, erows, LO = struct.unpack('<6f', eb[4:28])  # LO: the lowest height, from which they're stored
 ecols, erows = int(ecols), int(erows)
 E = np.frombuffer(eb, '<u2', ecols * erows, 28).reshape(erows, ecols).astype(np.float64) / 100.0 + LO
@@ -161,7 +163,7 @@ def building_cells():
 
 
 BUILT = building_cells()
-river = gzip.open(os.path.join(DATA, 'river.bin.gz')).read()
+river = plain(os.path.join(DATA, 'river.bin.gz'))
 rdx0, rdz0, rdstep, rdcols, rdrows = struct.unpack('<5f', river[4:24])
 rdcols, rdrows = int(rdcols), int(rdrows)
 dig = np.frombuffer(river, np.uint8, rdcols * rdrows, 44).reshape(rdrows, rdcols)
@@ -480,3 +482,6 @@ body = river[:44 + n + (n % 2)]
 with gzip.open(os.path.join(DATA, f'river{SUFFIX}.bin.gz'), 'wb', 9) as f:
     f.write(body + np.round(lvl * 100).astype('<i2').tobytes())
 print('river levels', lcols, 'x', lrows, os.path.getsize(os.path.join(DATA, f'river{SUFFIX}.bin.gz')) // 1024, 'KB')
+
+# packed for the game's download (pack-map-data.mjs)
+pack()
