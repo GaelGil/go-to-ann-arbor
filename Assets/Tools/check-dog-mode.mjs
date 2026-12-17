@@ -374,7 +374,7 @@ for (const breed of breeds) {
 
 // A scent mark lives in the alpha channel and survives more steps than
 // the rolling footprint buffer can retain. It must fade and be reusable.
-const { soleField, STRIDE_MAP } = await import('../../Web/js/sole-field.js');
+const { soleField, STRIDE_MAP, SPAN, PAW_SPAN } = await import('../../Web/js/sole-field.js');
 const field = soleField();
 const pixels = new Uint8Array(STRIDE_MAP*STRIDE_MAP*4);
 function center(now) {
@@ -386,7 +386,7 @@ function center(now) {
 const mark = { px: 0, pz: 0, yaw: 0, contact: 1, yellow: true };
 assert.ok(field.add(mark,1));
 const paw = { px: 0, pz: 0, yaw: 0, contact: 1, paw: true, side: 1 };
-for (let i = 0; i < 220; i++) {
+for (let i = 0; i < 620; i++) {
   paw.px = (i%4)*.1;
   assert.ok(field.add(paw,1));
 }
@@ -398,6 +398,57 @@ assert.ok(fading > 0 && fading < fresh);
 assert.equal(center(80),0);
 assert.ok(field.add(mark,1));
 assert.equal(center(81), fresh);
+
+// A dog 12 metres ahead of the walker leaves a trail before we arrive.
+// The distant channel must agree with real paw positions, stay put when
+// the field moves and never contaminate a shoe, a landing or a scent.
+{
+  const field = soleField(), x = 3907.125, z = 5700.125;
+  const a = { px: x, pz: z, yaw: 0, contact: 1, paw: true, side: 1 };
+  const pixel = (cx, cz, span, channel) => {
+    const u = Math.floor((x - cx) * STRIDE_MAP / span + STRIDE_MAP / 2);
+    const v = Math.floor((z - cz + .01) * STRIDE_MAP / span + STRIDE_MAP / 2);
+    return pixels[(v * STRIDE_MAP + u) * 4 + channel];
+  };
+  field.advance(3);
+  assert.ok(field.add(a, .88));
+  assert.ok(!field.add(a, .88), 'planted paws stay put');
+  assert.ok(field.near({x: 3907, z: 5712}) && field.hasPaws);
+  assert.ok(!field.near({x: 3907, z: 5750}));
+  let pressure;
+  for (const cz of [5712, 5709, 5700]) {
+    pixels.fill(0);
+    field.paint(pixels, 0, 3907, cz);
+    const p = pixel(3907, cz, PAW_SPAN, 2);
+    assert.ok(p > 120);
+    assert.equal(p, pressure ?? p);
+    pressure = p;
+    if (cz === 5700) assert.ok(pixel(3907, cz, SPAN, 0) > 100);
+    else for (let k = 0; k < pixels.length; k += 4) assert.equal(pixels[k] | pixels[k+1] | pixels[k+3], 0);
+  }
+  field.advance(85);
+  assert.ok(!field.near({x, z}) && !field.hasPaws);
+}
+
+// The phone tier uses the same planted paws even before choosing a dog.
+{
+  const { simplePawPrints } = await import('../../Web/js/snow-prints.js');
+  const scene = new THREE.Scene(), cover = { value: 1 };
+  const prints = simplePawPrints(scene, cover, () => 0);
+  const rig = { yaw: 0, breed: { scale: .88 }, show: true, range: 12,
+    paws: Array.from({length: 4}, () => ({ plant: true, p: { x: 12, y: 0, z: 0 } })) };
+  const cm = { activeMode: 'person', dog: { friends: { pack: [rig] }, stain: { pending: false } } };
+  const mesh = scene.getObjectByName('Paw prints');
+  prints.update(cm, [], {x: 0,z: 0}, 0);
+  assert.ok(mesh.visible && mesh.count === 4);
+  for (const f of rig.paws) f.plant = false;
+  prints.update(cm, [], {x: 11,z: 0}, 1);
+  assert.equal(mesh.count, 20, 'toe detail only when close');
+  cover.value = 0;
+  prints.update(cm, [], {x: 11,z: 0}, 1.1);
+  assert.ok(!mesh.visible);
+  prints.dispose();
+}
 
 // A passerby can stop, reach the crown of a small or large dog, then
 // continue. Use the actual pedestrian and dog poses, including head turns.

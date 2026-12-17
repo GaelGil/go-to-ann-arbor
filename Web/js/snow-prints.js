@@ -1,8 +1,8 @@
 import * as THREE from 'three/webgpu';
-import { Fn, If, floor, fract, mix, texture, vec2, vec3, vec4 } from 'three/tsl';
+import { Fn, If, abs, floor, fract, length, max, mix, smoothstep, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
 import { hot } from '../lamp-game.js';
-import { localSurface, moveSurface, sampleSurface } from './local-surface.js';
-import { soleField, STRIDE_MAP, SPAN } from './sole-field.js';
+import { localSurface, moveSurface } from './local-surface.js';
+import { soleField, STRIDE_MAP, SPAN, PAW_SPAN, PRESSURE } from './sole-field.js';
 
 // No texture or tracking work until snow actually coats the ground.
 // Keep the binding for the lifetime of snow-dressed materials.
@@ -25,23 +25,43 @@ const tread = Fn(([uv, fade]) => {
     out.assign(mix(mix(read(lo.x, lo.y), read(hi.x, lo.y), b.x),
       mix(read(lo.x, hi.y), read(hi.x, hi.y), b.x), b.y));
   });
-  // A normal tread can already reach 1. Store impact separately so
-  // the deeper grooves survive filtering without clipping the tread.
-  return vec3(out.r.add(out.b.mul(.58)), out.g, out.a);
+  return vec3(out.r.mul(PRESSURE), out.g, out.a);
 });
 
 export function printsAt(p) {
   state.patch ??= localSurface('Footprints in fresh snow', STRIDE_MAP);
-  return sampleSurface(state.patch, p, SPAN, SPAN * .40, SPAN * .49, tread);
+  if (!state.patch) return null;
+  const patch = state.patch;
+  patch.focus ??= uniform(new THREE.Vector3(1e5, 1e5, 0));
+  return Fn(() => {
+    // Both scales snap to whole texels. Fade about the moving player,
+    // independent of the metre grid on which the texture is refreshed.
+    const xy = p.sub(patch.center);
+    const offset = abs(p.sub(patch.focus.xy));
+    const range = max(offset.x, offset.y);
+    // A fast turn or teleport can outrun one upload. Never read past
+    // the last painted edge, where clamped texels would leave streaks.
+    const edge = max(abs(xy.x), abs(xy.y));
+    const close = smoothstep(3.1, 4.15, max(range, edge.sub(.5))).oneMinus();
+    const fine = tread(xy.div(SPAN).add(.5), close).mul(close);
+    const mark = fine.toVar();
+    const wide = smoothstep(13, 18, max(length(offset), edge)).oneMinus().mul(close.oneMinus()).mul(patch.focus.z);
+    If(wide.greaterThan(0), () => {
+      mark.x.addAssign(texture(patch.map, xy.div(PAW_SPAN).add(.5)).level(0).b.mul(wide));
+    });
+    return mark;
+  })();
 }
 
 export function createSnowPrints() {
-  let trails, raster, eye, lastUpload = -1, active = false;
+  let trails, raster, eye, lastUpload = -1, active = false, visible = false;
   function clear() {
     if (!trails) return;
     state.patch.center.value.set(1e5, 1e5);
+    state.patch.focus.value.set(1e5, 1e5, 0);
     trails = raster = null;
-    active = false;
+    active = visible = false;
+    lastUpload = -1;
   }
   function start() {
     trails = soleField();
@@ -51,7 +71,7 @@ export function createSnowPrints() {
     });
   }
   function inside(foot, center) {
-    return Math.max(Math.abs(foot.px - center.x), Math.abs(foot.pz - center.z)) < SPAN;
+    return Math.max(Math.abs(foot.px - center.x), Math.abs(foot.pz - center.z)) < (foot.paw ? 22 : SPAN);
   }
   function stamp(foot, scale, y, impact = 0) {
     // Only on the terrain, never from an upper level onto the ground
@@ -73,14 +93,17 @@ export function createSnowPrints() {
     },
     stamp,
     end(now) {
-      if (!active || now - lastUpload < 1 / 15) return;
-      // In a car or in flight, don't upload a blank field every metre.
-      if (!trails.near(eye)) {
-        state.patch.center.value.set(1e5, 1e5);
-        return;
+      if (!active) return;
+      const { center, focus } = state.patch;
+      if (now - lastUpload >= 1 / 15) {
+        // In a car or in flight, don't upload a blank field every metre.
+        visible = trails.near(eye);
+        if (visible) raster.update(eye);
+        else center.value.set(1e5, 1e5);
+        lastUpload = now;
       }
-      raster.update(eye);
-      lastUpload = now;
+      if (visible) focus.value.set(eye.x, eye.z, trails.hasPaws ? 1 : 0);
+      else focus.value.set(1e5, 1e5, 0);
     },
     dispose: clear
   };
@@ -90,7 +113,7 @@ export function createSnowPrints() {
 // feathered disc across all four paws, toe pads and the patch by a
 // hydrant. No new render target, sampler or material per imprint.
 export function simplePawPrints(scene, cover, ground) {
-  const cap = 72, count = cap*5+3;
+  const own = 84, cap = own + 208, count = cap*5+3;
   const geo = new THREE.CircleGeometry(1,12).rotateX(-Math.PI/2);
   const rgba = new Float32Array(geo.attributes.position.count*4).fill(1);
   for (let i = 7; i < rgba.length; i += 4) rgba[i] = 0;
@@ -107,7 +130,7 @@ export function simplePawPrints(scene, cover, ground) {
   scene.add(mesh);
   const m = new THREE.Matrix4();
   const marks = Array.from({length:cap+1}, () => ({until:-1}));
-  let index = 0, next = 0, end = 0;
+  let index = 0, other = own, next = 0, end = 0;
   function set(mark,x,y,z,a,s,now) {
     mark.x = x; mark.y = y+.016; mark.z = z;
     mark.sn = Math.sin(a); mark.cs = Math.cos(a);
@@ -122,6 +145,15 @@ export function simplePawPrints(scene, cover, ground) {
     mesh.setColorAt(mesh.count,color);
     mesh.setMatrixAt(mesh.count++,m);
   }
+  function paws(r, player, now) {
+    for (let i = 0; i < 4; i++) {
+      const f = r.paws[i], p = f.p;
+      if (!f.plant || Math.abs(ground(p.x,p.z)-p.y) > .31) continue;
+      set(marks[player ? index : other],p.x,p.y,p.z,r.yaw,r.breed.scale,now);
+      if (player) index = (index + 1) % own;
+      else if (++other === cap) other = own;
+    }
+  }
   function update(cm,people,eye,now) {
     const d = cm.dog, active = cm.activeMode === 'dog';
     if (cover.value < .15) {
@@ -133,17 +165,17 @@ export function simplePawPrints(scene, cover, ground) {
     }
     if (active && !d.airborne && !d.swim) {
       const r = d.rig;
-      for (let i = 0; i < 4; i++) {
-        const f = r.paws[i], p = f.p;
-        if (!f.plant || Math.abs(ground(p.x,p.z)-p.y) > .31) continue;
-        set(marks[index],p.x,p.y,p.z,r.yaw,r.breed.scale,now);
-        index = (index+1)%cap;
-      }
+      paws(r, true, now);
       const q = d.stain;
       if (q.pending) {
         q.pending = false;
         set(marks[cap],q.px,q.py,q.pz,q.yaw,1.07+.35*r.breed.scale,now);
       }
+    }
+    const pack = d?.friends?.pack;
+    if (pack) for (let i = 0; i < pack.length; i++) {
+      const r = pack[i];
+      if (r !== d.friends.away && r.show && r.range < 22) paws(r, false, now);
     }
     if (now >= end) { mesh.visible = false; return; }
     if (now < next) return;
@@ -151,12 +183,16 @@ export function simplePawPrints(scene, cover, ground) {
     mesh.count = 0;
     for (let i = 0; i <= cap; i++) {
       const a = marks[i];
-      if (a.until <= now || (eye.x-a.x)**2 + (eye.z-a.z)**2 > 196) continue;
-      const k = Math.min(1,(a.until-now)*.3);
+      if (a.until <= now) continue;
+      const distance = Math.hypot(eye.x - a.x, eye.z - a.z);
+      if (distance >= 20) continue;
+      const k = Math.min(1,(a.until-now)*.3,(20-distance)/5);
       if (i === cap) {
         disc(a,0,0,.18,.235,k,gold);
         disc(a,-.08,.06,.092,.113,k,gold);
         disc(a,.048,-.082,.106,.13,k,gold);
+      } else if (distance > 6) {
+        disc(a,0,.032,.079,.092,k,gray);
       } else {
         disc(a,0,.007,.042,.037,k,gray);
         for (let side = -1; side <= 1; side += 2) {

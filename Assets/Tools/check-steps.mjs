@@ -6,7 +6,7 @@ const { PersonRig, PERSON_BONES: B } = await import('../../Web/js/pedestrians.js
 const { ThirdPersonControllerManager } = await import('../../Web/js/controllers.js');
 const { stairSpeed } = await import('../../Web/js/step-contact.js');
 const { createShoeContacts } = await import('../../Web/js/shoe-contact.js');
-const { soleField, STRIDE_MAP } = await import('../../Web/js/sole-field.js');
+const { soleField, STRIDE_MAP, PRESSURE } = await import('../../Web/js/sole-field.js');
 const { entryTop, entryStair, onEntryStair, setEntrySolids } = await import('../../Web/js/houses.js');
 globalThis.__menorahWatch?.unref();
 
@@ -188,9 +188,9 @@ function jump(fps, speed) {
   // Check for extra pressure at the landing site in the actual tread map.
   snow.fill(0);
   field.paint(snow, 0, 0, position.z);
-  let impact = 0;
-  for (let k = 2; k < snow.length; k += 4) impact += snow[k];
-  assert.ok(impact > 0);
+  let peak = 0;
+  for (let k = 0; k < snow.length; k += 4) peak = Math.max(peak, snow[k]);
+  assert.ok(peak > Math.round(255 / PRESSURE), 'a landing is deeper than a normal step');
   field.advance(80);
   assert.equal(field.near(position), false, 'the landing fades away with ordinary steps');
   rig.update(dt, 0, position.z + speed * dt, 0, floor);
