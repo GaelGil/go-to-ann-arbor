@@ -1,5 +1,6 @@
 import { signalPhase, walkSignal } from './city-config.js';
 import { groundHeight } from './terrain.js';
+import { inlineFourBike } from './gearbox.js';
 
 // Lamp: how high something is above the ground under it (terrain.js)
 const aboveGround = (p) => p.y - groundHeight(p.x, p.z);
@@ -212,12 +213,14 @@ class CityAudioSources {
         // train's locomotive, its revs by the throttle's notch, not its speed (a diesel-electric's engine turns a generator)
         // the player's own car by the kind they're in
         // (the sport bike an inline four of its own, not the twin of the other motorbikes)
-        const sportbike = entity === this.controllers.entities.car && this.controllers.carLook?.kind === 'sportbike';
+        const sportbike = entity === this.controllers.entities.car && inlineFourBike(this.controllers.carLook?.kind);
         const kind = entity.type === 'car' ? (entity.bike ? (entity.quiet ? 'cyclist' : sportbike ? 'inline4' : 'moto') : entity.machine || entity.rig === 'semi' || entity.train ? 'truck'
           : ownCarVoice(entity === this.controllers.entities.car ? this.controllers.carLook?.kind : null)) : motorboat ? 'moto' : entity.type;
         const helicopter = kind === 'helicopter';
         const verticalSpeed = player && helicopter ? helicopterVerticalSpeed(entity) : 0;
-        const load = player ? helicopter ? helicopterLoad(entity, keys, verticalSpeed) : driveLoad(keys, entity.speed, kind === 'cyclist') : 0;
+        // Level pedals leave the rear hub freewheeling until the BMX touches down.
+        const coasting = entity.bmx && (entity.airborne || entity.bmx.load);
+        const load = player && !coasting ? helicopter ? helicopterLoad(entity, keys, verticalSpeed) : driveLoad(keys, entity.speed, kind === 'cyclist') : 0;
         const gain = player ? 1 : helicopter ? 0.22 : 0.5;
         const range = helicopter ? (player ? 500 : 200) : 160;
         // a motorbike is a voice of its own (the sound of a car the player had doesn't carry over)

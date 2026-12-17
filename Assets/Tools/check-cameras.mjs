@@ -76,5 +76,28 @@ tick(.5, 9.8);
 assert(!cs.jumpCam);
 cs.setCameraPreset('action', true); // previous save
 assert.equal(cs.activePresetId, 'chase');
+// Helmet view cuts out for a spin, even from rest. A hop keeps the
+// rider's eye and neither trick should produce the big-jump scoreboard.
+delete car.cockpit;
+car.bike = car.quiet = true;
+car.riderMesh = { visible: true, position: eye.clone() };
+car.bmx = { spinning: false };
+for (const speed of [0, 6]) {
+  car.speed = speed;
+  cs.setCameraPreset('pov', true);
+  tick();
+  tick(.21, 4.2);
+  assert(!cs.jumpCam && cm.viewInside);
+  tick();
+  car.bmx.spinning = true;
+  tick(.04, 4.2);
+  assert(cs.jumpCam?.trick && !cm.viewInside);
+  assert(cs.camera.position.toArray().every(Number.isFinite));
+  car.bmx.spinning = false;
+  for (let i = 0; i < 16; i++) tick();
+  assert(!cs.jumpCam && cm.viewInside);
+  assert.equal(cs.activePresetId, 'pov');
+  assert.equal(stats.length, 2);
+}
 cs.release();
-console.log('Passed camera controls, small hops, cinematic jumps, both landings and saved views');
+console.log('Passed camera controls, small hops, cinematic jumps, both landings, saved views and BMX tricks');

@@ -649,12 +649,12 @@ class CityAudioSystem {
       { intensity: 0.7 + Math.random() * 0.3, rowdy: car.popRowdy, priority: true });
     }
     this.lastPops = pops;
-    // a motorbike's front coming down from a wheelie (controllers.js wheelie counts them in `thumps`)
+    // A wheelie coming down or the BMX landing a jump.
     const thumps = car.thumps || 0;
     if (thumps > this.lastThumps && this.ready && this.enabled && this.haveListener
       && this.context?.state === 'running' && !document.hidden) {
       this.emit('thud', { id: car, x: car.position.x, y: car.position.y + 0.3, z: car.position.z, seed: ++this.collisionSequence },
-        { intensity: 0.35, priority: true });
+        { intensity: car.bmx ? .24 : .35, bmx: !!car.bmx, priority: true });
     }
     this.lastThumps = thumps;
   }

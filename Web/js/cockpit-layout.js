@@ -54,8 +54,24 @@ export function brakeMotion() {
   };
 }
 
-// Let the rim slide through the fingers near either lock. The two
-// grips travel in the steering column's plane, including its rake.
+// The tire angle is a control input, not a motion the driver's wrists can follow
+// directly. Map it to the driver's reach and follow it with a critically damped
+// spring. Its closed form keeps a tap the same length at 30 and 120 fps.
+export function steeringMotion() {
+  let angle = 0, velocity = 0;
+  return (active, steer, dt) => {
+    if (!active) { velocity = 0; return angle = 0; }
+    const target = -.5 * Math.tanh(2.75 * (steer || 0));
+    const rate = Math.abs(target) < Math.abs(angle) ? 14 : 10;
+    const delta = angle - target, slope = velocity + rate * delta;
+    const decay = Math.exp(-rate * dt);
+    angle = target + (delta + slope * dt) * decay;
+    velocity = (velocity - rate * slope * dt) * decay;
+    return angle;
+  };
+}
+
+// Both grips travel with the rim in the steering column's plane, including its rake.
 export function seatedDriver({ seat, wheel, floor, low, brake }) {
   const sn = Math.sin(wheel.tilt), cs = Math.cos(wheel.tilt);
   const pose = {

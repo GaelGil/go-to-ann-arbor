@@ -1,5 +1,5 @@
 import { XBOX, TIER } from './device-tier.js';
-import { CAR_RATIOS, BUS_RATIOS, FAST_RATIOS, newGearState, shiftGear, engineRPM } from './gearbox.js';
+import { CAR_RATIOS, BUS_RATIOS, FAST_RATIOS, BIKE_RATIOS, BIKE_IDLE, newGearState, shiftGear, engineRPM } from './gearbox.js';
 // Shared procedural audio and continuously running, mono vehicle voices. Spatial placement and overall mixing
 // belong to the caller; every source and processing node created by a voice is released by dispose().
 
@@ -405,7 +405,7 @@ export function createMotorVoice(context, resources, kind, output) {
     const suv = kind === 'suv' || v8;
     const sound = resources.combustion[truck ? 'bus' : kind];
     const bankRatio = sound.highExhaust.duration / sound.exhaust.duration;
-    const idle = truck ? 560 : bus ? 620 : v8 ? 680 : suv ? 710 : kind === 'moto' || inline4 ? 1050 : exotic ? 700 : turbo || na4 ? 820 : 780;
+    const idle = truck ? 560 : bus ? 620 : v8 ? 680 : suv ? 710 : inline4 ? BIKE_IDLE : kind === 'moto' ? 1050 : exotic ? 700 : turbo || na4 ? 820 : 780;
     // the exotic revs on a little past where the gearbox's dial stops (its revs worked out as a sedan's, then raised a
     // tenth: any more and it screams thin rather than sings)
     const revs = exotic ? 1.1 : 1;
@@ -451,7 +451,7 @@ export function createMotorVoice(context, resources, kind, output) {
         chirp.frequency.exponentialRampToValueAtTime(1900 * doppler, now + 0.09);
       };
     }
-    const ratios = bus ? BUS_RATIOS : v8 || exotic ? FAST_RATIOS : CAR_RATIOS;
+    const ratios = bus ? BUS_RATIOS : inline4 ? BIKE_RATIOS : v8 || exotic ? FAST_RATIOS : CAR_RATIOS;
     const box = newGearState();
     let rpm = idle, throttle = 0, previousTime = -1;
     const exhaust = loop(sound.exhaust);
@@ -523,7 +523,7 @@ export function createMotorVoice(context, resources, kind, output) {
       lowBankLevel(Math.cos(blend * Math.PI / 2), now);
       highBankLevel(Math.sin(blend * Math.PI / 2), now);
       mechanicalRate(rpm / sound.referenceRPM * pitch, now);
-      const cutoff = (bus ? 480 : 650) + rpm * (exotic ? 0.3 : v8 ? 0.2 : na4 || inline4 ? 0.27 : 0.24);
+      const cutoff = (bus ? 480 : 650) + rpm * (exotic ? 0.3 : v8 ? 0.2 : inline4 ? 0.20 : na4 ? 0.27 : 0.24);
       const exhaustIdle = (truck ? 0.2 : bus ? 0.16 : suv ? 0.13 : 0.11) * loud;
       const mechanicalIdle = truck ? 0.16 : bus ? 0.10 : 0.03;
       if (upshift) {

@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { log } from '../lamp-game.js';
 import { asset } from './city-asset.js';
 import { groundHeight } from './terrain.js';
+import { createSkateConcrete } from './tsl-materials.js';
 import { LIFT } from './ground-lifts.js';
 
 // Lamp: the Ann Arbor Skatepark in Veterans Memorial Park (data/skate-park.json, Assets/Tools/build-skate-park.py),
@@ -16,13 +17,13 @@ const STEP = 0.35, BASE = LIFT.lawn + 0.03;
 const LIP = 1.15, DECK = 0.4, WALL = 2.8, BANK = 2.6; // the quarter pipes round the edge: height, flat deck, transition, the bank outside
 const BOWL_H = 1.9, BOWL_WALL = 3.4, BOWL_DECK = 1.4, BOWL_BANK = 3;
 const curve = (t) => Math.pow(Math.min(1, Math.max(0, t)), 2.2);
-const hash = (x, z) => { const s = Math.sin(x * 12.9898 + z * 78.233) * 43758.5453; return s - Math.floor(s); };
+const FUN_BANK = 2.3;
 
 function createSkatePark(group, data) {
   group.name = 'SkatePark';
   const O = data?.outline || [];
   const n = O.length / 2;
-  if (n < 4) return { top: () => -Infinity, count: 0 };
+  if (n < 4) return { top: () => -Infinity, keepOut: () => false, count: 0 };
   // inside distance: positive within the outline, negative outside
   const sdist = (x, z) => {
     let d = Infinity, inside = false;
@@ -87,20 +88,21 @@ function createSkatePark(group, data) {
   };
 
   // the surface over (x, z) above the ground, from its inside distance s; null off the park
+  const st = [], profile = [];
   const surface = (x, z, s) => {
     if (s < -BANK) return null;
     let f = s < 0 ? LIP * (1 + s / BANK) : s < DECK ? LIP : LIP * curve(1 - (s - DECK) / WALL);
+    const r = bowl ? Math.hypot(x - bowl.x, z - bowl.z) : 99;
     if (bowl) {
-      const r = Math.hypot(x - bowl.x, z - bowl.z);
       const b = r < floorR ? 0 : r < R ? BOWL_H * curve((r - floorR) / (R - floorR)) : r < R + BOWL_DECK ? BOWL_H : BOWL_H * Math.max(0, 1 - (r - R - BOWL_DECK) / BOWL_BANK);
-      // inside the bowl it's the bowl's, round its rim the higher of the two
       f = r < R ? b : Math.max(f, b);
     }
-    if (fun) {
-      const dx = x - fun.x, dz = z - fun.z, a = Math.abs(dx * tx + dz * tz) - 1.6, c = Math.abs(dx * nx + dz * nz) - 1.3;
-      const p = 0.55 * Math.max(0, 1 - Math.max(a, c, 0) / 2.3);
-      f = Math.max(f, p);
-    }
+    const dx = x - (fun?.x ?? cx), dz = z - (fun?.z ?? cz);
+    const u = dx * tx + dz * tz, v = dx * nx + dz * nz;
+    const edge = fun ? Math.max(Math.abs(u) - 1.6, Math.abs(v) - 1.3) : 99;
+    f = Math.max(f, 0.55 * Math.max(0, 1 - Math.max(edge, 0) / FUN_BANK));
+    st.push(u, v);
+    profile.push(R - r, s - DECK, edge, f);
     return f;
   };
 
@@ -119,18 +121,14 @@ function createSkatePark(group, data) {
 
   // the surface's mesh: a vertex at each sample on the park, a cell where all four are
   const index = new Int32Array(cols * rows).fill(-1);
-  const pos = [], colr = [], idx = [];
-  const ground = new Float32Array(cols * rows);
+  const pos = [], idx = [];
   for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
     const k = j * cols + i;
     if (Number.isNaN(F[k])) continue;
     const x = x0 + i * STEP, z = z0 + j * STEP, g = groundHeight(x, z);
-    ground[k] = g;
     index[k] = pos.length / 3;
     pos.push(x, g + BASE + F[k], z);
     // concrete, a little mottled, darker where it's worn in the bowl's floor and the run's bottom
-    const v = 0.6 + hash(x, z) * 0.05 - (F[k] < 0.05 ? 0.04 : 0);
-    colr.push(v, v * 0.985, v * 0.955);
   }
   for (let j = 0; j + 1 < rows; j++) for (let i = 0; i + 1 < cols; i++) {
     const a = index[j * cols + i], b = index[j * cols + i + 1], c = index[(j + 1) * cols + i], d = index[(j + 1) * cols + i + 1];
@@ -139,11 +137,12 @@ function createSkatePark(group, data) {
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(colr, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(st, 2));
+  geo.setAttribute('skate', new THREE.Float32BufferAttribute(profile, 4));
   geo.setIndex(idx);
   geo.computeVertexNormals();
   geo.computeBoundingSphere();
-  const concrete = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.88 });
+  const concrete = createSkateConcrete(FUN_BANK);
   const surf = new THREE.Mesh(geo, concrete);
   surf.receiveShadow = true;
   surf.castShadow = true;
@@ -199,7 +198,7 @@ function createSkatePark(group, data) {
     for (const s of [-1, 1]) angles.push({ x: o.x + nx * s * (o.w / 2 - 0.02), y: o.y + o.h, z: o.z + nz * s * (o.w / 2 - 0.02), l: o.l });
   }
   const blockGeo = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
-  const blockMesh = new THREE.InstancedMesh(blockGeo, new THREE.MeshStandardNodeMaterial({ color: 0xa3a19b, roughness: 0.85 }), Math.max(1, blocks.length));
+  const blockMesh = new THREE.InstancedMesh(blockGeo, new THREE.MeshStandardNodeMaterial({ color: 0x6a6761, roughness: 0.85 }), Math.max(1, blocks.length));
   blocks.forEach((o, k) => blockMesh.setMatrixAt(k, m4.compose(v3.set(o.x, o.y - 0.3, o.z), q.setFromAxisAngle(up, yaw), sc.set(o.l, o.h + 0.3, o.w))));
   blockMesh.count = blocks.length;
   const angleMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.04, 0.05).translate(0, -0.02, 0), steel, Math.max(1, angles.length));
@@ -229,6 +228,12 @@ function createSkatePark(group, data) {
   log(`[skate park] ${data.name || 'skate park'}: ${idx.length / 3} triangles of concrete, bowl ${bowl ? `${(R * 2).toFixed(1)} m across` : 'none'}, ${boxes.length} blocks${rail ? ', a flat bar' : ''}, ${coping.length} lengths of coping`);
   return {
     count: 1,
+    // Use the mapped footprint including the outside of each bank. Do
+    // the polygon test only in this block of the city.
+    keepOut(x, z, radius = 0) {
+      const d = BANK + radius;
+      return x >= minX - d && x <= maxX + d && z >= minZ - d && z <= maxZ + d && sdist(x, z) >= -d;
+    },
     // the park's surface at (x, z) for walking, riding and driving on, else -Infinity
     top(x, z) {
       const fi = (x - x0) / STEP, fj = (z - z0) / STEP, i = Math.floor(fi), j = Math.floor(fj);

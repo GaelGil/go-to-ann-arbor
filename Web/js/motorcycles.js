@@ -1,10 +1,11 @@
 import * as THREE from 'three/webgpu';
 import {
   Fn, If, attribute, cameraPosition, color, dot, length, mix, normalWorldGeometry,
-  normalize, positionWorld, reflect, smoothstep, step, uniform, vec3
+  modelPosition, normalize, positionLocal, positionWorld, reflect, smoothstep, step, uniform, vec3
 } from 'three/tsl';
 import { localReflections, streetRadiance } from './street-reflections.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { instrumentCluster } from './gearbox.js';
 import { buildShell } from './helmets.js';
 import { cityUniforms } from './tsl-materials.js';
 
@@ -16,6 +17,8 @@ import { cityUniforms } from './tsl-materials.js';
 // Per kind: wheel radii, wheelbase, tyre widths and wheel style, where the headlight sits (for the beam), the traffic
 // sizes (as CAR_KINDS) and the paints they come in
 const MOTO_SPECS = {
+  superbike: { rf: .306, rr: .323, wb: 1.44, wf: .122, wr: .213, wheel: 'cast', headY: .856, mass: 266,
+    paints: [0xe62938, 0xffb410, 0x0a64cd], tips: [[-.075, .884, -.74, .36], [.075, .884, -.74, .36]], loan: true },
   sportbike: { rf: 0.31, rr: 0.31, wb: 1.4, wf: 0.12, wr: 0.19, wheel: 'cast', headY: 0.88, mass: 290, paints: [0x0a3fa8, 0xc8102e, 0x3a8d2f, 0xf2f2f2, 0x151515] },
   cruiser: { rf: 0.33, rr: 0.32, wb: 1.65, wf: 0.11, wr: 0.18, wheel: 'wire', headY: 0.98, mass: 380, paints: [0x111111, 0x6a0f12, 0x1d2f4a, 0xe8e2d0] },
   scooter: { rf: 0.21, rr: 0.21, wb: 1.3, wf: 0.1, wr: 0.12, wheel: 'disc', headY: 1.06, mass: 190, paints: [0x9fd3c7, 0xe8dcc0, 0xc8102e, 0x6fa8dc, 0xf2c14e] },
@@ -23,6 +26,8 @@ const MOTO_SPECS = {
   adventure: { rf: 0.38, rr: 0.35, wb: 1.55, wf: 0.1, wr: 0.15, wheel: 'wire', headY: 1.12, mass: 320, paints: [0xf28c00, 0xf4f4f4, 0x1a1a1a, 0x0b5ed7] },
   // quiet ones that keep to the curb side of the lane at a cyclist's pace (traffic's `curb`), the hoverboard's two
   // wheels side by side (`side` out from the middle)
+  bmx: { rf: .258, rr: .258, wb: .966, wf: .062, wr: .062, wheel: 'wire', headY: .68, mass: 88,
+    quiet: true, paints: [0x0eccc4], loan: true },
   bicycle: { rf: 0.34, rr: 0.34, wb: 1.04, wf: 0.035, wr: 0.035, wheel: 'wire', headY: 0.98, mass: 95, quiet: true, curbSpeed: 5.6, paints: [0x1f5fa8, 0x2f6b3a, 0xb22222, 0x111111, 0xd8d8d8, 0xe0a91c] },
   // a commuter e-bike: a bicycle with a battery on its down tube and a motor in the back hub, fenders and a rack,
   // quicker than a bicycle at the curb
@@ -292,6 +297,59 @@ function cycleFittings(b, s, electric) {
 }
 
 const MODELS = {
+  bmx(b, s) {
+    // A compact freestyle frame, 20-inch wheels, a crossbar, high
+    // grips and axle pegs. The saddle stays low to pull the frame up.
+    const f = s.wb / 2, r = s.rr, bb = [0, .29, -.072];
+    const seat = [0, .57, -.16], head = [0, .643, .33], lower = [0, .54, .37];
+    const satin = { metal: .71, rough: .41 }, rubber = { rough: .8 };
+    b.wheel(r, f, s.wf, 'wire', 0);
+    b.wheel(r, -f, s.wr, 'wire', 0);
+    b.tube(bb, seat, .016, 0xffffff, PAINT);
+    b.tube(bb, lower, .024, 0xffffff, PAINT);
+    b.tube(seat, head, .018, 0xffffff, PAINT);
+    b.tube([0, .517, -.144], [0, .582, -.087], .01, 0xffffff, PAINT);
+    b.tube(lower, head, .025, 0xffffff, PAINT);
+    b.tube([0, .518, .378], [0, .688, .315], .021, BLACK, DARKMETAL);
+    b.tube(seat, [0, .632, -.178], .012, ALU, satin);
+    b.shell([[-.065, .637, .023, .016], [-.145, .652, .048, .027], [-.245, .653, .076, .033],
+      [-.285, .658, .06, .022]], 0x201d1e, rubber);
+    b.disc(.033, .118, ...bb, BLACK, satin);
+    b.disc(.044, .018, -.055, r, -f, ALU, satin);
+    if (b.wheels) {
+      b.disc(.09, .011, -.055, .29, -.072, BLACK, DARKMETAL);
+      for (const side of [-1, 1]) {
+        b.tube([0, .29, -.072], [side * .083, .29, -.072 + side * .161], .013, ALU, satin);
+        b.box(.082, .02, .086, side * .109, .29, -.072 + side * .161, BLACK);
+      }
+    }
+    b.tube(head, [0, .694, .319], .017, ALU, satin);
+    b.box(.05, .041, .077, 0, .688, .34, BLACK, DARKMETAL);
+    b.tube([-.088, .695, .36], [.088, .695, .36], .012, CHROME, satin);
+    b.tube([-.152, .843, .34], [.152, .843, .34], .009, CHROME, satin);
+    for (const side of [-1, 1]) {
+      const axle = [side * .048, r, -f];
+      b.tube(axle, [side * .047, .284, -.209], .012, 0xffffff, PAINT, bb);
+      b.tube(axle, [side * .038, .47, -.262], .011, 0xffffff, PAINT, seat);
+      b.tube([side * .051, r, f], [side * .047, .475, .396], .015, BLACK, DARKMETAL, [0, .53, .375]);
+      b.tube([-.055, r + side * .041, -f], [-.055, .29 + side * .09, -.072], .005, 0x8a6e3a, satin);
+      b.tube([side * .088, .695, .36], [side * .16, .877, .338], .012, CHROME, satin,
+        [side * .19, .896, .337], [side * .34, .913, .31]);
+      for (const z of [-f, f]) {
+        b.disc(.021, .093, side * .092, r, z, BLACK, DARKMETAL);
+        b.disc(.022, .005, side * .133, r, z, ALU, satin);
+        b.disc(.014, .004, side * .14, r, z, 0x080809);
+      }
+      if (b.detail) {
+        b.tube([side * .017, .594, .008], [side * .017, .618, .15], .005, 0x162026);
+        b.tube([side * .215, .894, .34], [side * .18, .756, .401], .003, BLACK,
+          [side * .042, .564, .396], [0, .53, .28]);
+        b.blob(.017, .017, .017, side * .35, .914, .309, 0xffffff, PAINT);
+      }
+    }
+    grips(b, [.23, .9, .33], [.35, .914, .309], .017);
+    rider(b, { hip: [0, .91, -.154], shoulder: [0, 1.32, .06], knee: [.125, .705, .134], foot: [.103, .303, .092] });
+  },
   bicycle(b, s) {
     const f = s.wb / 2, r = s.rr;
     b.wheel(s.rf, f, s.wf, s.wheel, 0); b.wheel(s.rr, -f, s.wr, s.wheel, 0);
@@ -409,6 +467,86 @@ const MODELS = {
     rider(b, { hip: [0, 1.05, -0.03], shoulder: [0, 1.55, 0.02], hand: [0.3, 1.02, 0.05],
       knee: [0.13, 0.6, 0.05], foot: [0.13, 0.19, 0] });
     b.pose.standing = true;
+  },
+  superbike(b, s) {
+    const f = s.wb / 2, alloy = { metal: 0.84, rough: 0.32 };
+    const lens = { lamp: 1, rough: 0.15 }, stop = { lamp: 2, rough: 0.2 };
+    b.wheel(s.rf, f, s.wf, s.wheel, 2);
+    b.wheel(s.rr, -f, s.wr, s.wheel, 1);
+    // A narrow waist, exposed motor, belly pan and a tank the rider can tuck behind.
+    b.shell([[.41, .48, .12, .14], [.28, .46, .2, .22], [.06, .47, .196, .24], [-.12, .52, .15, .17]], 0x303236, DARKMETAL);
+    b.shell([[.406, .3, .13, .073], [.31, .24, .192, .1], [.09, .21, .176, .087], [-.22, .22, .125, .04]], CARBON, DARKMETAL);
+    b.shell([[.42, .867, .124, .086], [.3, .928, .202, .128], [.125, .935, .195, .134], [-.028, .886, .157, .098], [-.15, .839, .106, .051]], 0xffffff, PAINT);
+    b.shell([[.34, 1.051, .043, .005], [.17, 1.07, .071, .007], [.083, 1.06, .057, .006], [-.046, .97, .03, .003]], CARBON);
+    // Inner fairing, instrument binnacle and the machined top yoke.
+    b.shell([[.586, .94, .172, .06], [.493, .944, .16, .053], [.372, .945, .102, .016]], 0x252629);
+    b.box(.223, .105, .044, 0, 1.036, .462, CARBON, DARKMETAL, .62);
+    b.box(.202, .09, .012, 0, 1.046, .448, 0x12171b, { rough: .32 }, .62);
+    b.box(.214, .034, .068, 0, .954, .441, 0x4b4d53, alloy, -.18);
+    b.tube([0, .96, .445], [0, .978, .432], .027, 0x202327);
+    b.tube([0, .976, .434], [0, .983, .428], .02, ALU, alloy);
+    b.tube([0, 1.064, .19], [0, 1.079, .19], .055, 0x73777b, alloy);
+    b.tube([0, 1.079, .19], [0, 1.081, .19], .041, CARBON);
+    b.box(.035, .003, .04, 0, 1.083, .19, ALU, alloy);
+    for (let i = 0; i < 6; i++) {
+      const x = Math.cos(i * Math.PI / 3) * .047, z = .19 + Math.sin(i * Math.PI / 3) * .047;
+      b.blob(.0043, .0025, .0043, x, 1.079, z, BLACK);
+    }
+    // The nose overhangs the front wheel. Twin intakes sit below the daytime running lights.
+    b.shell([[.913, .817, .055, .024], [.85, .836, .157, .064], [.723, .862, .208, .107], [.56, .85, .222, .13], [.4, .775, .195, .135]], 0xffffff, PAINT);
+    b.shell([[.911, .807, .058, .027], [.854, .816, .143, .04], [.758, .837, .174, .061]], 0x101417);
+    b.shell([[.813, .905, .086, .012], [.725, .972, .145, .026], [.603, 1.06, .164, .022], [.51, 1.102, .123, .011]], GLASS, { rough: .073, metal: .47 });
+    b.fender(s.rf + .033, .14, s.rf, f, .31, 2.24, 0xffffff, PAINT);
+    // Rising subframe with a recessed pad and a split tail light above the two exhausts.
+    b.shell([[-.04, .762, .124, .074], [-.23, .775, .135, .087], [-.44, .849, .129, .067], [-.65, .919, .127, .055], [-.748, .949, .067, .033]], CARBON);
+    b.shell([[-.065, .842, .092, .023], [-.19, .857, .124, .035], [-.32, .882, .129, .032], [-.392, .926, .098, .031]], SEAT, { rough: .87 });
+    b.shell([[-.31, .899, .118, .022], [-.41, .928, .144, .066], [-.54, .963, .151, .055], [-.696, .98, .134, .033], [-.775, .984, .079, .012]], 0xffffff, PAINT);
+    b.tube([0, .502, -.075], [0, .728, -.275], .046, GOLD, alloy);
+    b.tube([0, .94, -.63], [0, .765, -.866], .011, BLACK);
+    b.box(.159, .09, .011, 0, .74, -.883, 0xd9d7cc, { rough: .41 }, .38);
+    for (const side of [-1, 1]) {
+      // A pair of overlapping painted fins with a dark air channel between them.
+      b.shell([[.748, .85, .025, .054, .164 * side], [.56, .754, .075, .155, .17 * side], [.4, .632, .065, .202, .179 * side], [.19, .506, .038, .125, .192 * side], [.04, .408, .018, .029, .186 * side]], 0xffffff, PAINT);
+      b.shell([[.56, .714, .02, .061, .228 * side], [.412, .618, .015, .106, .238 * side], [.194, .514, .01, .017, .215 * side]], 0x141922);
+      b.shell([[.47, .449, .018, .081, .18 * side], [.346, .346, .052, .139, .168 * side], [.124, .278, .052, .095, .15 * side], [-.159, .243, .021, .017, .143 * side]], 0xffffff, PAINT);
+      b.shell([[.83, .766, .025, .009, .143 * side], [.732, .736, .106, .015, .197 * side], [.59, .727, .073, .013, .227 * side]], CARBON);
+      b.tube([.038 * side, .841, .902], [.123 * side, .86, .863], .012, 0xf4ffff, lens, [.181 * side, .884, .796]);
+      b.tube([.023 * side, .96, -.764], [.1 * side, .966, -.734], .012, 0x990812, stop, [.138 * side, .973, -.63]);
+      b.tube([.168 * side, .904, .591], [.294 * side, .997, .568], .011, BLACK);
+      b.blob(.062, .031, .028, .308 * side, 1.001, .557, BLACK);
+      b.blob(.05, .024, .007, .308 * side, 1.001, .533, ALU, SHINY);
+      // Inverted forks, radial calipers and low clip-ons.
+      b.tube([.092 * side, s.rf, f], [.092 * side, .589, f - .087], .031, ALU, SHINY);
+      b.tube([.092 * side, .535, f - .071], [.092 * side, .967, .456], .034, GOLD, alloy);
+      b.box(.044, .135, .074, .101 * side, .365, f - .134, 0x972922, alloy, -.26);
+      b.tube([.09 * side, .944, .461], [.292 * side, .896, .36], .014, BLACK);
+      b.tube([.151 * side, .878, .333], [.098 * side, .459, -.094], .043, 0x363a40, DARKMETAL);
+      b.tube([.128 * side, .465, -.09], [.146 * side, .437, -.389], .049, METAL, alloy, [.125 * side, s.rr, -f]);
+      b.tube([.109 * side, .441, -.125], [.202 * side, .441, -.125], .013, ALU, SHINY);
+      if (b.detail) {
+        // Adjusters, switch housings and brake hoses seen from the seat.
+        b.tube([.092 * side, .963, .456], [.092 * side, .974, .449], .028, 0x303236, alloy);
+        b.tube([.092 * side, .974, .449], [.092 * side, .982, .444], .017, ALU, alloy);
+        b.tube([.092 * side, .982, .444], [.092 * side, .985, .442], .011, 0x2c6096, alloy);
+        b.box(.047, .059, .059, .165 * side, .921, .411, BLACK, { rough: .52 }, .32);
+        b.box(.031, .018, .013, .165 * side, .934, .383, side < 0 ? 0xb32120 : 0x515966, {}, .32);
+        b.tube([.153 * side, .934, .418], [.134 * side, .991, .443], .004, BLACK,
+          [.072 * side, .99, .42], [.024 * side, .972, .416]);
+        b.disc(.104, .031, .193 * side, .483, .022, 0x645243, alloy);
+        b.disc(.07, .015, .213 * side, .483, .022, 0x323438, alloy);
+        b.tube([.191 * side, .941, .441], [.303 * side, .932, .421], .006, ALU, alloy);
+        b.tube([.077 * side, .355, .378], [.099 * side, .19, .177], .025, 0x876754, alloy, [.102 * side, .218, -.17], [.087 * side, .718, -.443]);
+      }
+      const [x, y, z, rise] = s.tips[side < 0 ? 0 : 1];
+      const pipe = d => [x, y - Math.sin(rise) * d, z + Math.cos(rise) * d];
+      b.tube(pipe(.313), pipe(.035), .06, CARBON, DARKMETAL);
+      b.tube(pipe(.058), pipe(.006), .054, ALU, alloy);
+      b.tube(pipe(.009), pipe(0), .041, 0x101010);
+    }
+    b.disc(.098, .012, .134, s.rr, -f, METAL, alloy);
+    for (const d of [-1, 1]) b.tube([.134, s.rr + .088 * d, -f], [.134, .45 + .046 * d, -.087], .009, 0x836d3b, DARKMETAL);
+    grips(b, [.188, .922, .411], [.301, .892, .352], .02);
+    rider(b, { hip: [0, .949, -.195], shoulder: [0, 1.27, .2], knee: [.212, .755, .113], foot: [.179, .464, -.121] });
   },
   sportbike(b, s) {
     const f = s.wb / 2;
@@ -619,7 +757,7 @@ export function distantRackBike(spec) {
 // One wheel on its own, its axle at the origin, to spin and steer (the player's bike)
 function buildMotoWheel(spec, front) {
   const b = makeBuilder(true);
-  const twin = front && (spec.name === 'sportbike' || spec.name === 'touring' || spec.name === 'adventure');
+  const twin = front && (spec.name === 'superbike' || spec.name === 'sportbike' || spec.name === 'touring' || spec.name === 'adventure');
   b.wheel(front ? spec.rf : spec.rr, 0, front ? spec.wf : spec.wr, spec.wheel, spec.quiet || (spec.name === 'scooter' && !front) ? 0 : twin ? 2 : 1);
   const geo = mergeGeometries(b.parts);
   geo.translate(0, -(front ? spec.rf : spec.rr), 0);
@@ -642,6 +780,12 @@ function createMotoMaterial(fixedHex = null, { parked = false } = {}) {
   const paintUniform = fixed ? uniform(new THREE.Color(fixedHex)) : null;
   const paint = fixed ? paintUniform : attribute('paintColor', 'vec3');
   const mat = new THREE.MeshStandardNodeMaterial({ side: THREE.DoubleSide });
+  // Clip the player's own helmet only from the eye inside it. It still
+  // casts a shadow and is seen in reflections and by a second player.
+  if (fixed && !parked) {
+    const helmet = step(part.y, -.5);
+    mat.positionNode = positionLocal.mul(helmet.mul(step(length(modelPosition.sub(cameraPosition)), .34)).oneMinus());
+  }
   mat.colorNode = mix(attribute('color', 'vec3'), paint, part.x);
   mat.metalnessNode = part.z;
   mat.roughnessNode = part.w;
@@ -695,17 +839,74 @@ function motoRiderPose(kind) {
 
 // The helmet each kind's rider wears: full-face on a motorbike, open-face on a scooter, a vented one on a bicycle,
 // none standing on an e-scooter or a hoverboard
-const HELMET_OF = { sportbike: 'full', cruiser: 'open', scooter: 'open', touring: 'full', adventure: 'full', bicycle: 'bike', ebike: 'bike' };
+const HELMET_OF = { bmx: 'bike', superbike: 'full', sportbike: 'full', cruiser: 'open', scooter: 'open', touring: 'full', adventure: 'full', bicycle: 'bike', ebike: 'bike' };
 const HELMET_PAINTS = [0x111214, 0x111214, 0xe9e9e6, 0x3c4046, 0x7a0e14, 0x1d2f4a, 0x9a9da1];
 
 // A helmet in the head bone's space (PersonRig.headPosition, +Y up the head, +Z the face), painted with the paint
 // (createMotoMaterial's paintColor) and its visor, vents and trim in their own colours
-function buildHelmetGeometry(type) {
+function buildHelmetGeometry(type, player = false) {
   const b = makeBuilder(true, false);
   buildShell(b, type);
   const geo = mergeGeometries(b.parts);
+  if (player) {
+    const part = geo.getAttribute('motoPart');
+    for (let i = 0; i < part.count; i++) part.setY(i, -1);
+  }
   geo.computeBoundingSphere();
   return geo;
+}
+
+// One small LCD per player. Keep it with the bike's cached parts and
+// only upload the face in helmet view, at the same rate as the HUD.
+export function makeBikeDial() {
+  const face = document.createElement('canvas');
+  face.width = 384; face.height = 160;
+  const ctx = face.getContext('2d');
+  const map = new THREE.CanvasTexture(face);
+  map.colorSpace = THREE.SRGBColorSpace;
+  const panel = new THREE.Mesh(new THREE.PlaneGeometry(.186, .078), new THREE.MeshBasicMaterial({ map }));
+  panel.position.set(0, 1.051, .44);
+  panel.rotation.set(.62, Math.PI, 0);
+  panel.name = 'SuperbikeLCD';
+  panel.visible = false;
+  const text = (word, x, y, size, color) => {
+    ctx.font = 'bold ' + size + 'px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = color;
+    ctx.fillText(word, x, y);
+  };
+  const instrument = instrumentCluster();
+  let clock = 0, last = -1;
+  return {
+    panel,
+    update(car, dt, visible) {
+      clock += dt;
+      this.reading = instrument(car, 'superbike', clock);
+      panel.visible = visible;
+      if (!visible || clock - last < .09) return;
+      last = clock;
+      const { gear, rpm } = this.reading;
+      const white = '#f1faff', ice = '#72e2ff', hot = '#ff533b';
+      ctx.fillStyle = '#0c131c';
+      ctx.fillRect(0, 0, 384, 160);
+      // Shift lights, selected gear, road speed and remaining nitrous.
+      for (let i = 0; i < 24; i++) {
+        ctx.fillStyle = rpm < (i + .5) * 525 ? (i < 21 ? '#273848' : '#662626') : i < 21 ? white : hot;
+        ctx.fillRect(13 + i * 15, 12, 12, 18);
+      }
+      ctx.fillStyle = rpm >= 11000 ? hot : '#1b4359';
+      ctx.fillRect(12, 40, 80, 105);
+      text(gear.slice(-1), 52, 120, 74, gear === 'N' ? '#74ffba' : white);
+      text(Math.round(Math.abs(car.speed) * 2.237), 196, 120, 104, white);
+      text('MPH', 332, 70, 26, white);
+      text('NOS', 332, 111, 24, car.nos.on > .1 ? '#ffab4b' : ice);
+      ctx.fillStyle = '#263442';
+      ctx.fillRect(110, 133, 261, 11);
+      ctx.fillStyle = car.nos.on > .1 ? '#ffab4b' : ice;
+      ctx.fillRect(110, 133, 261 * car.nos.left, 11);
+      map.needsUpdate = true;
+    }
+  };
 }
 
 export { makeBuilder as bikeParts, MOTO_SPECS, HELMET_OF, HELMET_PAINTS, buildMotoGeometry, buildMotoWheel, buildHelmetGeometry, createMotoMaterial, motoRiderPose };

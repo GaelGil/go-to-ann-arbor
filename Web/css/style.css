@@ -1689,6 +1689,23 @@ body.touch-enabled .hud-bottom-right { display: none; }
   pointer-events: auto;
   touch-action: none;
 }
+/* Keep both riding actions under the right thumb. On a narrow phone
+   four in a line would either shrink them or overlap the stick. */
+.touch-actions:has([data-touch-action="boost"]:not([hidden])) {
+  display: grid;
+  grid-template-columns: repeat(2, 64px);
+  padding-bottom: 0;
+}
+.touch-actions:has([data-touch-action="boost"]:not([hidden])) [data-touch-action] { order: 1; }
+.touch-action[data-touch-action="boost"] { position: relative; font-size: 15px; }
+.touch-action[aria-label="NOS"]::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  background: conic-gradient(#66deff var(--charge, 100%), #ffffff24 0);
+  mask: radial-gradient(circle closest-side, transparent 83%, #000 87%);
+}
 .touch-action > .icon { width: 28px; height: 28px; stroke-width: 2; }
 .touch-action.is-pressed { color: var(--taxi-ink); background: var(--taxi); border-color: var(--taxi); }
 /* the siren's button while it sounds: lit red and blue, as the light bar */

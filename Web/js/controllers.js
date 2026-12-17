@@ -74,8 +74,9 @@ import { PEDALLED, startPickup, mountPose } from './cycle-transfer.js';
 import { beginTransfer, advanceTransfer, poseTransfer } from './door-transfer.js';
 import { touringKayak } from './touring-kayak.js';
 import { BANKS, bankLift } from './sled-snow.js';
+import { BmxRide } from './bmx.js';
 import { playerBicycle, crankSet, RADIUS as CYCLE_RADIUS, HALF_BASE } from './player-bicycle.js';
-import { MOTO_SPECS, HELMET_OF, buildMotoGeometry, buildMotoWheel, buildHelmetGeometry, createMotoMaterial, motoRiderPose } from './motorcycles.js';
+import { MOTO_SPECS, HELMET_OF, buildMotoGeometry, buildMotoWheel, buildHelmetGeometry, createMotoMaterial, motoRiderPose, makeBikeDial } from './motorcycles.js';
 
 // (a mesh made only for one vehicle the player has: its shape, and its material unless `shared`, let go when that
 // vehicle is taken off its root: stripCar)
@@ -120,16 +121,16 @@ function riverStillness(x, z) {
 }
 // The player's own car: a maize supercar with GO BLU plates
 const OWN_CAR = { kind: 'supercar', hex: 0xffcb05, style: 0, nos: true };
-// Nitrous: only the supercar has it, every one of them (the player's own among them), a bottle in the trunk. Held (Shift, the
+// Nitrous: the supercar and the superbike have bottles. Held (Shift, the
 // controller's right stick click), it gives the engine about 60% more pull and a quarter more top end, for about six
 // seconds in all; the bottle fills again slowly by itself, in about two minutes, or in about a second stopped or
 // creeping under a gas station's canopy (`nos.pump`, set by main.js)
 // Lamp: a car into a wall faster than this (m/s into it, about 25 mph) is a big hit: smashWall
 const WALL_SMASH = 11;
-const NOS_KINDS = new Set(['supercar']);
-// On a motorbike the flame is a single one from its can ([x, y, z, rise]: motorcycles.js draws the can there), and the
-// nitrous lifts the front into a wheelie (wheelie)
-const BIKE_NOS_TIPS = { sportbike: [[-0.17, 0.627, -0.585, 0.59]], adventure: [[-0.222, 0.94, -0.745, 0.62]] };
+const NOS_KINDS = new Set(['supercar', 'superbike']);
+// Motorbike pipes [x, y, z, rise] for the overrun and the superbike's twin jets.
+const BIKE_NOS_TIPS = { sportbike: [[-.17, .627, -.585, .59]], superbike: MOTO_SPECS.superbike.tips };
+const SUPERBIKE_NOS = { pull: .48, top: .19, seconds: 4, refill: 18, pump: 1 };
 const NOS = { pull: 0.6, top: 0.25, seconds: 6, refill: 120, pump: 1 };
 // Pops from the exhaust on the overrun (updateCar): lifting off after the revs have built, or the nitrous closing,
 // gives up to `n` short pops, `chance` of the time, a flash from the pipes `size` long (nos-flame.js pop) and a crackle
@@ -141,6 +142,7 @@ const POPS = {
   sports: { n: 2, chance: 0.65, size: 0.45, rowdy: false }, gt: { n: 2, chance: 0.55, size: 0.4, rowdy: false },
   roadster: { n: 2, chance: 0.5, size: 0.38, rowdy: false },
   // (and from the sport bike's can)
+  superbike: { n: 3, chance: .85, size: .48, rowdy: false },
   sportbike: { n: 3, chance: 0.6, size: 0.42, rowdy: false }
 };
 const nosOf = (look) => NOS_KINDS.has(look.kind) ? { left: 1, on: 0, used: 0 } : null;
@@ -200,13 +202,17 @@ const CAR_HANDLING = {
   roadster: { mass: 1000, speed: 62, acceleration: 6.2, powerSpeed: 20, drag: 0.0003, brake: 11.5, grip: 12, cornering: 16, wheelbase: 2.31, steer: 18, yaw: 17, roll: 0.012, pitch: 0.02 }, // 139 mph and 60 in 5.5 s
   van: { mass: 2800, speed: 44.7, acceleration: 4.3, powerSpeed: 16.9, drag: 0.000343, brake: 8.2, grip: 7.2, cornering: 7, wheelbase: 3.6, steer: 6.5, roll: 0.02, pitch: 0.036 }, // 100 mph and 60 in 7.5 s
   // motorcycles (motorcycles.js): light, quick off the line, leaning into bends
-  // the sport bike turns on a dime: sticky tires, a quick wheel and a wide lock
-  sportbike: { mass: 280, speed: 71.5, acceleration: 9, powerSpeed: 33.9, drag: 0.000686, brake: 10.1, grip: 24, cornering: 30, wheelbase: 1.4, steer: 30, lock: 0.9, yaw: 22, roll: 0, pitch: 0.03 }, // 160 mph and 60 in 3.1 s
-  cruiser: { mass: 395, speed: 51.4, acceleration: 7.6, powerSpeed: 20.6, drag: 0.000911, brake: 8.9, grip: 10, cornering: 11, wheelbase: 1.65, steer: 10, roll: 0, pitch: 0.025 }, // 115 mph and 60 in 3.9 s
-  scooter: { mass: 240, speed: 35.8, acceleration: 3.4, powerSpeed: 19.5, drag: 0.001125, brake: 8.9, grip: 10, cornering: 12, wheelbase: 1.3, steer: 14, roll: 0, pitch: 0.025 }, // 80 mph and 60 in 10 s
-  touring: { mass: 460, speed: 53.6, acceleration: 9, powerSpeed: 18.1, drag: 0.000848, brake: 8.9, grip: 10, cornering: 10, wheelbase: 1.62, steer: 9, roll: 0, pitch: 0.022 }, // 120 mph and 60 in 3.4 s
-  adventure: { mass: 317, speed: 62.6, acceleration: 9.4, powerSpeed: 31.7, drag: 0.001041, brake: 10.1, grip: 11, cornering: 12, wheelbase: 1.55, steer: 12, roll: 0, pitch: 0.03 }, // 140 mph and 60 in 3.0 s
+  // On a motorbike the rider limits how fast the bars tip the bike into a tight bend (maxYaw, rad/s).
+  // Lift is the wheelie angle in radians. Larger, longer bikes take a little more effort to lift.
+  superbike: { mass: 266, speed: 86.3, acceleration: 12.6, powerSpeed: 35, drag: .00051, brake: 15.4, grip: 22, cornering: 19, wheelbase: 1.44, steer: 14, lock: .75, yaw: 18, maxYaw: 2.16, lift: .58, roll: 0, pitch: .039, aero: .16 },
+  sportbike: { mass: 280, speed: 71.5, acceleration: 10.8, powerSpeed: 31.5, drag: 0.000686, brake: 14, grip: 20, cornering: 17, wheelbase: 1.4, steer: 14, lock: 0.75, yaw: 17, maxYaw: 2.1, lift: 0.54, roll: 0, pitch: 0.036 },
+  cruiser: { mass: 395, speed: 51.4, acceleration: 8.4, powerSpeed: 21, drag: 0.000911, brake: 11.5, grip: 14, cornering: 11.5, wheelbase: 1.65, steer: 10, lock: 0.69, yaw: 13, maxYaw: 1.65, lift: 0.35, roll: 0, pitch: 0.032 },
+  scooter: { mass: 240, speed: 35.8, acceleration: 5.6, powerSpeed: 16, drag: 0.001125, brake: 10, grip: 13.5, cornering: 11.5, wheelbase: 1.3, steer: 14, lock: 0.78, yaw: 16, maxYaw: 2.2, lift: 0.38, roll: 0, pitch: 0.032 },
+  touring: { mass: 460, speed: 53.6, acceleration: 9.6, powerSpeed: 20, drag: 0.000848, brake: 12, grip: 14, cornering: 11, wheelbase: 1.62, steer: 10, lock: 0.66, yaw: 12, maxYaw: 1.55, lift: 0.32, roll: 0, pitch: 0.028 },
+  adventure: { mass: 317, speed: 62.6, acceleration: 10.4, powerSpeed: 30.5, drag: 0.001041, brake: 13, grip: 17, cornering: 14.5, wheelbase: 1.55, steer: 13, lock: 0.78, yaw: 16, maxYaw: 2, lift: 0.56, roll: 0, pitch: 0.038, dirt: 0.67 },
   // and what's borrowed from the bike lane: a bicycle, an e-scooter and a hoverboard, at their own gentle pace
+  bmx: { mass: 88, speed: 12.6, acceleration: 5.3, powerSpeed: 6.9, brake: 8.2, grip: 13.8, cornering: 13,
+    wheelbase: .966, steer: 16, lock: .76, yaw: 18, maxYaw: 2.6, roll: 0, pitch: .02 },
   bicycle: { mass: 95, speed: 13.4, acceleration: 2.8, powerSpeed: 5, brake: 6, grip: 9, cornering: 10, wheelbase: 1.04, steer: 14, roll: 0, pitch: 0.02 },
   // pedal-assisted to 28 mph, as a Class 3 e-bike is
   ebike: { mass: 115, speed: 13.9, acceleration: 4.2, powerSpeed: 9, brake: 6.5, grip: 9.5, cornering: 10, wheelbase: 1.12, steer: 14, roll: 0, pitch: 0.02 },
@@ -240,8 +246,8 @@ const MACHINES = { dumptruck: 'Dump Truck', excavator: 'Excavator', stairtruck: 
 // is walked back astride it, a bicycle or a scooter is pushed back on foot, a hoverboard tilts back gently, the trucks
 // back up in their low reverse gear and the excavator's tracks run as fast either way
 const REVERSE = {
-  sportbike: 1, cruiser: 1, scooter: 1, touring: 1, adventure: 1,
-  bicycle: 1.2, ebike: 1.2, escooter: 1.2, hoverboard: 2,
+  superbike: 1, sportbike: 1, cruiser: 1, scooter: 1, touring: 1, adventure: 1,
+  bmx: 1.2, bicycle: 1.2, ebike: 1.2, escooter: 1.2, hoverboard: 2,
   dumptruck: 3.5, stairtruck: 3, fueltruck: 3.4, tug: 2.5, excavator: 1.5, semi: 3.4
 };
 // (and the snowplow's, the tow truck's and the trail buggy's: special-vehicles.js)
@@ -799,6 +805,7 @@ class ThirdPersonControllerManager {
     if (car?.bike && this.carLook && !MOTO_SPECS[this.carLook.kind]) { car.riderMesh?.removeFromParent(); delete car.bike; delete car.quiet; delete car.riderMesh; delete car.riderPose; }
     if (mode !== 'car' && car?.carState) car.carState.value.x = car.carState.value.w = 0;
     if (car?.riderMesh) car.riderMesh.visible = mode === 'car';
+    if (mode !== 'car') car?.bmx?.reset();
     // the page's half of a change of mode (its buttons, hints and touch controls), for the changes the controller makes
     // on its own: thrown off a bike, knocked off by a car
     if (mode !== before) this.onModeChange?.(mode, before);
@@ -877,7 +884,14 @@ class ThirdPersonControllerManager {
       ent.treeJolt = ent.pitchVel = ent.rollVel = ent.heaveY = ent.heaveVel = 0;
       clearLogContact(ent);
       ent.chassisPivot.rotation.x = ent.chassisPivot.rotation.z = 0;
-      ent.wheelie = ent.wheelieVel = ent.wheelieShown = 0;
+      ent.wheelie = ent.wheelieVel = ent.wheelieShown = ent.wheelieDistance = ent.wheelieTime = 0;
+      ent.wheelieCounting = false;
+      ent.bmx?.reset();
+      if (ent.nos) {
+        ent.nos.wanted = ent.nos.closed = ent.nos.filling = false;
+        ent.nos.on = 0;
+        ent.nosFlames?.userData.update(0);
+      }
       ent.chassisPivot.position.y = 0;
       ent.lastCollisionSpark = null;
       for (const wheel of ent.wheels) if (wheel.isFront) wheel.steerPivot.rotation.y = 0;
@@ -1473,16 +1487,18 @@ class ThirdPersonControllerManager {
     const spec = MOTO_SPECS[look.kind];
     const chassisPivot = new THREE.Group();
     root.add(chassisPivot);
+    const bmx = look.kind === 'bmx' ? new BmxRide(chassisPivot) : null;
+    const rolling = bmx?.frame || chassisPivot;
     const mat = this.motoMaterial(look.hex);
     // (each kind's shapes built once and kept: a second take of the same kind builds nothing)
     const shape = (key, make) => BIKE_SHAPES.get(key) ?? BIKE_SHAPES.set(key, make()).get(key);
     const body = new THREE.Mesh(shape(look.kind, () => buildMotoGeometry(spec, true, false)), mat);
     body.castShadow = body.receiveShadow = true;
-    chassisPivot.add(body);
+    rolling.add(body);
     // the player rides it themselves (their person posed on it, poseCharacters), in a helmet the bike's colour; it
     // shows only while they're on it
     const helmet = HELMET_OF[look.kind];
-    const riderMesh = helmet ? new THREE.Mesh(shape(`helmet:${helmet}`, () => buildHelmetGeometry(helmet)), mat) : new THREE.Group();
+    const riderMesh = helmet ? new THREE.Mesh(shape(`helmet:${helmet}`, () => buildHelmetGeometry(helmet, true)), mat) : new THREE.Group();
     riderMesh.castShadow = true;
     riderMesh.visible = false;
     this.scene.add(riderMesh);
@@ -1494,7 +1510,7 @@ class ThirdPersonControllerManager {
       const tire = new THREE.Mesh(shape(`${look.kind}:${front ? 'front' : 'rear'}`, () => buildMotoWheel(spec, front)), mat);
       tire.castShadow = tire.receiveShadow = true;
       steerPivot.add(tire);
-      chassisPivot.add(steerPivot);
+      rolling.add(steerPivot);
       wheels.push({ steerPivot, tire, isFront: front && !spec.side });
     }
     const frame = PEDALLED[look.kind];
@@ -1502,7 +1518,7 @@ class ThirdPersonControllerManager {
     if (cranks) {
       carOwn(cranks.crankPivot, true);
       for (const pedal of cranks.pedals) carOwn(pedal, true);
-      chassisPivot.add(cranks.crankPivot);
+      rolling.add(cranks.crankPivot);
     }
     const shadowGeo = new THREE.PlaneGeometry(0.8, spec.wb + 0.9);
     shadowGeo.rotateX(-Math.PI * 0.5);
@@ -1520,29 +1536,34 @@ class ThirdPersonControllerManager {
       if (!old || old.parent) chassisPivot.add(spot, spot.target);
       headLights.push(spot);
     }
-    const nosFlames = (nosOf(look) || POPS[look.kind]) && BIKE_NOS_TIPS[look.kind] ? createNosFlames(spec, { tips: BIKE_NOS_TIPS[look.kind], scale: 0.75 }) : null;
+    const bikeDial = look.kind === 'superbike' ? (this._bikeDial ??= makeBikeDial()) : null;
+    if (bikeDial) chassisPivot.add(bikeDial.panel);
+    const seat = motoRiderPose(look.kind);
+    // Only this rider changes pose. The other riders of this kind share the cached seat.
+    const riderPose = spec.quiet ? seat : { ...seat, shoulder: [...seat.shoulder], head: [0, 0] };
+    const nosFlames = (nosOf(look) || POPS[look.kind]) && BIKE_NOS_TIPS[look.kind] ? createNosFlames(spec, { tips: BIKE_NOS_TIPS[look.kind], scale: look.kind === 'superbike' ? 1.18 : .75 }) : null;
     if (nosFlames) chassisPivot.add(nosFlames);
     if (!root.parent) this.scene.add(root);
-    const names = { sportbike: 'Sport Bike', cruiser: 'Cruiser', scooter: 'Scooter', touring: 'Touring Bike', adventure: 'Adventure Bike',
-      bicycle: 'Bicycle', ebike: 'E-Bike', escooter: 'E-Scooter', hoverboard: 'Hoverboard' };
+    const names = { superbike: 'Superbike', sportbike: 'Sport Bike', cruiser: 'Cruiser', scooter: 'Scooter', touring: 'Touring Bike', adventure: 'Adventure Bike',
+      bmx: 'BMX', bicycle: 'Bicycle', ebike: 'E-Bike', escooter: 'E-Scooter', hoverboard: 'Hoverboard' };
     return {
       type: 'car',
-      bike: true,
+      bike: true, bikeShadow: shadow, bikeDial,
       // pedals, a battery and a motor in a wheel hub: no gearbox and no revs to read
-      gears: !['bicycle', 'ebike', 'escooter', 'hoverboard'].includes(look.kind),
+      bmx, gears: !spec.quiet,
       quiet: !!spec.quiet,
       label: names[look.kind],
       // its own size against walls and cars, as traffic's two-wheelers have it (motorcycles.js), and its wheels'
       boxW: spec.halfWidth, boxL: spec.halfL, wheelRadius: spec.rr,
-      mesh: root, chassisPivot, cranks, pedalPhase: 0, riderMesh, riderPose: motoRiderPose(look.kind), carState: mat.userData.carState, headLights, wheels,
+      mesh: root, chassisPivot, cranks, pedalPhase: 0, riderMesh, riderPose, carState: mat.userData.carState, headLights, wheels,
       position: new THREE.Vector3(-19.2, 0.0, SPAWN_Z + 12), prevX: -19.2, prevZ: SPAWN_Z + 12,
       heading: Math.PI, speed: 0, vx: 0, vz: 0, angularVel: 0, pitchVel: 0, rollVel: 0, heaveY: 0, heaveVel: 0,
       lastCollisionSpark: null, steerAngle: 0, wheelSpin: 0,
-      // its nitrous, the sport bike's and the adventure bike's, and the flame from its can (nos-flame.js)
+      // Only the superbike has nitrous. A sport bike can still pop on the overrun.
       nos: nosOf(look), nosFlames,
       cameraTargetOffset: new THREE.Vector3(0, 0.9, 0),
-      chaseDistance: 4.8,
-      chaseHeight: 1.7,
+      chaseDistance: bmx ? 3.65 : look.kind === 'superbike' ? 3.91 : 4.8,
+      chaseHeight: look.kind === 'superbike' ? 1.53 : 1.7,
       drive: carDrive(look.kind)
     };
   }
@@ -1865,9 +1886,10 @@ class ThirdPersonControllerManager {
     delete car.trailer; delete car.rig; delete car.mass;
     clearLogContact(car);
     delete car.cockpit; delete car.axles; delete car._tilt;
-    delete car.cranks; delete car.pedalPhase;
+    car.bikeDial?.panel.removeFromParent();
+    delete car.bmx; delete car.bikeDial; delete car.cranks; delete car.pedalPhase;
     // (and a car always shows its gear and revs, whatever had none before it)
-    delete car.bike; delete car.quiet; delete car.riderMesh; delete car.riderPose; delete car.machine; delete car.boxW; delete car.boxL; delete car.gears;
+    delete car.bike; delete car.bikeShadow; delete car.wheelieDistance; delete car.wheelieTime; delete car.wheelieCounting; delete car.quiet; delete car.riderMesh; delete car.riderPose; delete car.machine; delete car.boxW; delete car.boxL; delete car.gears;
     delete car.carts; delete car.cartsFrom; delete car._cartsAt; // (a tug's carts: poseCarts)
     // (and what's only a special vehicle's: special-vehicles.js)
     car.lifted?.mesh.removeFromParent();
@@ -1970,7 +1992,9 @@ class ThirdPersonControllerManager {
     ent.treeJolt = ent.pitchVel = ent.rollVel = ent.heaveY = ent.heaveVel = 0;
     clearLogContact(ent);
     ent.chassisPivot.rotation.x = ent.chassisPivot.rotation.z = 0;
-    ent.wheelie = ent.wheelieVel = ent.wheelieShown = 0;
+    ent.wheelie = ent.wheelieVel = ent.wheelieShown = ent.wheelieDistance = ent.wheelieTime = 0;
+    ent.wheelieCounting = false;
+    ent.bmx?.reset();
     ent.burnout = ent.spinSpeed = 0;
     // (the nitrous shut, and its flame out)
     if (ent.nos) { ent.nos.on = 0; ent.nos.wanted = ent.nos.closed = false; }
@@ -3411,6 +3435,7 @@ class ThirdPersonControllerManager {
       const dz = focus ? p.position.z - focus.z : 0;
       const c = this.entities.car;
       const driving = this.activeMode === 'car' && (!p.riding || p.riding === 'car');
+      c?.bikeDial?.update(c, dt, driving && this.viewInside);
       c?.cockpit?.update(c, dt, driving, this.keys.up > 0, this.keys.forward || -this.keys.backward || 0);
       if (this.doorMove) this.doorMove = advanceTransfer(this, this.doorMove, dt);
       if (this.doorMove || (driving && (c?.cab || c?.cockpit))) {
@@ -3437,14 +3462,31 @@ class ThirdPersonControllerManager {
           const mount = this.cycleMove && mountPose(this, this.cycleMove, dt, pedalled);
           if (!mount) this.cycleMove = null;
           const push = this.keys.forward && c.speed > -0.2 && (!mount || this.cycleMove.t > .91);
-          if (push) c.pedalPhase = (c.pedalPhase || 0) + dt * Math.max(2.2, Math.min(9, Math.abs(c.speed) * 1.15));
+          if (c.bmx && (c.bmx.load || c.airborne)) {
+            // Bring the nearer crank level under the rider's feet.
+            const level = Math.PI * (.5 + Math.round(c.pedalPhase / Math.PI - .5));
+            c.pedalPhase += (level - c.pedalPhase) * (1 - Math.exp(-dt * 16));
+          } else if (push) c.pedalPhase = (c.pedalPhase || 0) + dt * Math.max(2.2, Math.min(9, Math.abs(c.speed) * 1.15));
           if (c.cranks) {
             c.cranks.crankPivot.rotation.x = c.pedalPhase;
             for (const pedal of c.cranks.pedals) pedal.rotation.x = -c.pedalPhase;
           }
-          p.rig.ride(c.chassisPivot, c.pedalPhase || 0, pedalled, mount);
-        } else p.rig.perch(c.chassisPivot, c.riderPose);
-        p.crowd.begin();
+          p.rig.ride(c.bmx?.frame || c.chassisPivot, c.pedalPhase || 0, c.bmx?.stance || pedalled, mount);
+        } else {
+          if (!c.quiet) {
+            // Look through the bend and tuck into the airflow. Keep the hands, seat and boots anchored.
+            const pose = c.riderPose, rest = motoRiderPose(this.carLook.kind);
+            const bank = c.chassisPivot.rotation.z, lift = c.wheelie || 0;
+            const tuck = Math.min(1, Math.max(0, (c.speed - 8) / 32) + (c.nos?.on || 0) * 0.5);
+            pose.shoulder[1] = rest.shoulder[1] - 0.09 * tuck;
+            pose.shoulder[2] = rest.shoulder[2] + 0.065 * tuck + lift * 0.12;
+            pose.lean = bank * 0.14;
+            pose.head[0] = -bank * 0.26;
+            pose.head[1] = Math.atan2(pose.shoulder[2] - pose.hip[2], pose.shoulder[1] - pose.hip[1]) * 0.25 - 0.08 + lift * 0.86;
+          }
+          p.rig.perch(c.chassisPivot, c.riderPose);
+        }
+        p.crowd.begin(null, c.quiet && !c.bmx ? null : p.rig.headPosition);
         p.crowd.add(p.rig, 0);
         p.crowd.end();
         const h = c.riderMesh;
@@ -3645,6 +3687,12 @@ class ThirdPersonControllerManager {
       e.mesh.position.copy(e.position);
       // On a train the ground survey may be several metres below
       // the bridge. Aim the light pair with the lead unit's pitch.
+      if (e.bikeShadow) {
+        const raised = Math.min(1, (e.wheelie || 0) / .35);
+        e.bikeShadow.visible = !e.airborne;
+        e.bikeShadow.scale.z = 1 - .56 * raised;
+        e.bikeShadow.position.z = -.39 * e.drive.wheelbase * raised;
+      }
       if (e.train) {
         const engine = e.train.cars[0];
         e.mesh.rotation.set(engine.mesh.rotation.x * (engine.reverse ? -1 : 1), e.heading, 0, 'YXZ');
@@ -3681,8 +3729,14 @@ class ThirdPersonControllerManager {
             || this.rampTop(e.position.x - Math.sin(e.heading) * 2.1, e.position.z - Math.cos(e.heading) * 2.1) > -Infinity
             || this.onTrailerRamp(e.position.x, e.position.z, e.position.y, Math.sin(e.heading), Math.cos(e.heading))) {
             const s = Math.sin(e.heading), co = Math.cos(e.heading), g = (dx, dz) => this.getGroundHeight(e.position.x + dx, e.position.z + dz, 'car');
-            pitch = Math.atan2(g(s * 2.1, co * 2.1) - g(-s * 2.1, -co * 2.1), 4.2);
-            roll = Math.atan2(g(-co * 0.9, s * 0.9) - g(co * 0.9, -s * 0.9), 1.8);
+            // Both BMX tyres can be on the deck while the ends of a car would
+            // still hang over the banks. Tip along the actual line of contact.
+            const half = e.bmx ? e.drive.wheelbase * .5 : 2.1;
+            const front = g(s * half, co * half), rear = g(-s * half, -co * half);
+            pitch = Math.atan2(front - rear, half * 2);
+            roll = e.bmx ? 0 : Math.atan2(g(-co * 0.9, s * 0.9) - g(co * 0.9, -s * 0.9), 1.8);
+            if (e.bmx) t.rise = THREE.MathUtils.clamp((front + rear) * .5 - e.position.y
+              + e.wheelRadius * (1 / Math.cos(pitch) - 1), -.13, .18);
           } else ordinaryRoad = true;
           e.groundPitch = e.airborne || e.tumble ? e.groundPitch : pitch;
           e.groundRoll = e.airborne || e.tumble ? e.groundRoll : roll;
@@ -3706,7 +3760,8 @@ class ThirdPersonControllerManager {
           } else if (e.bike) {
             // A borrowed two-wheeler is driven in car mode. Give
             // it the same visible paving as the bike in the lock.
-            t.rise = 0;
+            if (e.bmx && !ordinaryRoad && !e.airborne && !e.tumble) e.mesh.position.y += t.rise;
+            else t.rise = 0;
             const spec = MOTO_SPECS[this.carLook?.kind];
             if (ordinaryRoad && spec) {
               t.pitch = pitch;
@@ -4044,6 +4099,12 @@ class ThirdPersonControllerManager {
       if (c.nos) { c.nos.on = 0; c.nos.wanted = c.nos.closed = false; }
       c.nosFlames?.userData.update(0);
       c.burnout = c.spinSpeed = 0;
+    }
+    if (c?.wheelieShown && this.activeMode !== 'car') {
+      c.chassisPivot.rotation.x += c.wheelieShown;
+      c.chassisPivot.position.y = c.heaveY;
+      c.wheelieShown = 0;
+      this.wheelie(c, dt, 0, 0);
     }
     if (c?.coasting && this.activeMode !== 'car') {
       // (riding out a crash, it's the simulation that moves it: tumbleStep)
@@ -4482,8 +4543,11 @@ class ThirdPersonControllerManager {
     if (this.keys.forward) throttle = this.keys.forward;
     else if (this.keys.backward) throttle = -this.keys.backward;
 
-    // Space, the controller's A, the touch button: the handbrake locks the back wheels
-    const handbrakeInput = +(this.keys.up || 0);
+    // On motorbikes Space / A pulls up the front. The rear stays planted under normal braking.
+    const motorbike = c.bike && !c.quiet;
+    const plantedBike = motorbike || !!c.bmx;
+    const handbrakeInput = plantedBike ? 0 : +(this.keys.up || 0);
+    if (plantedBike && this.keys.backward) throttle = -this.keys.backward;
     const braking = c.speed * throttle < 0 || handbrakeInput > 0;
     // a burnout: the brake (or the handbrake) and the throttle together, stopped, in a car with an engine. The car is
     // held where it is while its back wheels spin, smoking and laying rubber; let the brake go with the throttle still
@@ -4505,11 +4569,16 @@ class ThirdPersonControllerManager {
     const nos = c.nos;
     let P = D;
     if (nos) {
-      const want = !!this.keys.boost && throttle > 0.3 && c.speed > 2 && nos.left > 0 && !c.airborne && !c.tumble;
+      const bottle = motorbike ? SUPERBIKE_NOS : NOS;
+      // The bike recharges between short pulls. When empty, require a release to avoid
+      // fluttering the jets on and off as the first tiny amount comes back.
+      if (motorbike && !this.keys.boost) nos.empty = false;
+      const want = !!this.keys.boost && throttle > 0.3 && c.speed > 2 && nos.left > 0 && !nos.empty && !c.airborne && !c.tumble;
       // under a gas station's canopy, stopped or creeping (main.js sets `pump`): filled in about a second, the gas
       // hissing in (audio-system.js nitrous), and a puff of vapour as it's full (`vented`, counted: skid-effects.js)
       const filling = !want && nos.pump && nos.left < 1 && Math.abs(c.speed) < 9;
-      nos.left = want ? Math.max(0, nos.left - dt / NOS.seconds) : Math.min(1, nos.left + dt / (filling ? NOS.pump : NOS.refill));
+      nos.left = want ? Math.max(0, nos.left - dt / bottle.seconds) : Math.min(1, nos.left + dt / (filling ? bottle.pump : bottle.refill));
+      if (motorbike && !nos.left) nos.empty = true;
       if (filling && nos.left >= 1) nos.vented = (nos.vented || 0) + 1;
       nos.filling = filling && nos.left < 1;
       nos.on += ((want ? 1 : 0) - nos.on) * (1 - Math.exp(-dt * (want ? 7 : 5)));
@@ -4521,9 +4590,9 @@ class ThirdPersonControllerManager {
         if (P._for !== D) for (const key in P) delete P[key];
         Object.assign(P, D);
         P._for = D;
-        P.acceleration = D.acceleration * (1 + NOS.pull * nos.on);
-        P.powerSpeed = D.powerSpeed * (1 + NOS.pull * nos.on);
-        P.speed = D.speed * (1 + NOS.top * nos.on);
+        P.acceleration = D.acceleration * (1 + bottle.pull * nos.on);
+        P.powerSpeed = D.powerSpeed * (1 + bottle.pull * nos.on);
+        P.speed = D.speed * (1 + bottle.top * nos.on);
       }
     }
 
@@ -4533,7 +4602,9 @@ class ThirdPersonControllerManager {
     if (this.keys.left) steerInput = this.keys.left;
     if (this.keys.right) steerInput = -this.keys.right;
     // the front light in a wheelie: the bars do much less
-    if (c.wheelie) steerInput *= 1 - 0.65 * Math.min(1, c.wheelie / 0.12);
+    const bars = steerInput;
+    if (c.bmx) steerInput = c.bmx.input(c, this.keys, bars, dt);
+    if (c.wheelie) steerInput *= 1 - 0.62 * Math.min(1, c.wheelie / 0.32);
 
     // a trailer shoved since the last step (traffic.js runs into it): the push goes on through the hitch
     const tr = c.trailer;
@@ -4551,7 +4622,9 @@ class ThirdPersonControllerManager {
     const step = dt / steps;
     const steerResponse = 1 - Math.exp(-D.steer * step);
     const yawResponse = 1 - Math.exp(-(D.yaw || 11) * step);
-    const tireResponse = 1 - Math.exp(-4 * (1 - 0.65 * (D.slick || 0)) * step);
+    // A motorbike tracks its front wheel much more closely than a drifting car. Still limit
+    // the force to the available grip so an impact or a slick patch can move it sideways.
+    const tireResponse = 1 - Math.exp(-(plantedBike ? 18 : 4) * (1 - 0.65 * (D.slick || 0)) * step);
     let lockedNow = 0;
     // what's near is gathered once for every step, as far as the car can go this frame at any heading (a copy: other
     // lookups reuse nearColliders' list)
@@ -4594,7 +4667,7 @@ class ThirdPersonControllerManager {
       const used = Math.min(Math.abs(tireAcceleration), 0.7 * G);
       const grip = air ? 0 : Math.sqrt(G ** 2 - used ** 2);
       // A handbrake slide preserves steering while reducing lateral grip; fade it out at low speed.
-      const handbrake = Math.max(locked, forward * throttle < 0 ? Math.abs(throttle) * Math.min(1, Math.abs(forward) / 5) : 0);
+      const handbrake = Math.max(locked, !plantedBike && forward * throttle < 0 ? Math.abs(throttle) * Math.min(1, Math.abs(forward) / 5) : 0);
       // The back tires let go: the muscle car's under heavy throttle in a bend (`loose`), any car's still spinning off a
       // burnout, and the nitrous opened in a drift trims what they have (about 15%), so the slide runs on
       const v = Math.abs(forward);
@@ -4610,13 +4683,15 @@ class ThirdPersonControllerManager {
       const steeringGrip = air ? 0 : (grip + (G - grip) * handbrake) * (1 + 0.8 * locked);
 
       // Full lock at parking speeds, progressively less steering at road speeds (and more again with the downforce)
-      const turn = D.wheelbase * D.cornering * downforce;
+      const turn = D.wheelbase * (plantedBike ? Math.min(D.cornering, Math.max(2, v) * D.maxYaw) : D.cornering) * downforce;
       const maxSteer = Math.atan(turn / Math.max(speed * speed, turn / Math.tan(D.lock || 0.60)));
       c.steerAngle += (steerInput * maxSteer - c.steerAngle) * steerResponse;
       // (the loose tail swings the car round the way it's steered, never harder back the other way: caught with
       // opposite lock it settles, it doesn't snap into a slide the other way)
       const swing = c.steerAngle * c.angularVel >= 0 ? power : 0;
-      const yawLimit = steeringGrip / Math.max(2, Math.abs(speed)) * (1 + 1.5 * locked + 0.9 * swing) / (1 + 0.3 * calm);
+      const yawGrip = steeringGrip / Math.max(2, Math.abs(speed));
+      const yawLimit = plantedBike ? Math.min(D.maxYaw, yawGrip)
+        : yawGrip * (1 + 1.5 * locked + 0.9 * swing) / (1 + 0.3 * calm);
       const targetYaw = Math.max(-yawLimit, Math.min(yawLimit, speed * Math.tan(c.steerAngle) / D.wheelbase * (1 + 1.2 * locked + 0.6 * swing) / (1 + 0.35 * calm)));
       // Collision spin remains part of the yaw velocity; the tires gradually regain control.
       const yawStep = steeringGrip * 1.4 * step;
@@ -4645,7 +4720,7 @@ class ThirdPersonControllerManager {
       const turnRate = (nextSin * cos - nextCos * sin) / step;
       // (a pedal bike or scooter taken from the lane, `quiet`, leans gently and eases into it, as the player's own
       // bicycle does; a motorbike can lay right over, and snaps into it)
-      const pedal = c.bike && c.quiet, lean = pedal ? 0.34 : 0.85;
+      const pedal = c.bike && c.quiet, lean = c.bmx ? .49 : pedal ? 0.34 : 0.85;
       const targetRoll = c.bike ? Math.max(-lean, Math.min(lean, -Math.atan(c.speed * turnRate / 9.8)))
         : Math.max(-0.09, Math.min(0.09, correction / step * D.roll));
       if (c.logs) this.driveOverLogs(c);
@@ -4729,7 +4804,8 @@ class ThirdPersonControllerManager {
       }
     }
     c.chassisPivot.position.y = c.heaveY;
-    if (c.bike) this.wheelie(c, dt, throttle);
+    if (motorbike) this.wheelie(c, dt, throttle, bars);
+    if (c.bmx) c.bmx.pose(c, this, dt);
     this.feelRoad(c, dt, throttle);
     // how hard the back tires are sliding (skid-effects.js): locked by the handbrake, or the tail slipping sideways
     // (and the back wheels spinning through a burnout)
@@ -4742,6 +4818,17 @@ class ThirdPersonControllerManager {
     }
 
     const forwardDist = (c.position.x - prevX) * Math.sin(c.heading) + (c.position.z - prevZ) * Math.cos(c.heading);
+    if (motorbike) {
+      if (c.wheelie > .1 && !c.airborne) {
+        if (!c.wheelieCounting) c.wheelieDistance = 0;
+        c.wheelieDistance += Math.max(0, forwardDist);
+        c.wheelieTime = 1.5;
+        c.wheelieCounting = true;
+      } else {
+        c.wheelieTime = Math.max(0, (c.wheelieTime || 0) - dt);
+        c.wheelieCounting = false;
+      }
+    }
     const rawWheelStep = forwardDist / (c.wheelRadius || 0.35);
     const wheelStep = Math.sign(rawWheelStep) * Math.min(Math.abs(rawWheelStep), 0.48);
     c.wheelSpin = (c.wheelSpin + wheelStep) % (Math.PI * 2);
@@ -4755,21 +4842,22 @@ class ThirdPersonControllerManager {
     if (c.special) stepSpecial(c, dt, this);
   }
 
-  // A motorbike's nitrous lifts its front: held with the throttle wide, the front comes up to about 20 degrees and is
-  // held there, a little restless; let go, or out of nitrous, and it comes back down under its own weight, landing with
-  // a thump that's felt (and heard: audio-system.js ownCar, counted in `thumps`). Pivoting on the back tire's patch on
-  // the road, laid over the bike's own pitch as it's drawn (`wheelieShown`, taken off at the start of the next step)
-  wheelie(c, dt, throttle) {
-    const nos = c.nos;
+  // Hold Space / A while riding. The front lifts with a little road speed, drops with the
+  // throttle closed or the brake on, and comes down early if the rider banks into a turn.
+  wheelie(c, dt, throttle, steer) {
     let w = c.wheelie || 0, v = c.wheelieVel || 0;
-    if (!nos && !w) return;
-    c.wheelieClock = (c.wheelieClock || 0) + dt;
-    const up = nos && nos.on > 0.3 && throttle > 0.6 && !c.airborne && !c.tumble && c.speed > 3 && c.speed < 45;
-    const target = up ? 0.36 * Math.min(1, nos.on * 1.4) * (0.92 + 0.08 * Math.sin(c.wheelieClock * 2.3)) : 0;
-    // lifted against a stiff, damped spring and held there; let go, it eases over and then falls the rest of the way
-    // under its own weight
-    v += (target >= w ? (target - w) * 16 - v * 7 : (target - w) * 3 - 4.5 * Math.min(1, (w - target) / 0.08) - v * 0.8) * dt;
-    w += v * dt;
+    const lift = this.keys.up && throttle > 0 && !this.keys.backward && !c.airborne && !c.tumble && c.speed > 1;
+    if (!lift && !w) return;
+    const speed = Math.min(1, (c.speed - 1) / 3, Math.max(0, (c.drive.speed - c.speed) / 12));
+    const turn = Math.max(Math.abs(steer), Math.abs(c.chassisPivot.rotation.z));
+    const target = lift ? c.drive.lift * speed * Math.min(1, throttle * 1.5) * (1 - 0.78 * turn) : 0;
+    // A quick pull, then balance. The last few inches fall freely for a single, speed-dependent thump.
+    const n = Math.max(1, Math.ceil(dt * 120)), h = dt / n;
+    for (let i = 0; i < n; i++) {
+      v += (target > 0 ? (target - w) * 47 - v * 11 : -8.8 - v * 1.9) * h;
+      w += v * h;
+      if (w <= 0) break;
+    }
     if (w <= 0) {
       if (v < -0.5 && c === this.entities.car && !c.airborne) {
         const s = Math.min(1, -v / 2.4);
@@ -4785,10 +4873,12 @@ class ThirdPersonControllerManager {
     }
     c.wheelie = w; c.wheelieVel = v;
     if (!w) return;
-    // turned up about the back tire's patch: the bike's middle rises as the back of it would sink
-    const back = c.wheels?.find((x) => !x.isFront)?.steerPivot.position.z ?? -0.7;
-    c.chassisPivot.rotation.x -= w;
-    c.chassisPivot.position.y += -back * Math.sin(w);
+    // Keep the rear axle at its original height as the chassis rotates up around it.
+    const before = c.chassisPivot.rotation.x;
+    const after = before - w;
+    c.chassisPivot.rotation.x = after;
+    c.chassisPivot.position.y += 0.5 * c.drive.wheelbase * (Math.sin(before) - Math.sin(after))
+      + c.wheelRadius * (Math.cos(before) - Math.cos(after));
     c.wheelieShown = w;
   }
 
@@ -5010,7 +5100,7 @@ class ThirdPersonControllerManager {
     if (c.tumble) { this.tumbleStep(c, dt); return; }
     if (c.airborne) {
       c.vy -= 9.8 * dt;
-      c.position.y = prevY + c.vy * dt;
+      c.position.y = prevY + c.vy * dt + (c.bmx ? 4.9 * dt * dt : 0);
       c.flightTime = (c.flightTime || 0) + dt;
       // nose follows the way it's going, a little behind
       c.airPitch += (Math.atan2(c.vy, Math.max(6, hv)) * Math.sign(c.speed || 1) - c.airPitch) * Math.min(1, dt * 2.5);
@@ -5019,7 +5109,14 @@ class ThirdPersonControllerManager {
         c.position.y = ground;
         c.airborne = false;
         c.vy = 0;
-        if (impact > 2) {
+        if (c.bmx && impact <= 8) {
+          // The rider catches a normal landing with bent knees. Keep
+          // the roll-out and give the tyres a single soft thump.
+          if (impact > 1.4) {
+            c.thumps = (c.thumps || 0) + 1;
+            rumble(0, .13, .18, .09);
+          }
+        } else if (impact > 2) {
           c.heaveVel = (c.heaveVel || 0) - Math.min(4, impact * 0.35);
           c.pitchVel = (c.pitchVel || 0) + Math.min(3, impact * 0.18);
           // a hard landing scrubs speed

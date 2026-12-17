@@ -245,7 +245,10 @@ class CameraSystem {
     if (!jc) {
       const launch = rag && entity.fallen.launch;
       if (!launch && ((entity.type !== 'car' && !entity.sled) || !entity.airborne)) { this._jumpLooked = false; return false; }
-      if (launch ? launch.looked || rag.time > 0.2 : this._jumpLooked || (entity.flightTime || 0) < (entity.sled ? 0.12 : 0.3)) return false;
+      // A first-person 360 would whip the camera through a full turn in
+      // under a second. Use the existing side shot just for the trick.
+      const trick = this.activePresetId === 'pov' && (entity.bmx?.spinning || entity.bmx?.banked);
+      if (launch ? launch.looked || rag.time > 0.2 : this._jumpLooked || (!trick && (entity.flightTime || 0) < (entity.sled ? .12 : .3))) return false;
       if (!followView) return false;
       if (launch) launch.looked = true; else this._jumpLooked = true;
       // the ground a car lands on there (the stadium's stands and field included)
@@ -273,12 +276,13 @@ class CameraSystem {
       // first comes down, so the camera's mark is a little farther along)
       const hv = Math.hypot(vx, vz);
       // (a sled off a bank: smaller and slower than a car's, but worth the same shot)
-      if (launch ? hv < 9 || hv * tLeft < 6 : entity.sled ? tLeft < .45 || hv < 5 : tLeft < 1.1 || hv < 8) return false;
+      if (!trick && (launch ? hv < 9 || hv * tLeft < 6 : entity.sled ? tLeft < .45 || hv < 5 : tLeft < 1.1 || hv < 8)) return false;
       const reach = launch ? tLeft * 0.75 + 0.35 : tLeft * 0.62;
       // beside the arc, a little past its middle, on whichever side has open ground
       const ax = p.x + vx * reach, az = p.z + vz * reach;
-      const sx = vz / hv, sz = -vx / hv;
-      const side = launch ? Math.min(11, 6 + hv * 0.2) : Math.min(16, 8 + hv * 0.25);
+      const sx = hv > .01 ? vz / hv : Math.cos(entity.heading);
+      const sz = hv > .01 ? -vx / hv : -Math.sin(entity.heading);
+      const side = trick ? 4.1 + hv * .15 : launch ? Math.min(11, 6 + hv * 0.2) : Math.min(16, 8 + hv * 0.25);
       // never below the arc's lower end (the take-off or where it lands), so a bowl or a dip doesn't hide it
       const landY = surface(p.x + vx * tLeft, p.z + vz * tLeft);
       // and over the river, above its water (the ground there is its bed), so the car is seen going in, not landing
@@ -324,7 +328,7 @@ class CameraSystem {
         const out = 1 + lift * 0.04;
         for (const s of [1, -1]) {
           for (const back of [0, 0.35, -0.3]) {
-            const x = ax + sx * side * out * s - (vx / hv) * side * back, z = az + sz * side * out * s - (vz / hv) * side * back;
+            const x = ax + sx * side * out * s + sz * side * back, z = az + sz * side * out * s - sx * side * back;
             const y = Math.max(above(x, z) + 1.1, floorY) + lift;
             if (hides(x, y, z)) continue;
             // (the top of the arc and the landing count most)
@@ -339,10 +343,10 @@ class CameraSystem {
       }
       best ??= { x: ax + sx * side, y: floorY + 8, z: az + sz * side, missed: -1, lift: 8 };
       const cx = best.x, cz = best.z, camY = best.y;
-      jc = this.jumpCam = { entity, after: 0, pos: new THREE.Vector3(cx, camY, cz), flight: launch ? tLeft : 0 };
+      jc = this.jumpCam = { entity, after: 0, pos: new THREE.Vector3(cx, camY, cz), flight: launch ? tLeft : 0, trick };
       // Lamp: for the jump's numbers once it lands (a car's: airtime, how far, how high): where it left the ground, back
       // along its flight so far, and the highest it gets over the ground under it
-      if (!launch) {
+      if (!launch && !trick) {
         const ft = entity.flightTime || 0;
         // (a jump that touched down a moment and took off again carries on as one: its take-off, airtime and height)
         const carry = this._jumpCarry;
@@ -393,7 +397,7 @@ class CameraSystem {
     // down as well (a couple of seconds at most past the car's own landing)
     const p = at(this._jumpAt);
     let cop = null;
-    if (!jc.flight) {
+    if (!jc.flight && !jc.trick) {
       let best = Infinity;
       for (const u of this.pursuers?.() ?? []) {
         const d = Math.hypot(u.x - p.x, u.z - p.z);
@@ -404,7 +408,7 @@ class CameraSystem {
       if (cop?.airborne) jc.copSeen = 0; else jc.copSeen = (jc.copSeen ?? 0) + dt;
     }
     const copHolds = cop && jc.copFlew && (cop.airborne || jc.copSeen < 0.6) && jc.after < 3;
-    if (jc.after > (jc.stats ? 1.0 : 0.8) && !copHolds) return this.endJumpCam(), false;
+    if (jc.after > (jc.trick ? .16 : jc.stats ? 1.0 : 0.8) && !copHolds) return this.endJumpCam(), false;
     // the camera stays put and pans with the car, a little lazily so it feels hand-held; with a cruiser, at a point
     // between the two, and opened wide enough to hold both
     this.currentPos.copy(jc.pos);
@@ -837,7 +841,10 @@ class CameraSystem {
     // The follow cameras pull back with speed, eased so that they drift back as the entity speeds up (and in as it
     // slows down); speedLag is about how far their former world-space smoothing left them trailing at 60 FPS
     this.smoothedSpeed += (Math.abs(entity.speed) - this.smoothedSpeed) * (1 - Math.exp(-dt * 3.0));
-    const speedLag = this.smoothedSpeed * 0.1;
+    // A superbike can cover ten metres in the old follower's lag
+    // alone. Keep the rider readable as the field of view opens up.
+    const motorbike = entity.bike && !entity.quiet;
+    const speedLag = motorbike ? Math.min(1.68, this.smoothedSpeed * .036) : this.smoothedSpeed * .1;
 
     // looking back (X, the left stick's click, held: controllers.js keys.lookBack): every follow view turned to see
     // what's behind, at once (a glance, not a pan), and back as it's let go
@@ -858,7 +865,8 @@ class CameraSystem {
     // Clear the driver's head while keeping the headliner and side
     // glass inside the frustum. Restore the street lens on exit.
     const transfer = this.controllerManager.doorMove;
-    const near = (entity.cockpit || transfer) && this.controllerManager.viewInside && !back ? .142 : .35;
+    const helmet = entity.bike && (!entity.quiet || entity.bmx) && entity.riderMesh?.visible;
+    const near = (entity.cockpit || transfer || helmet) && this.controllerManager.viewInside && !back ? .142 : .35;
     if (this.camera.near !== near) {
       this.camera.near = near;
       this.camera.updateProjectionMatrix();
@@ -933,6 +941,16 @@ class CameraSystem {
             coachView(frame, !!entity.onBus, desiredPos, desiredLook, this.orbitYawOffset, this.orbitPitchOffset, back);
             break;
           }
+        }
+        if (helmet && !back) {
+          // Look past the bars as the rider tucks and banks. Keep the
+          // horizon steady even when the front wheel is high in the air.
+          const eye = entity.riderMesh.position;
+          const s = Math.sin(totalYaw), c = Math.cos(totalYaw);
+          const pitch = (entity.bmx ? .34 : .258) - (entity.wheelie || 0) * .14 + Math.sin(this.orbitPitchOffset) * .78;
+          desiredPos.set(eye.x - s * .207, eye.y - .032, eye.z - c * .207);
+          desiredLook.set(desiredPos.x + 6 * s, desiredPos.y - 6 * pitch, desiredPos.z + 6 * c);
+          break;
         }
         let fwdOffset = 0.35;
         let eyeY = 1.68;
@@ -1182,7 +1200,9 @@ class CameraSystem {
     const riding = entity.type === 'car' || entity.type === 'cyclist';
     // (and a few degrees more with the nitrous open, as it eases open and shut: none for reduced motion)
     const nos = follow && riding && !reducedMotion?.matches ? entity.nos?.on || 0 : 0;
-    const extra = follow && riding ? SPEED_FOV * clamp01((this.smoothedSpeed - 8) / 22) + NOS_FOV * nos : 0;
+    const visor = cm.viewInside && entity.bike && (!entity.quiet || entity.bmx) && !this._back;
+    const extra = visor ? 11 + (reducedMotion?.matches ? 0 : clamp01((this.smoothedSpeed - 12) / 30) * 4 + (entity.nos?.on || 0) * 3)
+      : follow && riding ? SPEED_FOV * clamp01((this.smoothedSpeed - 8) / 22) + NOS_FOV * nos : 0;
     if (Math.abs(extra - (this.fovExtra || 0)) > 0.05 || (extra === 0 && this.fovExtra)) {
       this.fovExtra = extra;
       this.projectFov();

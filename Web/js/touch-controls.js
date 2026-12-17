@@ -7,7 +7,7 @@ const MAX_RADIUS = 44;
 // Each action button shows a picture only; its words stay as the button's spoken name.
 const TOUCH_ICONS = {
   Sled: 'i-sled', 'Sled again': 'i-sled', 'Get off sled': 'i-get-out', 'Back to top': 'i-reset',
-  Jump: 'i-jump', Handbrake: 'i-handbrake', Ascend: 'i-ascend', Descend: 'i-descend',
+  Jump: 'i-jump', Hop: 'i-jump', Wheelie: 'i-wheelie', Handbrake: 'i-handbrake', Ascend: 'i-ascend', Descend: 'i-descend',
   'Get in': 'i-get-in', 'Get out': 'i-get-out', 'Jump out': 'i-jump-out',
 };
 
@@ -17,6 +17,7 @@ class TouchControls {
     this.root = document.getElementById('touch-controls');
     this.stick = document.getElementById('touch-stick');
     this.knob = document.getElementById('touch-stick-knob');
+    this.boost = this.root?.querySelector('[data-touch-action="boost"]');
     this.buttons = this.root ? [...this.root.querySelectorAll('[data-touch-action]')] : [];
     this.buttonPointers = new Map();
     this.stickPointer = null;
@@ -174,12 +175,16 @@ class TouchControls {
     this.mode = mode;
     if (this.siren) this.siren.hidden = mode !== 'car' || !this.sirenCan;
     if (this.tow) this.tow.hidden = mode !== 'car' || !this.towWords;
-    const labels = { up: this.controller.entities.person.sled ? 'Back to top' : mode === 'helicopter' ? 'Ascend' : mode === 'car' ? 'Handbrake' : 'Jump', down: 'Descend' };
+    const motorbike = mode === 'car' && this.controller.entities.car.bike && !this.controller.entities.car.quiet;
+    const bmx = mode === 'car' && this.controller.entities.car.bmx;
+    const labels = { boost: bmx ? 'Trick' : 'NOS', up: bmx ? 'Hop' : motorbike ? 'Wheelie' : this.controller.entities.person.sled ? 'Back to top' : mode === 'helicopter' ? 'Ascend' : mode === 'car' ? 'Handbrake' : 'Jump', down: 'Descend' };
     for (const button of this.buttons) {
       const action = button.getAttribute('data-touch-action');
-      button.hidden = (action === 'up' && mode !== 'person' && mode !== 'helicopter' && mode !== 'car') || (action === 'down' && mode !== 'helicopter');
+      button.hidden = (action === 'up' && mode !== 'person' && mode !== 'helicopter' && mode !== 'car') || (action === 'down' && mode !== 'helicopter')
+        || (action === 'boost' && !bmx && !(mode === 'car' && this.controller.entities.car.nos));
+      if (action === 'boost') button.textContent = labels.boost;
       button.setAttribute('aria-label', labels[action]);
-      this.setIcon(action, TOUCH_ICONS[labels[action]]);
+      if (TOUCH_ICONS[labels[action]]) this.setIcon(action, TOUCH_ICONS[labels[action]]);
     }
   }
 

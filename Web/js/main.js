@@ -446,7 +446,7 @@ async function initApp() {
   // the docks and boat launches on the river and its ponds, with boats tied up (boat-docks.js)
   const docksPart = await live.keep('boatDocks', () => cityPart((g) => buildBoatDocks(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/boat-docks.js', 'js/dock-fit.js', 'js/touring-kayak.js', 'js/watercraft.js', 'js/timber.js', 'data/boat-docks.json'] });
   // the Ann Arbor Skatepark in Veterans Memorial Park (skate-park.js)
-  const skatePart = await live.keep('skatePark', () => cityPart((g) => buildSkatePark(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/skate-park.js', 'data/skate-park.json'] });
+  const skatePart = await live.keep('skatePark', () => cityPart((g) => buildSkatePark(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/skate-park.js', 'js/tsl-materials.js', 'data/skate-park.json'] });
   // what's on the mountain bike trails: rocks, roots, logs, berms, tabletops and trail posts (mtb-trails.js)
   const mtbPart = await live.keep('mtbTrails', () => cityPart((g) => buildMtbTrails(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/mtb-trails.js', 'data/mtb-trails.json'] });
   // the Border to Border Trail's fresh asphalt and centre line, its wayfinding signs and markers (b2b-trail.js)
@@ -534,10 +534,10 @@ async function initApp() {
   // Lamp: trees, lamps and street furniture were placed on the ground as they were built; the street level under them
   // is set on it here
   const details = await live.keep('streetDetails', () => cityPart(async (g) => {
-    const made = await buildStreetDetails(g, allColliders, streetFurniture, parkingPart.made.inside, draftedPart.made.yard || [], bleachersPart.made.colliders || [], paved, pavilions.sites);
+    const made = await buildStreetDetails(g, allColliders, streetFurniture, parkingPart.made.inside, draftedPart.made.yard || [], bleachersPart.made.colliders || [], paved, pavilions.sites, skatePart.made);
     await setOnTerrain(g.getObjectByName('StreetDetails'));
     return made;
-  }, { cull: setupSceneCulling, still: true }), { inputs: [heights, grid, outskirtsPart, landmarks, blocks, parkingPart, draftedPart, bleachersPart, b2bPart], from: [...TREE_DATA, 'data/street-furniture.json', 'js/street-details.js', 'js/sports-posts.js', 'js/court-nets.js',
+  }, { cull: setupSceneCulling, still: true }), { inputs: [heights, grid, outskirtsPart, landmarks, blocks, parkingPart, draftedPart, bleachersPart, b2bPart, skatePart], from: [...TREE_DATA, 'data/street-furniture.json', 'js/street-details.js', 'js/sports-posts.js', 'js/court-nets.js',
     'js/pavilion-sites.js', 'js/park-pavilions.js', 'js/gallup-docks.js', 'js/park-art.js', 'js/park-fixtures.js', 'js/park-finish.js', 'js/park-ground.js', 'js/metalwork.js', 'js/surface-tile.js', 'js/timber.js', 'js/wheel-support.js', 'js/rail-grid.js', 'js/bridge-structure.js', 'js/globe-lamps.js', 'js/tree-pits.js', 'js/scene-culling.js', 'js/tree-placements.js', 'js/drafted-yards.js', 'js/trees.js', 'js/fallen-tree.js', 'js/champion-trees.js'] });
   const streetDetails = details.made;
   const streetField = createStreetField(cityBlocks.allBlocks, streetDetails.canopy);
@@ -1343,7 +1343,8 @@ async function initApp() {
       // A bicycle can be saved between two stands where a sedan
       // would not fit. Restore its footprint before teleporting.
       const cycle = saved.carLook?.kind === 'bicycle' || saved.carLook?.kind === 'ebike';
-      if (cycle) controllerManager.restyleCar(saved.carLook);
+      const fitFirst = cycle || saved.carLook?.kind === 'bmx' || saved.carLook?.kind === 'superbike';
+      if (fitFirst) controllerManager.restyleCar(saved.carLook);
       for (const mode of Object.keys(controllerManager.entities)) {
         const p = saved.entities?.[mode];
         if (!p || ![p.x, p.y, p.z, p.heading].every(Number.isFinite)) continue;
@@ -1357,7 +1358,7 @@ async function initApp() {
       else if (cycle) {
         const p = controllerManager.entities.car.position;
         if (p.y < groundHeight(p.x, p.z) + 2) racksPart.made.reserve(saved.carLook.kind, p.x, p.z, true);
-      } else if (saved.carLook && !isOwnLook(saved.carLook)) controllerManager.restyleCar(saved.carLook);
+      } else if (saved.carLook && !fitFirst && !isOwnLook(saved.carLook)) controllerManager.restyleCar(saved.carLook);
       // the machine they drove off in is no longer at its dig
       const sc = saved.entities?.car;
       // airstairs, the fuel truck or a tug driven and left standing are the airport's, the player's car hidden; while
@@ -1840,6 +1841,16 @@ async function initApp() {
       { keys: ['KeyB'], pad: [BUTTON.B], does: 'Horn' }, { keys: ['KeyL'], pad: [BUTTON.UP], does: 'Siren', siren: true },
       { keys: ['KeyR'], pad: [BUTTON.RIGHT], does: 'Radio' }, { pad: [STICK.RIGHT], does: 'Orbit' },
       { keys: ['KeyX'], pad: [BUTTON.LSTICK], does: 'Look back' }],
+    bmx: [{ keys: ['KeyW', 'KeyS'], pad: [TRIGGER.RT, TRIGGER.LT], does: 'Pedal / brake' },
+      { keys: ['KeyA', 'KeyD'], pad: [STICK.LEFT], does: 'Steer' },
+      { keys: ['Space'], pad: [BUTTON.A], does: 'Hop' },
+      { keys: ['KeyA', 'KeyD', 'Space'], pad: [STICK.LEFT, BUTTON.A], does: '360' },
+      { keys: ['ShiftLeft'], pad: [BUTTON.RSTICK], does: 'Tabletop' }],
+    motorbike: [{ keys: ['KeyW', 'KeyS'], pad: [TRIGGER.RT, TRIGGER.LT], does: 'Ride / brake' },
+      { keys: ['KeyA', 'KeyD'], pad: [STICK.LEFT], does: 'Lean' },
+      { keys: ['KeyW', 'Space'], pad: [TRIGGER.RT, BUTTON.A], does: 'Wheelie' },
+      { keys: ['KeyB'], pad: [BUTTON.B], does: 'Horn' },
+      { keys: ['KeyX'], pad: [BUTTON.LSTICK], does: 'Look back' }],
     cyclist: [{ keys: ['KeyW', 'KeyS'], pad: [TRIGGER.RT, TRIGGER.LT], does: 'Pedal' },
       { keys: ['KeyA', 'KeyD'], pad: [STICK.LEFT], does: 'Steer' }, { keys: ['Space'], pad: [BUTTON.A], does: 'Brake' },
       { keys: ['KeyB'], pad: [BUTTON.B], does: 'Bell' }, orbit, { keys: ['KeyR'], pad: [BUTTON.RIGHT], does: 'Music' },
@@ -1967,7 +1978,7 @@ async function initApp() {
   const hud = { shownMph: -1, shownGear: '', shownRpm: -1, clock: 0, lastClock: 0 };
   function gearReadout(ent) {
     hud.lastClock = hud.clock;
-    return ent.cockpit?.reading ?? hudCluster(ent, controllerManager.carLook?.kind, hud.clock);
+    return ent.cockpit?.reading ?? ent.bikeDial?.reading ?? hudCluster(ent, controllerManager.carLook?.kind, hud.clock);
   }
 
   // The speedometer: the speed in large digits over a bar filled to its share of the mode's top speed
@@ -1984,6 +1995,8 @@ async function initApp() {
     if (mode === 'helicopter' && controllerManager.entities.helicopter.craft === 'plane') mode = 'plane';
     if (mode === 'kayak' && controllerManager.entities.kayak.boat === 'motorboat') mode = 'motorboat';
     if (mode === 'car' && controllerManager.entities.car.train) mode = 'train';
+    if (mode === 'car' && controllerManager.entities.car.bmx) mode = 'bmx';
+    if (mode === 'car' && controllerManager.entities.car.bike && !controllerManager.entities.car.quiet) mode = 'motorbike';
     if (mode === 'person' && sledding.active) mode = 'sled';
     if (mode === 'person' && golf.active) mode = 'golf';
     if (mode === 'person' && fishing.active) mode = 'fishing';
@@ -2432,6 +2445,29 @@ async function initApp() {
     if (changed) renderControlHints(cm.activeMode);
   }
 
+  // Share the normal handoff when starting a ride from the menu. The truck lift, trailer,
+  // train or special vehicle must be returned to its world owner before changing bodies.
+  function leaveVehicle(cm, car) {
+    // (a car on the tow truck's lift set down where it is first)
+    if (car.lifted) { const down = lowerCar(car, cm); if (down?.collider) addColliders([down.collider]); }
+    // the car the player had is left parked where it is (a machine from the road work, back on the ground there)
+    let drop = { ...cm.carLook, x: car.position.x, z: car.position.z, yaw: car.heading,
+      y: car.airborne ? 0 : Math.max(0, car.position.y - cm.getGroundHeight(car.position.x, car.position.z, 'car', -Infinity)) };
+    // (a train they had stands on its line where they left it: railways.js)
+    if (car.train) { cm.leaveTrain(); drop = null; }
+    else if (GROUND_KINDS.has(car.machine)) { airportPart.made.leaveGround(drop.x, drop.z, drop.yaw, cartYaws(car)); drop = null; }
+    else if (car.special) { addColliders(specials.leave(cm.carLook, drop.x, drop.z, drop.yaw)); dropColliderCells(); drop = null; }
+    else if (car.machine) { roadWork.leave(drop.x, drop.z, drop.yaw); dropColliderCells(); drop = null; }
+    // a semi left parked whole, trailer and all; a pickup left parked with its trailer behind it (trailers.js)
+    else if (car.rig === 'semi') { addColliders(truckRigs.leave(cm.carLook, drop.x, drop.z, drop.yaw, car.trailer?.yaw ?? drop.yaw)); dropColliderCells(); drop = null; }
+    else if (car.trailer) {
+      addColliders(truckRigs.leaveTrailer(cm.carLook, drop.x, drop.z, drop.yaw, car.trailer.yaw ?? drop.yaw));
+      dropColliderCells();
+      delete drop.trailer; delete drop.thex;
+    }
+    return drop;
+  }
+
   function getInOrOut() {
     if (mapSystem.isFullMapOpen) return;
     const cm = controllerManager;
@@ -2492,23 +2528,7 @@ async function initApp() {
     const car = cm.entities.car;
     let drop = null;
     if (choice.parked || choice.moving || choice.machine || choice.rack || choice.ground || choice.semi || choice.special || choice.bus || choice.train) {
-      // (a car on the tow truck's lift set down where it is first)
-      if (car.lifted) { const down = lowerCar(car, cm); if (down?.collider) addColliders([down.collider]); }
-      // the car the player had is left parked where it is (a machine from the road work, back on the ground there)
-      drop = { ...cm.carLook, x: car.position.x, z: car.position.z, yaw: car.heading,
-        y: Math.max(0, car.position.y - cm.getGroundHeight(car.position.x, car.position.z, 'car', -Infinity)) };
-      // (a train they had stands on its line where they left it: railways.js)
-      if (car.train) { cm.leaveTrain(); drop = null; }
-      else if (GROUND_KINDS.has(car.machine)) { airportPart.made.leaveGround(drop.x, drop.z, drop.yaw, cartYaws(car)); drop = null; }
-      else if (car.special) { addColliders(specials.leave(cm.carLook, drop.x, drop.z, drop.yaw)); dropColliderCells(); drop = null; }
-      else if (car.machine) { roadWork.leave(drop.x, drop.z, drop.yaw); dropColliderCells(); drop = null; }
-      // a semi left parked whole, trailer and all; a pickup left parked with its trailer behind it (trailers.js)
-      else if (car.rig === 'semi') { addColliders(truckRigs.leave(cm.carLook, drop.x, drop.z, drop.yaw, car.trailer?.yaw ?? drop.yaw)); dropColliderCells(); drop = null; }
-      else if (car.trailer) {
-        addColliders(truckRigs.leaveTrailer(cm.carLook, drop.x, drop.z, drop.yaw, car.trailer.yaw ?? drop.yaw));
-        dropColliderCells();
-        delete drop.trailer; delete drop.thex;
-      }
+      drop = leaveVehicle(cm, car);
       if (choice.semi) {
         // a semi off a loading dock (trailers.js); the car the player had is left parked
         if (drop) { const done = parkedCars.take(null, drop); if (done?.collider) addColliders([done.collider]); }
@@ -3256,6 +3276,67 @@ async function initApp() {
     return teleportTo(s.x, s.z, Math.atan2(Math.cos(s.faceA), Math.sin(s.faceA)), 0);
   }
 
+  // Pick up a previously parked loan before creating another. The old car stays where it was.
+  const rides = {
+    superbike: { x: -141.6, z: 2352, heading: Math.atan2(-8, -519.2), hex: 0xe62636 },
+    // The flat run-in to the skatepark's funbox and bowl.
+    bmx: { x: -2570.43, z: -530.68, heading: Math.atan2(.554, -.832), hex: 0x05cabe }
+  };
+  // Leave space to pull away and to learn the controls. Search within
+  // the same straight section, including traffic approaching from behind.
+  function openLane(start) {
+    const sn = Math.sin(start.heading), cs = Math.cos(start.heading);
+    let best = start, room = -1;
+    for (const d of [0, 28, -28, 56, -56, 84, -84, 112]) {
+      const x = start.x + sn * d, z = start.z + cs * d;
+      if (!controllerManager.clearSpot(x, z, 1.2, controllerManager.getGroundHeight(x, z, 'car'))) continue;
+      let gap = 58;
+      for (const fleet of [trafficSystem.cars, trafficSystem.buses]) {
+        for (const v of fleet) {
+          if (!v.edge || Math.abs((v.x - x) * cs - (v.z - z) * sn) > 3.1) continue;
+          const ahead = (v.x - x) * sn + (v.z - z) * cs;
+          gap = Math.min(gap, ahead > 0 ? ahead : -ahead * 1.4);
+        }
+      }
+      if (gap > room) { room = gap; best = { x, z, heading: start.heading }; }
+      if (gap === 58) break;
+    }
+    return best;
+  }
+  function startRide(kind) {
+    const start = rides[kind], cm = controllerManager, car = cm.entities.car;
+    if (!start || mapSystem.isFullMapOpen) return;
+    if (golf.active) golf.quit();
+    if (fishing.active) fishing.quit();
+    if (hookGame.active) hookGame.quit();
+    cm.finishDoor();
+    cm.cycleMove = null;
+    if (cm.carLook?.kind !== kind) {
+      const drop = rides[cm.carLook?.kind] ? null : leaveVehicle(cm, car);
+      const done = parkedCars.take(parkedCars.leftRide(kind), drop);
+      if (done?.collider) addColliders([done.collider]);
+      cm.restyleCar({ kind, hex: start.hex });
+    }
+    cm.stopCar(car);
+    car.coasting = false;
+    if (car.nos) { car.nos.left = 1; car.nos.empty = false; }
+    selectMode('car');
+    const spot = kind === 'superbike' ? openLane(start) : start;
+    teleportTo(spot.x, spot.z, spot.heading, 0);
+    const pad = input().kind === 'controller';
+    if (car.bmx) {
+      showNotice(touchControls.available ? 'Tap Hop to jump · Steer + Hop for a 360 · Trick for a tabletop'
+        : pad ? 'A to hop · Steer + A for a 360 · Press right stick for a tabletop'
+          : 'Space to hop · A or D + Space for a 360 · Shift for a tabletop', 5);
+    } else showNotice(touchControls.available ? 'Throttle + wheelie · Hold NOS to boost'
+      : pad ? 'RT + A to wheelie · Hold right stick in for NOS' : 'W + Space to wheelie · Hold Shift for NOS', 4);
+    savePlayerState();
+  }
+  document.querySelectorAll('[data-ride]').forEach(btn => btn.addEventListener('click', () => {
+    closePopovers();
+    startRide(btn.dataset.ride);
+  }));
+
   function toSledHill(hill) {
     const cm = controllerManager;
     if (golf.active) golf.quit();
@@ -3955,7 +4036,10 @@ async function initApp() {
     if (!NO_ANIMALS) animalsPart.made.update(dt, elapsed, animalCtx);
     mark('animals');
     // the dial's name follows whatever the player is in, however they got into it
-    const dialLabel = sledding.active ? 'Toboggan' : controllerManager.getActiveEntity()?.label;
+    const dialEntity = controllerManager.getActiveEntity();
+    const dialLabel = sledding.active ? 'Toboggan' : dialEntity?.bmx?.show > 0 ? 'BMX · ' + dialEntity.bmx.label
+      : dialEntity?.wheelieTime > 0 && dialEntity.wheelieDistance > 1
+      ? `Wheelie · ${Math.round(dialEntity.wheelieDistance * 3.28084)} ft` : dialEntity?.label;
     if (elMode && dialLabel && dialLabel !== elMode.dataset.label) setDialName(dialLabel);
     const kayak = controllerManager.entities.kayak;
     if (kayak.strokes !== heardStrokes) {
@@ -4221,7 +4305,10 @@ async function initApp() {
         if (elNos.hidden !== !nos) elNos.hidden = !nos;
         if (nos) {
           const left = Math.round(nos.left * 100) / 100, lit = nos.on > 0.1;
-          if (left !== hud.nosLeft) { hud.nosLeft = left; elNosFill.style.transform = `scaleX(${left})`; }
+          if (left !== hud.nosLeft) {
+            hud.nosLeft = left; elNosFill.style.transform = `scaleX(${left})`;
+            touchControls.boost?.style.setProperty('--charge', `${Math.round(left * 100)}%`);
+          }
           if (lit !== hud.nosLit) { hud.nosLit = lit; elNos.classList.toggle('on', lit); }
         }
       }

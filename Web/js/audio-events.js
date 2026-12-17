@@ -218,6 +218,19 @@ function crashBody(ctx, seed) {
   }, 0.7);
 }
 
+// A pressurised tyre hitting concrete. A short low ring under a
+// broader slap from the contact patch, made once on the first landing.
+function bmxTyre(ctx) {
+  const random = randomSource(1657);
+  let rubber = 0;
+  const k = 1 - Math.exp(-TAU * 920 / ctx.sampleRate);
+  return makeBuffer(ctx, .16, (t) => {
+    rubber += (random() * 2 - 1 - rubber) * k;
+    const ring = Math.sin(TAU * (91 * t + .86 * (1 - Math.exp(-63 * t))));
+    return ring * Math.exp(-39 * t) * .32 + rubber * Math.exp(-64 * t);
+  }, .42);
+}
+
 function crashMetal(ctx, seed) {
   const random = randomSource(seed);
   const creases = Array.from({ length: 10 }, () => ({
@@ -859,6 +872,7 @@ export function createEventResources(ctx, resources) {
     animals: {}
   };
   lazy(out, 'trainHorn', () => trainHorn(ctx));
+  lazy(out, 'bmxTyre', () => bmxTyre(ctx));
   lazy(out.crashes, 'body', () => Array.from({ length: 3 }, (_, i) => crashBody(ctx, i + 301)));
   lazy(out.crashes, 'metal', () => Array.from({ length: 3 }, (_, i) => crashMetal(ctx, i + 401)));
   lazy(out.crashes, 'debris', () => Array.from({ length: 3 }, (_, i) => crashDebris(ctx, i + 501)));
@@ -1011,6 +1025,10 @@ export function playEvent(ctx, resources, kind, output, options = {}) {
     play(resources.splashes[(v + 1) % n], start + 0.02, 0.62 + random() * 0.08, 0.8);
     play(resources.splashes[(v + 2) % n], start + 0.05, 1.05 + random() * 0.1, 0.5 * intensity);
     for (let i = 0; i < 5; i++) play(resources.splashes[(v + i) % n], start + 0.45 + i * 0.09 + random() * 0.08, 1.5 + random() * 0.5, 0.18 * intensity);
+  } else if (kind === 'thud' && options.bmx) {
+    // Back wheel first, then a lighter tap as the fork settles.
+    play(resources.bmxTyre, start, .94 + random() * .08);
+    play(resources.bmxTyre, start + .044 + random() * .026, 1.13, .61);
   } else if (kind === 'thud') {
     // a body against the car: the crash's dull chassis thump, lower and without the metal
     const variant = Math.floor(random() * resources.crashes.body.length);

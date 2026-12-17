@@ -8,6 +8,9 @@ import { blockLift } from './wheel-support.js';
 // The frames of the pedalled two-wheelers taken from the bike lane (motorcycles.js's bicycle and e-bike): saddle, bars,
 // bottom bracket and crank, in the bike's own space (+Z forward), for the rider's pedalling (PersonRig.ride)
 export const PEDALLED = {
+  // Standing height over the low saddle. The rider bends at the knees to load and catch a hop.
+  bmx: { seat: new THREE.Vector3(0, .864, -.156), bars: new THREE.Vector3(0, .907, .3195), gripHalf: .29, sweep: -.175,
+    bracket: new THREE.Vector3(0, .29, -.072), crankLength: .161 },
   bicycle: { seat: new THREE.Vector3(0, 0.97, -0.22), bars: new THREE.Vector3(0, 0.98, 1.04 / 2 - 0.22), gripHalf: 0.22, bracket: new THREE.Vector3(0, 0.3, 0.02), crankLength: 0.16 },
   ebike: { seat: new THREE.Vector3(0, 0.97, -0.24), bars: new THREE.Vector3(0, 1.05, 1.12 / 2 - .33), gripHalf: .24, sweep: -.3, bracket: new THREE.Vector3(0, 0.3, 0.02), crankLength: 0.16 }
 };

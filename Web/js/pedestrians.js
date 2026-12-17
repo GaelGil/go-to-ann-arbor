@@ -917,7 +917,12 @@ function createPersonMaterial(pose, detail = 1, driver = uniform(new THREE.Vecto
     // are bound to the chest so this stays fixed as the driver looks
     // around. Leave the elbow, forearm and grip in their real pose.
     const shoulder = isArm.mul(smoothstep(1.37, 1.45, posAttr.y)).mul(inside);
-    const tucked = world.add(qrot(qa, vec3(0, -.104, -.218)).mul(shoulder));
+    // The helmet lens looks down between the shoulders, much nearer
+    // the bars than a driver is to the wheel. Bring both sleeves up
+    // from below the frame without shifting the cuffs or the hands.
+    const riding = step(1.5, driver.w);
+    const sleeve = isArm.mul(inside).mul(smoothstep(.10, .94, extraAttr.z).oneMinus());
+    const tucked = world.add(mix(qrot(qa, vec3(0, -.104, -.218)).mul(shoulder), vec3(0, -.61, 0).mul(sleeve), riding));
     return mix(tucked, driver.xyz, inside.mul(limb.oneMinus()));
   })();
 
@@ -1132,7 +1137,7 @@ class PersonCrowd {
       // texture fetched by texel; without that the buffer is bound as a plain vertex attribute and every
       // `pose.element(i)` ignores its index, so each vertex skins from whatever vec4 shares its vertex number.
       const pose = attributeArray(maxCount * STRIDE, 'vec4').setPBO(true).toReadOnly();
-      // Head position and right hand opening. Negative w outside a car.
+      // Head position and right hand opening. Negative w for normal views, 2 for a helmet.
       const driver = uniform(new THREE.Vector4(0, 0, 0, -1));
       const leftOpen = uniform(0);
       const mesh = new THREE.Mesh(buildPersonGeometry(detail), createPersonMaterial(pose, detail, driver, leftOpen));
@@ -1147,16 +1152,18 @@ class PersonCrowd {
     this.meshes = this.lods.map((l) => l.mesh);
   }
 
-  begin(driver = null) {
+  begin(driver = null, riderHead = null) {
     // Only the player's one-person mesh switches. Keep crowds, walking
     // and handlebars on their ordinary relaxed/grasping geometry.
-    if (driver || this.driving) {
+    if (driver || this.driving || riderHead || this.riding) {
       const l = this.lods[0];
       if (this.driving !== !!driver) {
         this.driving = !!driver;
         l.mesh.geometry = buildPersonGeometry(1, this.driving);
       }
-      l.driver.value.w = driver ? driver.open : -1;
+      this.riding = !!riderHead;
+      if (riderHead) l.driver.value.set(riderHead.x, riderHead.y, riderHead.z, 2);
+      else l.driver.value.w = driver ? driver.open : -1;
       l.leftOpen.value = driver?.openLeft || 0;
     }
     for (const l of this.lods) l.count = 0;
@@ -2793,7 +2800,7 @@ class PersonRig {
    * Riding a bicycle: `root` (Object3D) is the bike frame (pose in its parent's space, e.g. the scene), `crank` the
    * pedal crank angle. Seat, bars and bottom bracket in the frame's space (metres, +Z forward).
    */
-  ride(root, crank, { seat, bars, gripHalf = .22, sweep = 0, bracket, crankLength = .17 }, mount = null) {
+  ride(root, crank, { seat, bars, gripHalf = .22, sweep = 0, bracket, crankLength = .17, counterLean = 0 }, mount = null) {
     const s = this.s;
     this.gait = 0;
     this.run = 0;
@@ -2808,12 +2815,14 @@ class PersonRig {
     const body = mount?.body || _qRoot;
     const pitch = mount ? lerp(mount.pitch, .42 + reach, mount.seated) : .42 + reach;
     qX(_qPelvis, pitch).premultiply(body);
+    if (counterLean) _qPelvis.multiply(qZ(_q, counterLean));
     if (mount) _pelvis.copy(mount.hip);
     else toWorld(_pelvis.set(0, seat.y + 0.055 * s, seat.z + 0.03));
     this.writeBone(BONE.PELVIS, _qPelvis, _pelvis);
     _qChest.copy(_qPelvis).multiply(qX(_q, 0.2));
     this.writeBone(BONE.CHEST, _qChest, this.jointFrom(BONE.PELVIS, BONE.CHEST, _qPelvis, _pelvis, _chest));
     _qa.copy(body).multiply(qX(_q, mount ? lerp(.13, -.12, mount.seated) : -.12));
+    if (counterLean) _qa.multiply(qZ(_q, counterLean));
     this.jointFrom(BONE.CHEST, BONE.HEAD, _qChest, _chest, _v);
     this.writeBone(BONE.HEAD, _qa, _v);
     this.headPosition = (this.headPosition || new THREE.Vector3()).copy(_v);

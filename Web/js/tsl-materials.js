@@ -2858,6 +2858,42 @@ function streetIron(px, grit) {
   };
 }
 
+// Align the saw cuts with the plaza. The three signed distances follow
+// the real bowl lip, perimeter coping and funbox as the outline changes.
+function createSkateConcrete(bankLength) {
+  const st = uv(), profile = attribute('skate', 'vec4');
+  const lip = min(profile.x.abs(), profile.y.abs());
+  const high = smoothstep(.01, .16, profile.w);
+  const deck = smoothstep(.01, .05, profile.z.negate());
+  const fun = float(1).sub(smoothstep(bankLength - .025, bankLength + .025, profile.z));
+  const bowl = smoothstep(-.02, .02, profile.x);
+  const flat = float(1).sub(max(max(bowl, fun), high));
+  const grit = asphaltGrain();
+  const patch = noise2D(positionWorld.xz.mul(.52));
+  const slab = hash2D(floor(st.div(3.7))).sub(.5).mul(flat).mul(.13);
+  const cut = max(gridLine(st.x, 3.7, .009), gridLine(st.y, 3.7, .009)).mul(flat);
+  const joint = max(cut, lineAA(profile.z.sub(bankLength), .017));
+  // Greyer burnished concrete in the transitions, warm banks and a
+  // charcoal cap on the pyramid. Leave the steel itself to the mesh.
+  const wear = max(lineAA(lip, .19).mul(high), lineAA(profile.z, .14));
+  const edge = max(lineAA(lip, .075).mul(high), lineAA(profile.z, .035));
+  const base = mix(color(0x787571), color(0x908d85), patch);
+  const wall = mix(base, color(0x586878), high.mul(.8).add(bowl.mul(.18)));
+  const pad = mix(wall, mix(color(0x99856e), color(0x566069), deck), fun);
+  const damp = smoothstep(.08, .92, cityUniforms.uRoadWetness);
+  const mat = new THREE.MeshStandardNodeMaterial();
+  mat.colorNode = pad.mul(grit.mul(.5).add(patch.mul(.09)).add(slab).add(.95)
+    .sub(joint.mul(.59)).sub(wear.mul(.38)).add(edge.mul(.87))).mul(float(1).sub(damp.mul(.28)));
+  mat.normalNode = bumpNormal(grit.mul(.0018).sub(joint.mul(.004)));
+  mat.roughnessNode = float(.86).sub(wear.mul(.19)).sub(damp.mul(.36));
+  // Snow stays on the flats before it sticks to the banks or the
+  // coping. The smaller tiers use the generic, unshovelled snow mask.
+  const clearedWalk = TIER.name === 'full' || TIER.name === 'light';
+  mat.userData.snowSurface = 'walk';
+  mat.userData.snow = float(clearedWalk ? .94 : .53).sub(high.mul(.19)).sub(wear.mul(.26));
+  return mat;
+}
+
 // Walks through parks (golf.js). The joints follow the walk, but the stone
 // and the damp patches stay in world space through bends and junctions.
 function createTrailMaterials() {
@@ -4976,6 +5012,7 @@ export {
   createBillboardMaterial,
   createWaterMaterial,
   createParkLawnMaterial,
+  createSkateConcrete,
   createTrailMaterials,
   createSteamMaterial,
   createPuffMaterial,

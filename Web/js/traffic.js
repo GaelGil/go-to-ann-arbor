@@ -147,9 +147,11 @@ const CAR_KINDS = {
 };
 // A car kind's shape: a car's body or a motorcycle
 const specOf = (kind) => BODY_SPECS[kind] || MOTO_SPECS[kind] || (kind === 'semi' ? TRACTOR : kind === 'rollback' ? ROLLBACK : undefined);
-const MOTO_KINDS = Object.keys(MOTO_SPECS).filter((k) => !MOTO_SPECS[k].quiet);
+// The two-wheelers borrowed through Teleport have their own starts. Keep traffic's seeded mix.
+const trafficBikes = Object.keys(MOTO_SPECS).filter(k => !MOTO_SPECS[k].loan);
+const MOTO_KINDS = trafficBikes.filter(k => !MOTO_SPECS[k].quiet);
 // bicycles, e-scooters and hoverboards: at the curb side of the lane, where cars pass them
-const CURB_KINDS = Object.keys(MOTO_SPECS).filter((k) => MOTO_SPECS[k].quiet);
+const CURB_KINDS = trafficBikes.filter(k => MOTO_SPECS[k].quiet);
 const CURB_OFFSET = 1.2;
 
 // Retire distant actors even when looking their way: keeping them indefinitely starves upcoming streets.

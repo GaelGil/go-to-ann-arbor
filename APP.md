@@ -121,6 +121,18 @@ the city's inventory, traffic and people; Michigan Stadium ("the Big House") mod
   taken from traffic and ridden in car mode (`createBikeEntity`, handling in CAR_HANDLING); the player rides as their own
   person perched on it with the bike's helmet (`riderPose`, `riderMesh` is the helmet), so a crash over MOTO_THROW_SPEED into a wall or car throws them off (`throwMotoRider`).
   A big jump switches to a cinematic camera until landing (cameras.js), higher in the stadium. As a car lands from one, a plain notice gives its numbers: '2.1 s airtime · 96 ft · 14 ft high' (airtime, how far from take-off to landing, the highest over the ground under it: `jc.stats`, main.js `onJumpStats`), once it has been down half a second: a touch-down and take-off again is one jump, its airtime added up (`_jumpCarry`), the camera cutting to a new spot beside the new flight if it heads away.
+- **Motorbikes** have a tighter chase view and a helmet view on V. Hold W + Space (RT + A or throttle + Wheelie on touch)
+  to lift the front. Ease off or brake to land it. The gauge keeps the distance in feet briefly after touchdown.
+  Teleport → Rides → Superbike starts on South Main toward the stadium. Hold Shift (right stick click or NOS on touch)
+  on the throttle for up to four seconds. Release to use the next charge. An empty bottle takes 18 seconds to refill,
+  or one second under a gas station canopy. Sport bikes and the superbike have a six-speed inline-four soundtrack.
+  Taking a ride leaves your old vehicle parked. F works as on a borrowed motorbike.
+- **BMX** starts on the flat run up to the funbox in Ann Arbor Skatepark under Teleport → Rides.
+  Tap Space (A on a controller or Hop on touch) to bunny hop. Steer as you hop to spin a 360.
+  Shift (right stick click or Trick on touch) pops a tabletop and can also be combined with steering.
+  A tap just off the lip works too. The rider and frame turn together around a pivot above the cranks.
+  In helmet view a short side shot shows the trick before returning to the bars. Trick timing samples the
+  landing ahead on each takeoff so it can finish on a bank or down in the bowl.
 - **Trucks with trailers** (trailers.js): semis (a long-nosed sleeper tractor with a 53 ft box trailer, or a 48 ft
   flatbed of strapped lumber) and pickups towing a bowrider on a bunk trailer or a 6x12 V-nose cargo trailer. In
   traffic, one in 35 of the town's cars is a semi (main roads only, mostly straight on) and one in five of the

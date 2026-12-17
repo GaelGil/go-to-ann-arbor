@@ -8,7 +8,7 @@ import { carLayout, buildCarCabin } from './cars.js';
 import { localReflections, streetRadiance } from './street-reflections.js';
 import { bumpNormal, dropletTile } from './surface-tile.js';
 import { cityUniforms as u } from './tsl-materials.js';
-import { brakeMotion, drivingPosition, hornPressure, leverAngle, seatedDriver } from './cockpit-layout.js';
+import { brakeMotion, drivingPosition, hornPressure, leverAngle, seatedDriver, steeringMotion } from './cockpit-layout.js';
 import { cockpitModel, TRIM } from './cockpit-model.js';
 import { dashboardArt, mapDisplay } from './cockpit-art.js';
 import { mirrorFaces, mirrorKit } from './driving-mirrors.js';
@@ -192,6 +192,7 @@ export function outfitCar(pivot, spec, kit) {
   pivot.add(seat);
   const instrument = instrumentCluster();
   const pose = seatedDriver(layout);
+  const steer = steeringMotion();
   const animateBrake = brakeMotion();
   let clock = 0, pull = 0;
   kit.motion.value.set(0, 0, 0, 0);
@@ -202,7 +203,7 @@ export function outfitCar(pivot, spec, kit) {
     horn: 0,
     driver() { return pose(rim.rotation.z, pull, this.horn); },
     update(car, dt, active, handbrake = false, pedal = 0) {
-      rim.rotation.z = -car.steerAngle * 3.41;
+      rim.rotation.z = steer(active, car.steerAngle, dt);
       pull = animateBrake(active, handbrake, dt);
       lever.rotation.x = -leverAngle(pull);
       kit.parking.value = active && handbrake ? 1 : 0;

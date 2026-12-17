@@ -148,7 +148,7 @@ function createWalkSignalMaterial(clock) {
   return mat;
 }
 
-async function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStructure = null, draftedYard = [], keepOut = [], paved = null, pavilions = []) {
+async function buildStreetDetails(scene, colliders = [], streetFurniture = null, inStructure = null, draftedYard = [], keepOut = [], paved = null, pavilions = [], skatePark = null) {
   const group = new THREE.Group();
   group.name = 'StreetDetails';
 
@@ -1478,7 +1478,7 @@ async function buildStreetDetails(scene, colliders = [], streetFurniture = null,
   // Keep the actual trunks outside the pavilions and railway
   // loading gauge. The canopy can cross the edges of either.
   const { top: pavilionTop, clear: clearOfShelters } = pavilionIndex(pavilions);
-  keepWhere(keptTrees, t => t.champion || clearOfShelters(t.x, t.z, 1.33));
+  keepWhere(keptTrees, t => t.champion || (!skatePark?.keepOut(t.x, t.z, 1.1) && clearOfShelters(t.x, t.z, 1.33)));
   const beforeRail = keptTrees.length;
   keepWhere(keptTrees, t => t.champion || !nearTrack(t.x, t.z, 2.55));
   log(`[trees] ${beforeRail - keptTrees.length} trunks kept off the railway`);
@@ -1592,7 +1592,7 @@ async function buildStreetDetails(scene, colliders = [], streetFurniture = null,
     let offPath = 0;
     keepWhere(bushes, (b) => {
       const reach = Math.max(b.w, b.len) / 2;
-      if (!clearOfShelters(b.x, b.z, reach) || nearTrack(b.x, b.z, reach + 1.86)) return false;
+      if (skatePark?.keepOut(b.x, b.z, reach) || !clearOfShelters(b.x, b.z, reach) || nearTrack(b.x, b.z, reach + 1.86)) return false;
       const n = b2bNearest(b.x, b.z, reach + B2B_TREAD + 2, true);
       if (!n || n.d >= (n.way.width || B2B_TREAD) / 2 + reach + 0.4) return true;
       offPath++;
