@@ -161,6 +161,7 @@ function buildRun(scene, site, colliders, pipe, metal, trim, link, leaf) {
       detail.rod([x,y-.1,z], [x,y+H+.1,z], .056, pine, undefined, 12);
       detail.rod([x,y+H+.1,z], [x,y+H+.135,z], .063, sleeve, undefined, 12, .034);
       const hinge = new THREE.Group();
+      hinge.rotation.y = s < 0 ? yaw : yaw + Math.PI;
       hinge.position.set(xAt(s*(HALF-.042), v), yAt(cx, cz) + .083, zAt(s*(HALF-.042), v));
       part(hinge, leaf.frame, trim, 'Latch');
       part(hinge, leaf.weave, link, 'Gate mesh', false);
@@ -206,10 +207,14 @@ export function buildDogParks(scene, colliders) {
         const d = onFoot ? Math.min(Math.hypot(here.x-g.cx, here.z-g.cz),
           human ? Math.hypot(human.x-g.cx, human.z-g.cz) : Infinity) : Infinity;
         const goal = d < 3.2 ? 1 : d > 3.8 ? 0 : g.open;
+        if (g.open === goal) continue;
         g.open += Math.max(-dt*2.8, Math.min(dt*6, goal - g.open));
         const a = g.open * g.open * (3 - 2 * g.open) * 1.55 * g.direction;
         g.leaves[0].rotation.y = run.yaw - a;
         g.leaves[1].rotation.y = run.yaw + Math.PI + a;
+        // Only the moving hinges need fresh transforms in the frozen city.
+        g.leaves[0].updateMatrixWorld();
+        g.leaves[1].updateMatrixWorld();
       }
     }
   }

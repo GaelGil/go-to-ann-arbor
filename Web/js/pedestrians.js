@@ -2584,19 +2584,25 @@ class PersonRig {
     this.vx = this.vz = this.tvx = this.tvz = this.speed = this.gait = this.run = 0;
     this.diving = false;
     const t = this.time, k = smooth(0, 1, swim), ph = this.swimPhase;
-    // the body rides a little forward in each glide and sinks back as the arms recover
-    const surge = Math.sin(ph * Math.PI * 2) * 0.05 * k;
+    // Anchor at the neck rather than interpolating two pelvis depths.
+    // As the spine tips forward its vertical reach changes nonlinearly.
+    const bob = Math.sin(ph * Math.PI * 2) * lerp(.013, .025, k);
     const pitch = lerp(0.25, 1.32, k);
     qY(_qRoot, heading);
     _qPelvis.copy(_qRoot).multiply(qX(_q, pitch));
-    _pelvis.set(x, level - lerp(0.78, 0.24, k) * s + surge, z);
+    _pelvis.set(x, level, z);
+    _qChest.copy(_qRoot).multiply(qX(_q, pitch - 0.12 * k));
+    this.jointFrom(BONE.PELVIS, BONE.CHEST, _qPelvis, _pelvis, _chest);
+    const neck = this.jointFrom(BONE.CHEST, BONE.HEAD, _qChest, _chest, _v);
+    const rise = level + (lerp(.054, .03, k) + bob) * s - neck.y;
+    _pelvis.y += rise;
+    _chest.y += rise;
+    neck.y += rise;
     this.pelvisY = _pelvis.y;
     this.writeBone(BONE.PELVIS, _qPelvis, _pelvis);
-    _qChest.copy(_qRoot).multiply(qX(_q, pitch - 0.12 * k));
-    this.writeBone(BONE.CHEST, _qChest, this.jointFrom(BONE.PELVIS, BONE.CHEST, _qPelvis, _pelvis, _chest));
-    // the face stays out of the water, looking ahead
-    _qa.copy(_qRoot).multiply(qX(_q, lerp(0.05, 0.35, k) + 0.08 * Math.sin(ph * Math.PI * 2) * k));
-    this.writeBone(BONE.HEAD, _qa, this.jointFrom(BONE.CHEST, BONE.HEAD, _qChest, _chest, _v));
+    this.writeBone(BONE.CHEST, _qChest, _chest);
+    _qa.copy(_qRoot).multiply(qX(_q, lerp(0.05, 0.23, k) + 0.08 * Math.sin(ph * Math.PI * 2) * k));
+    this.writeBone(BONE.HEAD, _qa, neck);
     _front.set(0, 0, 1).applyQuaternion(_qChest);
     const arm = keyed(SWIM_ARMS, ph, _armKey), leg = keyed(SWIM_LEGS, ph, _legKey);
     for (let i = 0; i < 2; i++) {
@@ -2604,13 +2610,15 @@ class PersonRig {
       const scull = Math.sin(t * 4.2 + i * Math.PI), cycle = Math.sin(t * 3.1 + i * Math.PI);
       // a point in the chest's or the pelvis's frame (+y along the spine to the head, +z the belly, +x left)
       this.jointFrom(BONE.CHEST, LIMB.upperArm[i], _qChest, _chest, _shoulder);
-      _target.set(side * lerp(0.4 + 0.08 * scull, arm[0], k), lerp(-0.05, arm[1], k), lerp(0.3 + 0.05 * scull, arm[2], k))
+      _target.set(side * lerp(0.4 + 0.08 * scull, arm[0], k), lerp(0.275 + .035 * scull, arm[1], k), lerp(0.3 + 0.05 * scull, arm[2], k))
         .multiplyScalar(s).applyQuaternion(_qChest).add(_chest);
       _pole.set(side * 0.8, -0.3, -0.5).applyQuaternion(_qChest);
       this.limb(LIMB.upperArm[i], LIMB.forearm[i], _shoulder, _target, UPPER_ARM * s, (FOREARM + 0.07) * s, _pole, _front, side * ARM_BIND_ABDUCTION);
       this.jointFrom(BONE.PELVIS, LIMB.thigh[i], _qPelvis, _pelvis, _hip);
       _target.set(side * lerp(0.17, leg[0], k), lerp(-0.72 + 0.07 * cycle, leg[1], k), lerp(0.06 * cycle, leg[2], k))
         .multiplyScalar(s).applyQuaternion(_qPelvis).add(_pelvis);
+      // Keep the heels just below the surface as the knees draw in.
+      _target.y = Math.min(_target.y, level - .15 * s);
       _pole.set(side * lerp(0.3, 0.75, k), 0, 0.8).applyQuaternion(_qPelvis);
       const ankle = this.limb(LIMB.thigh[i], LIMB.shin[i], _hip, _target, THIGH * s, SHIN * s, _pole, _front);
       this.writeFoot(i, ankle, _qa.copy(_qPelvis).multiply(qX(_q, lerp(0.3, 1.1, k))), 0);

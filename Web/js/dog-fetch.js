@@ -11,7 +11,7 @@ const TAU = Math.PI*2;
 
 export function tennisBall() {
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(RADIUS, 22, 14),
-    new THREE.MeshStandardNodeMaterial({ color: 0xd3fa19, roughness: .97, emissive: 0x515d03 }));
+    new THREE.MeshStandardNodeMaterial({ color: 0xff4307, roughness: .96, emissive: 0x971700 }));
   mesh.name = 'Tennis ball';
   mesh.castShadow = mesh.receiveShadow = true;
   const ring = [];
@@ -19,8 +19,8 @@ export function tennisBall() {
     const a = i * TAU / 48, b = Math.cos(2*a)*.82;
     ring.push(new THREE.Vector3(Math.cos(b)*Math.sin(a), Math.sin(b), Math.cos(b)*Math.cos(a)).multiplyScalar(RADIUS));
   }
-  const seam = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(ring,true), 58, .0023, 4, true),
-    new THREE.MeshStandardNodeMaterial({ color: 0xfffce6, roughness: .87 }));
+  const seam = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(ring,true), 58, .0042, 5, true),
+    new THREE.MeshStandardNodeMaterial({ color: 0xffef74, roughness: .87 }));
   mesh.add(seam);
   mesh.visible = false;
   return mesh;
@@ -34,7 +34,7 @@ export class Fetch {
       createContactShadowMaterial({ round: true }));
     this.shadow.visible = false;
     scene.add(this.ball, this.shadow);
-    this.pos = this.ball.position;
+    this.pos = new THREE.Vector3();
     this.v = new THREE.Vector3();
     this.start = new THREE.Vector3();
     this.aim = new THREE.Vector3();
@@ -47,6 +47,8 @@ export class Fetch {
   get busy() { return this.state !== REST; }
   get throwing() { return this.state === WINDUP || (this.state === FLYING && this.t < .5); }
   get carrying() { return this.state === CARRY; }
+  get chasing() { return this.state >= WINDUP && this.state <= TAKE; }
+  get airborne() { return this.state === FLYING && !this.bounces; }
   get cue() {
     if (this.state === REST) return 'Fetch';
     if (this.state === LOOSE || this.state === FLYING) return 'Throw again';
@@ -56,6 +58,7 @@ export class Fetch {
     this.state = REST;
     this.t = this.idle = 0;
     this.ball.visible = this.shadow.visible = false;
+    this.ball.scale.setScalar(1);
     this.game.owner.pose.toss = this.game.owner.pose.hold = this.game.rig.play.grab = 0;
   }
 
@@ -85,6 +88,7 @@ export class Fetch {
     this.t = this.idle = this.bounces = 0;
     this.state = WINDUP;
     this.ball.visible = true;
+    this.ball.scale.setScalar(1);
     this.shadow.visible = false;
   }
 
@@ -110,7 +114,26 @@ export class Fetch {
   }
 
   update(dt) {
-    if (!this.busy) return;
+    if (this.busy) {
+      this.advance(dt);
+      // The felt would shrink to four pixels on a long toss. Give only
+      // the distant model a little more size, keeping the bottom on the
+      // ground and the real trajectory, catches and hand positions intact.
+      const extra = this.shadow.visible ? .85*THREE.MathUtils.smoothstep(this.pos.distanceTo(this.game.position), 3, 15) : 0;
+      this.ball.scale.setScalar(1+extra);
+      this.ball.position.copy(this.pos);
+      if (extra) {
+        this.ball.position.y = Math.max(this.pos.y, this.shadow.position.y-.019+RADIUS*(1+extra));
+        this.shadow.scale.multiplyScalar(1+extra);
+      }
+    }
+    // The city freezes the scene's world matrices. Also update while the
+    // officer is borrowing the ball, even though no fetch is in progress.
+    if (this.ball.visible) this.ball.updateMatrixWorld();
+    if (this.shadow.visible) this.shadow.updateMatrixWorld();
+  }
+
+  advance(dt) {
     const g = this.game, d = g.rig, r = d.play, p = this.pos, v = this.v;
     const owner = g.owner, rig = owner.human.rig;
     const mouth = this.mouth.set(0,.612,(d.breed.curly ? .564 : .583) - d.breed.short*.13).applyMatrix4(d.head);

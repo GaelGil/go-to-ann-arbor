@@ -41,6 +41,21 @@ function inSeat() {
   assert(cs.camera.position.distanceTo(eye.clone().add(car.position)) < 1e-6);
 }
 
+// A dog can ride in the passenger seat without changing an ordinary
+// driving view. Compare the entire camera, including the near plane.
+for (const view of ['chase','pov']) {
+  function drive(passenger) {
+    const subject = { ...car, dogPassenger: passenger };
+    const manager = { ...cm, getActiveEntity: () => subject };
+    const camera = new THREE.PerspectiveCamera(56, 16/9);
+    const system = new CameraSystem({ style: {}, addEventListener: noop }, manager, camera);
+    system.setCameraPreset(view, true);
+    for (let i = 0; i < 15; i++) system.update(.04, .04 * i);
+    return [camera.position.toArray(), camera.quaternion.toArray(), camera.near, camera.fov];
+  }
+  assert.deepEqual(drive({ phase: 1, out: 1 }), drive(null), view);
+}
+
 cs.setCameraPreset('pov', true);
 tick();
 inSeat();

@@ -8,7 +8,7 @@ const MAX_RADIUS = 44;
 const TOUCH_ICONS = {
   Sled: 'i-sled', 'Sled again': 'i-sled', 'Get off sled': 'i-get-out', 'Back to top': 'i-reset',
   Jump: 'i-jump', Hop: 'i-jump', Wheelie: 'i-wheelie', Handbrake: 'i-handbrake', Ascend: 'i-ascend', Descend: 'i-descend',
-  'Get in': 'i-get-in', 'Get out': 'i-get-out', 'Jump out': 'i-jump-out',
+  'Return to human': 'i-walk', 'Get in': 'i-get-in', 'Get out': 'i-get-out', 'Jump out': 'i-jump-out',
 };
 
 class TouchControls {
@@ -196,13 +196,13 @@ class TouchControls {
   }
 
   // Stepping into deep water, sitting down, etc. can leave the
-  // player in person mode. Release just Run without losing the stick.
+  // movement mode unchanged. Release just the boost without losing the stick.
   setRunAvailable(available) {
-    if (!this.boost || this.mode !== 'person') return;
+    if (!this.boost || (this.mode !== 'person' && this.mode !== 'dog')) return;
     // On phones the charge ring is visible but the dashboard isn't.
     // Explain why holding Run no longer works as the ring fills up.
     if (this.available && available) {
-      const label = this.controller.entities.person.stamina?.empty ? 'Release' : 'Run';
+      const label = this.controller.entities[this.mode].stamina?.empty ? 'Release' : this.mode === 'dog' ? 'Zoom' : 'Run';
       if (this.boost.textContent !== label) {
         this.boost.textContent = label;
         this.boost.setAttribute('aria-label', label);

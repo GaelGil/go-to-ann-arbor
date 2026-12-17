@@ -1753,7 +1753,7 @@ async function initApp() {
   }
 
   // 6. Wire UI Controls (Strictly using safe DOM APIs: textContent, classList, addEventListener)
-  const modeButtons = document.querySelectorAll('[data-mode]');
+  const modeButtons = document.querySelectorAll('#mode-switch [data-mode], .pop-mode');
   const cameraButtons = document.querySelectorAll('[data-camera]');
   const timeButtons = document.querySelectorAll('[data-time]');
   const teleportButtons = document.querySelectorAll('[data-teleport]');
@@ -1812,6 +1812,7 @@ async function initApp() {
   const gamepadControls = new GamepadControls(controllerManager, cameraSystem, {
     onCycleMode: (step) => {
       const modes = ['person', 'car', 'cyclist', 'helicopter', 'kayak'];
+      if (dog.active) modes.push('dog');
       travelBy(modes[(modes.indexOf(controllerManager.activeMode) + step + modes.length) % modes.length]);
     },
     onCycleCamera: cycleCamera,
@@ -1913,11 +1914,11 @@ async function initApp() {
   controlHints.swing = [{ keys: ['KeyW', 'KeyS'], pad: [STICK.LEFT], does: 'Pump' }, { keys: ['KeyF'], pad: [BUTTON.X], does: 'Jump off' }];
   // Getting out of a car on the move or the helicopter in the air is a jump, and its hint says so
   controlHints.dog = [
-    { keys: ['KeyW','KeyS'], does: 'Trot' }, { keys: ['KeyA','KeyD'], does: 'Turn' },
-    { pad: [STICK.LEFT], does: 'Trot' }, { keys: ['ShiftLeft'], pad: [TRIGGER.RT], does: 'Zoomies' },
-    { keys: ['Space'], pad: [BUTTON.A], does: 'Jump' }, { keys: ['KeyB'], pad: [BUTTON.B], does: 'Bark' },
+    { pad: [STICK.LEFT], keys: ['KeyW','KeyS'], does: 'Trot' }, { keys: ['KeyA','KeyD'], does: 'Turn' },
+    { keys: ['ShiftLeft'], pad: [TRIGGER.RT], does: 'Zoomies', land: true },
+    { keys: ['Space'], pad: [BUTTON.A], does: 'Jump', land: true }, { keys: ['KeyB'], pad: [BUTTON.B], does: 'Bark' },
     { keys: ['KeyG'], pad: [BUTTON.UP], dog: true }, { keys: ['KeyF'], pad: [BUTTON.X], getIn: true },
-    { keys: ['Digit1'], does: 'Walk' }
+    { keys: ['Digit1'], does: 'Return to human', human: true }
   ];
   let dogWords = '';
   let jumpOut = false;
@@ -2037,6 +2038,7 @@ async function initApp() {
     const pad = on.kind === 'controller';
     const items = (controlHints[mode] || []).filter((hint) => (pad ? hint.pad : hint.keys) && !(hint.getIn && !getInWords) && !(hint.dog && !dogWords)
       && !(hint.siren && !sirenCan()) && !(hint.boat && !towWords) && !(hint.nos && !controllerManager.entities.car.nos)
+      && !(hint.human && getInWords === hint.does) && !(hint.land && dog.swim)
       && !(hint.run && !controllerManager.entities.person.stamina?.available)).map((hint) => {
       const item = document.createElement('span');
       item.className = 'hint';
@@ -2052,7 +2054,7 @@ async function initApp() {
       }
       const words = document.createElement('span');
       words.className = 'hint-label';
-      words.textContent = dog.riding && hint.does === 'Horn' ? 'Bark' : hint.dog ? dogWords : hint.getIn ? getInWords : hint.getOut && jumpOut ? 'Jump out' : hint.boat ? towWords : hint.getOut && boatLoad ? 'Load the boat'
+      words.textContent = dog.swim && hint.does === 'Trot' ? 'Swim' : dog.riding && hint.does === 'Horn' ? 'Bark' : hint.dog ? dogWords : hint.getIn ? getInWords : hint.getOut && jumpOut ? 'Jump out' : hint.boat ? towWords : hint.getOut && boatLoad ? 'Load the boat'
         : hint.siren && controllerManager.entities.car.sirenKind === 'beacon' ? 'Strobes' : hint.does;
       item.appendChild(words);
       return item;
@@ -2116,24 +2118,36 @@ async function initApp() {
     touchControls.setMode(controllerManager.activeMode);
     gamepadControls.reset();
     modeButtons.forEach((btn) => {
-      btn.classList.toggle('active', btn.getAttribute('data-mode') === (mode === 'dog' ? 'person' : mode));
+      const id = btn.dataset.mode;
+      if (id === 'dog') btn.hidden = !dog.active;
+      if (id === 'person') {
+        btn.querySelector('.mode-label, .pop-name').textContent = dog.active ? 'Human' : 'Walk';
+        if (btn.id) btn.title = dog.active ? 'Return to human [1]' : 'Person [1]';
+      }
+      btn.classList.toggle('active', id === mode);
     });
+    document.querySelector('#cam-chase kbd').hidden = dog.active;
     document.body.dataset.mode = mode;
     placeModeIndicator();
     // the touch bar's first button shows how the player travels now, its list which one
-    const modeIcon = mode === 'dog' ? '#i-paw' : document.querySelector(`#mode-switch [data-mode="${mode}"] use`)?.getAttribute('href');
+    const modeIcon = document.querySelector(`#mode-switch [data-mode="${mode}"] use`)?.getAttribute('href');
     if (modeIcon) document.querySelector('#cb-mode use')?.setAttribute('href', modeIcon);
-    document.querySelectorAll('.pop-mode').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
     const ent = controllerManager.getActiveEntity();
     if (elMode) setDialName(ent.label);
     jumpOut = false;
     renderControlHints(mode);
   }
 
-  // 1 to 5 (the mode buttons, the bumpers): another way of getting around starts at its own view of the city, unless
+  // The mode buttons, number keys and bumpers: another way of getting around starts at its own view of the city, unless
   // it's already close by (the car the player just stepped out of), when the player simply takes it
   function travelBy(mode) {
     const cm = controllerManager;
+    // A park dog is only chosen on foot. While riding, return to that
+    // same dog through the normal safe car exit, including the door hop.
+    if (mode === 'dog') {
+      if (dog.riding && cm.activeMode === 'car') getInOrOut();
+      return;
+    }
     if (mode === 'car' && GROUND_KINDS.has(cm.entities.car.machine) && !airportPart.made.groundHeld) retakeGround();
     if (cm.activeMode === 'dog' && mode === 'person') { selectMode('person'); return; }
     if (mode === cm.activeMode || !cm.entities[mode]) { selectMode(mode); return; }
@@ -2973,13 +2987,8 @@ async function initApp() {
 
   modeButtons.forEach((btn) => {
     btn.addEventListener('click', () => {
-      travelBy(btn.getAttribute('data-mode'));
-    });
-  });
-  document.querySelectorAll('.pop-mode').forEach((btn) => {
-    btn.addEventListener('click', () => {
       travelBy(btn.dataset.mode);
-      closePopovers();
+      if (btn.classList.contains('pop-mode')) closePopovers();
     });
   });
 
@@ -3436,7 +3445,8 @@ async function initApp() {
         travelBy('kayak');
         break;
       case 'Digit6':
-        selectCamera('chase', true);
+        if (dog.active) travelBy('dog');
+        else selectCamera('chase', true);
         break;
       case 'Digit8':
         selectCamera('pov', true);
@@ -4321,19 +4331,20 @@ async function initApp() {
         elLimit.classList.toggle('over', !!limit && mphExact > limit + 10);
       }
       // A single meter and touch ring, with independent reserves.
-      const stamina = dialMode === 'person' && ent.stamina?.available ? ent.stamina : null;
+      const onFoot = dialMode === 'person' || dialMode === 'dog';
+      const stamina = onFoot && ent.stamina?.available ? ent.stamina : null;
       if (hud.canRun !== !!stamina) {
         hud.canRun = !!stamina;
-        if (dialMode === 'person') renderControlHints(dialMode);
+        if (onFoot) renderControlHints(dialMode);
       }
-      if (dialMode === 'person') touchControls.setRunAvailable(!!stamina);
+      if (onFoot) touchControls.setRunAvailable(!!stamina);
       if (elNos) {
         const nos = dialMode === 'car' ? ent.nos : null;
         const reserve = stamina || nos;
         if (elNos.hidden !== !reserve) elNos.hidden = !reserve;
-        if (stamina && hud.winded !== stamina.empty) {
-          hud.winded = stamina.empty;
-          if (elEffort) elEffort.textContent = stamina.empty ? 'RELEASE' : 'STAMINA';
+        if (stamina && elEffort) {
+          const label = stamina.empty ? 'RELEASE' : dialMode === 'dog' ? 'ZOOMIES' : 'STAMINA';
+          if (hud.effort !== label) elEffort.textContent = hud.effort = label;
         }
         if (reserve) {
           const left = Math.round(reserve.left * 100) / 100, lit = stamina ? stamina.running : nos.on > 0.1;

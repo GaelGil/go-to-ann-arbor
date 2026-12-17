@@ -211,11 +211,11 @@ export function freeStride(d) {
 function runStride(d, dt, ground, s, close) {
   const r = d.play, speed = d.speed / s, swim = r.swim;
   const blend = 1 - Math.exp(-dt * 13);
-  r.gallop += (ease(clamp((speed - 3.15) / 2.6, 0, 1)) - r.gallop) * blend;
+  r.gallop += (ease(clamp((speed - 3.15) / 2.6, 0, 1)) * (1-swim) - r.gallop) * blend;
   const gallop = r.gallop, air = r.air;
   const move = Math.min(1, Math.max(speed * 1.47, Math.abs(d.turn), swim, r.scramble));
   const cadence = (1 - swim) * (Math.min(4.5, 1.42 + speed * .69) - gallop * .67 + .86*r.scramble)
-    + swim * (1.85 + .17 * Math.min(5, speed));
+    + swim * (1.13 + .245 * Math.min(5, speed));
   d.phase = unit(d.phase + dt * cadence * move * (1 - .8 * air));
   const si = Math.sin(d.yaw), cs = Math.cos(d.yaw);
   const stride = Math.min(.58, speed / cadence * .48) * (1 - .56 * r.scramble);
@@ -238,10 +238,18 @@ function runStride(d, dt, ground, s, close) {
       tilt += ((front ? .86 : .48) - tilt) * air;
     }
     if (swim > 0) {
-      const stroke = TAU * t;
-      h += (.164 + .112 * Math.sin(stroke) - h) * swim;
-      z += .165 * Math.cos(stroke) * swim;
-      tilt = .6 + .48 * Math.sin(stroke);
+      // The root is the waterline. Reach forward on recovery and sweep
+      // down and back on the power stroke. Replace the land stride, with
+      // opposite fore and hind paws paired even at full swimming speed.
+      const stroke = TAU * (d.phase + (i & 1)*.5 + (front ? 0 : .44));
+      const pull = Math.sin(stroke), reach = Math.cos(stroke);
+      const leg = d.breed.leg ?? 1, power = Math.min(1, speed*.24);
+      const depth = (front ? .057 : .11) + leg*(.259 + (.057+.033*power)*pull);
+      const sweep = (front ? .022 : -.055) + (.098+.076*power)*reach;
+      h += (-depth - h) * swim;
+      z += (rest.z*d.breed.long + leg*sweep - z) * swim;
+      x += a*.022*(1+pull)*swim;
+      tilt += (.41 - .32*pull - tilt)*swim;
     }
     if (!front) {
       const raise = Math.max(0, r.raise * a), kick = i === 2 ? Math.max(r.kick, 0) : Math.max(-r.kick, 0);
@@ -293,7 +301,7 @@ function pose(d, dt, s, move) {
   let bodyTilt = pitch + .014 * bob;
   if (r) {
     const bound = r.gallop * (1-r.air) * (1-r.swim);
-    y += .045 * Math.sin(2*gait-1.4) * bound - .058 * bound - r.swim * (.489 - .019 * stride);
+    y += .045 * Math.sin(2*gait-1.4) * bound - .058 * bound - r.swim * (.555 - .009 * stride);
     y -= .165*r.sniff + .092*r.slip + .154*r.sit + .098*r.land;
     bodyTilt += .142*Math.sin(gait)*bound + r.pitch + .497*r.sniff + .235*r.slip - .682*r.sit - .111*r.swim;
     roll += r.lean - .196*r.raise + r.shake*.24*Math.sin(t*32);
@@ -374,7 +382,8 @@ function pose(d, dt, s, move) {
     const wave = Math.sin(t * (6.4 + d.id * .013) + seed - i * .37)
       + (r ? r.wag*.65*Math.sin(16*t - .49*i) + r.shake*.58*Math.sin(t*30 - .47*i) : 0);
     const turn = (.176 + .102 * i) * wave + .09 * Math.sin(.82 * t + seed);
-    const lift = r?.ride ? -.16 + .19*Math.sin(t*14) : r?.swim > .5 ? -.18 : pitch + carry + (d.breed.curl ?? 0)*i + .112*Math.cos(t*5-.3*i);
+    let lift = r?.ride ? -.16 + .19*Math.sin(t*14) : pitch + carry + (d.breed.curl ?? 0)*i + .112*Math.cos(t*5-.3*i);
+    if (r?.swim) lift += (-.12 - lift)*r.swim;
     q.copy(yaw).multiply(delta.setFromAxisAngle(Y, turn)).multiply(delta.setFromAxisAngle(X, lift));
     end.set(0, 0, -.103 * s * (d.breed.tail ?? 1)).applyQuaternion(q).add(upper);
     link(d, TAIL + i, tail[i], tail[i + 1], upper, end, s*(d.breed.plume ?? 1));

@@ -20,7 +20,6 @@ export class DogPassenger {
     this.matrix = new Matrix4();
     this.paws = [new Vector3(),new Vector3()];
     this.feet = new Vector3();
-    this.camera = new Vector3();
     this.exit = new Vector3();
     this.side = -1; this.latch = this.yaw = 0;
     this.out = this.phase = this.turn = this.brake = this.window = 0;
@@ -82,7 +81,6 @@ export class DogPassenger {
     const c = shape.cabin(this.at);
     this.sill = c.beltY;
     this.width = c.beltX;
-    this.top = c.railY;
     this.cushion = seat.y-.004;
     // Lower the shoulders in a coupe and let a little dog stand higher
     // on its haunches. Do not grow a small breed to fill a truck cabin.
@@ -253,8 +251,6 @@ export class DogPassenger {
     r.wag = .64+.31*Math.sin(d.age*4);
     r.bark = Math.sin(Math.PI*g.barkTime/.33);
     stepDog(d,dt,0,0,0,1,g.ground,true,1,true);
-    this.camera.set(mix(-this.seat.x,-this.width-.113,o),
-      mix(this.seat.y+.68,Math.min(this.top-.069,this.sill+.225),o)-throughWindow*.103,z+.1);
   }
 
   // Track the muzzle, reveal the airborne car, then swing up behind it
@@ -277,14 +273,5 @@ export class DogPassenger {
   doorView(eye, at) {
     eye.set(this.side*4.73,1.51,-1.87).applyMatrix4(this.matrix);
     at.set(this.side*1.17,.74,this.latch).applyMatrix4(this.matrix);
-  }
-
-  view(eye, at, yaw, pitch) {
-    // Move with the head, but keep the road stable instead of following
-    // each glance, ear flick and pant. Free look still turns to the driver.
-    const a = yaw+mix(.205,-.364,this.out), tilt = pitch*.66+.109;
-    eye.copy(this.camera);
-    at.set(Math.sin(a)*Math.cos(tilt),-Math.sin(tilt),Math.cos(a)*Math.cos(tilt)).multiplyScalar(36).add(eye);
-    eye.applyMatrix4(this.matrix); at.applyMatrix4(this.matrix);
   }
 }

@@ -953,6 +953,8 @@ body.hud-minimized .icon-show {
   transition: transform 0.45s var(--ease-out), width 0.45s var(--ease-out);
 }
 
+.mode-btn[hidden], .pop-mode[hidden], #cam-chase kbd[hidden] { display: none; }
+
 .mode-btn {
   position: relative;
   z-index: 1;
@@ -1118,8 +1120,8 @@ body[data-mode='helicopter'] .gauge-alt {
 }
 
 /* Nitrous while driving, stamina on foot. */
-body[data-mode='person'] #hud-bottle,
-body:not([data-mode='person']) #hud-stamina { display: none; }
+body:not([data-mode='car']) #hud-bottle,
+body[data-mode='car'] #hud-stamina { display: none; }
 .gauge-nos {
   display: flex;
   align-items: center;
@@ -1717,6 +1719,7 @@ body.touch-enabled .hud-bottom-right { display: none; }
 .touch-action[data-touch-action="boost"][aria-label="Release"] { font-size: 12px; }
 .touch-action[aria-label="Release"]::after,
 .touch-action[aria-label="Run"]::after,
+.touch-action[aria-label="Zoom"]::after,
 .touch-action[aria-label="NOS"]::after {
   content: "";
   position: absolute;

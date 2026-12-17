@@ -3689,6 +3689,10 @@ class ThirdPersonControllerManager {
       if (stamina.left < 1 || stamina.running) catchBreath(stamina, dt);
       stamina.empty = false;
     }
+    if (this.dog?.riding) {
+      catchBreath(this.dog.stamina, dt);
+      this.dog.stamina.empty = false;
+    }
     if (this.activeMode === 'dog') this.dog.update(dt);
     else if (this.activeMode === 'person') {
       this.updatePerson(dt, elapsed);
@@ -4455,23 +4459,31 @@ class ThirdPersonControllerManager {
     return o;
   }
 
-  updatePerson(dt) {
-    if (dt <= 0) return;
-    const p = this.entities.person;
-    const s = p.stamina ??= { left: 1 };
+  wantsRun(s) {
     const held = !!(this.keys.boost && this.keys.forward);
     // Like the superbike, wait for a release after emptying the meter.
     // Otherwise the first trace of charge starts another tiny burst.
     if (!held) s.empty = false;
-    const run = held && !s.empty && s.left > 0;
-    s.available = !!this.movePerson(p, dt, run);
-    if (s.available && run && p.speed > FOOT.walk && !p.launched) {
+    return held && !s.empty && s.left > 0;
+  }
+
+  spendStamina(s, dt, running) {
+    if (s.available && running) {
       s.running = true;
       s.left = Math.max(0, s.left - dt / FOOT.seconds);
       if (!s.left) s.empty = true;
     } else {
       catchBreath(s, dt);
     }
+  }
+
+  updatePerson(dt) {
+    if (dt <= 0) return;
+    const p = this.entities.person;
+    const s = p.stamina ??= { left: 1 };
+    const run = this.wantsRun(s);
+    s.available = !!this.movePerson(p, dt, run);
+    this.spendStamina(s, dt, run && p.speed > FOOT.walk && !p.launched);
   }
 
   // Return true only when controlling our stride. Check actual speed

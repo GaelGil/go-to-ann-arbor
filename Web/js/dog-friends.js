@@ -14,7 +14,6 @@ export class ParkDogs {
     this.runs = DOG_PARKS.map(p => p.breeds.map((breed, index) => {
       const d = freeStride(dressAs(dogRig(26 + breed), breed));
       d.slot = index;
-      d.homeBreed = breed;
       d.site = p;
       d.rest = d.next = d.run = d.delay = 0;
       d.toX = d.toZ = 0;
@@ -49,26 +48,14 @@ export class ParkDogs {
   }
 
   leave() {
-    // Restore swaps before changing parks, including visits with a breed
-    // that isn't in the local pack and therefore has no reserved slot.
-    if (this.pack) for (let i = 0; i < this.pack.length; i++) {
-      const d = this.pack[i];
-      if (d.breed.index !== d.homeBreed) dressAs(d, d.homeBreed);
-      if (d === this.away) this.reset(d, d.site);
-    }
+    if (this.away) this.reset(this.away, this.away.site);
     this.away = this.near = null;
+    this.cue = '';
   }
 
-  choose(d, pet) {
-    if (!pet) {
-      this.away = d;
-      d.show = false;
-    } else {
-      const old = pet.breed.index;
-      dressAs(pet, d.breed.index);
-      dressAs(d, old);
-      d.rest = .57;
-    }
+  choose(d) {
+    this.away = d;
+    d.show = false;
     this.near = null;
     this.cue = '';
   }
@@ -123,13 +110,19 @@ export class ParkDogs {
     const close = pet && dist < 3.25 && Math.abs(eye.y-d.y) < .78;
     const room = close ? .59*d.breed.scale*d.breed.long + .57*pet.breed.scale*pet.breed.long : 0;
     let pause = interested ? dist < 1.58 : d.rest > 0;
-    if (close && pet.speed > .42) {
+    // Make room for a throw before the player starts to run. Otherwise
+    // a greeter can stand between the dog's eyes and the ball at rest.
+    const fetching = close && this.cm.dog.fetch.chasing;
+    if (close && (fetching || pet.speed > .42)) {
       const sx = Math.sin(pet.yaw), sz = Math.cos(pet.yaw);
       const ahead = -dx*sx - dz*sz, across = dz*sx - dx*sz;
-      if (ahead > 0 && ahead < room+Math.min(2,pet.speed*.33) && Math.abs(across) < room) {
-        const side = (across < 0 ? -1 : 1) * (room+.12) - across;
-        tx = sz*side + .35*sx;
-        tz = -sx*side + .35*sz;
+      const width = fetching ? Math.max(.9, room) : room;
+      const length = fetching ? 3.25 : room+Math.min(2,pet.speed*.33);
+      if (ahead > 0 && ahead < length && Math.abs(across) < width) {
+        const side = (across < 0 ? -1 : 1) * (width+.12) - across;
+        const along = fetching ? -.35 : .35;
+        tx = sz*side + along*sx;
+        tz = -sx*side + along*sz;
         pause = false;
       }
     }
@@ -153,8 +146,7 @@ export class ParkDogs {
     if (d.speed > 0 || (close && dist < room)) {
       d.x += d.vx * dt; d.z += d.vz * dt;
       if (close) {
-        // Resolve the remaining overlap, including a swap to a larger
-        // breed. Less room is needed for a shoulder-to-shoulder pass.
+        // Less room is needed for a shoulder-to-shoulder pass.
         const rx = d.x-eye.x, rz = d.z-eye.z, gap = Math.hypot(rx,rz);
         const nose = Math.abs(rx*Math.sin(pet.yaw) + rz*Math.cos(pet.yaw));
         const keep = room * (.65 + .35*nose/Math.max(.001,gap));
@@ -181,7 +173,7 @@ export class ParkDogs {
 
   update(dt, eye, pet, sound) {
     const site = nearDogPark(eye.x, eye.z, 92);
-    const inside = site && dogParkAt(eye.x, eye.z);
+    const canChoose = !pet && this.cm.activeMode === 'person' && site && dogParkAt(eye.x, eye.z);
     this.cue = '';
     this.near = null;
     if (site !== this.area) {
@@ -192,8 +184,7 @@ export class ParkDogs {
       // alternate on visits to Broadway, so all 17 breeds get a turn.
       if (site?.visiting != null) {
         const guest = this.pack[this.pack.length-1];
-        guest.homeBreed = this.visit++ % 2 ? site.visiting : site.breeds[guest.slot];
-        dressAs(guest, guest.homeBreed);
+        dressAs(guest, this.visit++ % 2 ? site.visiting : site.breeds[guest.slot]);
       }
       if (site) for (let i = 0; i < this.pack.length; i++) {
         const d = this.pack[i];
@@ -207,7 +198,7 @@ export class ParkDogs {
       const d = this.pack[i];
       if (d === this.away) continue;
       this.romp(d, Math.min(dt,.08), eye, pet, sound);
-      if (!inside || d.breed === pet?.breed || d.range >= nearest || Math.abs(eye.y-d.y)>1.7) continue;
+      if (!canChoose || d.range >= nearest || Math.abs(eye.y-d.y)>1.7) continue;
       this.near = d;
       this.cue = playLabels[d.breed.index];
       nearest = d.range;

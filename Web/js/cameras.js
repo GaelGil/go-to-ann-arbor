@@ -1015,7 +1015,7 @@ class CameraSystem {
       !transfer && !entity.onBus && !entity.sled && !entity.sitting && !entity.swing;
     const inside = this.controllerManager.viewInside && !back;
     // The upper hand passes close to the paddler's face on each recovery.
-    const near = entity.type === 'dog' || (inside && entity.dogPassenger) ? .055 : walking ? .1 : entity.boat === 'kayak' && inside ? .075 : (entity.cockpit || transfer || helmet) && inside ? .142 : .35;
+    const near = entity.type === 'dog' ? .055 : walking ? .1 : entity.boat === 'kayak' && inside ? .075 : (entity.cockpit || transfer || helmet) && inside ? .142 : .35;
     if (this.camera.near !== near) {
       this.camera.near = near;
       this.camera.updateProjectionMatrix();
@@ -1028,7 +1028,7 @@ class CameraSystem {
     switch (this.activePresetId) {
       case 'chase': {
         const ride = entity.dogPassenger || (entity.passenger?.exiting && entity.passenger);
-        if (ride && (ride.exiting || ride.phase < 1 || transfer)) {
+        if (ride && (ride.exiting || (transfer && Math.abs(entity.speed) < .1))) {
           ride.doorView(desiredPos, desiredLook);
           break;
         }
@@ -1072,18 +1072,6 @@ class CameraSystem {
           entity.position.y + entity.cameraTargetOffset.y + lookUpBias + (this.lookUp || 0),
           entity.position.z + Math.cos(viewYaw) * 5.2
         );
-        if (ride && !back) {
-          // Close enough to see the ears stream back, while keeping the
-          // centre of the lane and the road ahead in the shot.
-          const scale = this.zoomMultiplier, yaw = totalYaw;
-          const arm = (Math.max(1.9,entity.boxL) + 2.77)*scale;
-          const offset = (1.69 + ride.out*.81)*scale;
-          const x = Math.sin(yaw), z = Math.cos(yaw), along = arm*Math.cos(this.orbitPitchOffset);
-          desiredPos.set(entity.position.x-x*along-z*offset,
-            entity.position.y + 1.78*scale + arm*Math.sin(this.orbitPitchOffset), entity.position.z-z*along+x*offset);
-          desiredLook.set(entity.position.x+x*2.62-z*.42,
-            entity.position.y+1.18+(this.lookUp || 0),entity.position.z+z*2.62+x*.42);
-        }
         if (entity.fall?.pose) {
           // Keep the hip and the fallen bike together while lifting.
           const lifting = 1 - THREE.MathUtils.smoothstep(entity.fall.lift, .24, .94);
@@ -1105,10 +1093,6 @@ class CameraSystem {
         }
         if (entity.cockpit) {
           entity.chassisPivot.updateWorldMatrix(true, false);
-          if (entity.dogPassenger && !back) {
-            entity.dogPassenger.view(desiredPos, desiredLook, this.orbitYawOffset, this.orbitPitchOffset);
-            break;
-          }
           driverView(entity.cockpit.layout, entity.chassisPivot.matrixWorld, desiredPos, desiredLook,
             this.orbitYawOffset, this.orbitPitchOffset, back);
           break;

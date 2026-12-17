@@ -172,10 +172,7 @@ export class DogOwner {
     }
     if (this.state === 'clip') {
       this.clip = clamp((this.t-.27)/.31, 0, 1);
-      if (this.t > .96) {
-        this.change('led');
-        this.game.onClip();
-      }
+      if (this.t > .96) this.change('led');
     }
 
     const sin = Math.sin(game.heading), cos = Math.cos(game.heading);
@@ -225,7 +222,9 @@ export class DogOwner {
     this.cm.dogContact(pos, .245, 1.68);
     const h = game.ground(pos.x,pos.z);
     const level = waterLevel(pos.x,pos.z);
-    p.swimming = level != null && h < level-.92 && riverDepth(pos.x,pos.z) > .92;
+    // riverDepth is a shore mask. Use metres below the surface to decide
+    // when to swim, including a little hysteresis on the way back out.
+    p.swimming = level != null && h < level-(p.swimming ? 1.03 : 1.19) && riverDepth(pos.x,pos.z) > .02;
     pos.y = p.swimming ? level-1 : h;
     p.speed = Math.hypot(pos.x-ox,pos.z-oz) / Math.max(.001,dt);
     p.prevX = ox; p.prevZ = oz;
@@ -250,7 +249,8 @@ export class DogOwner {
     // at the collar so a jump takes up slack too.
     const dx = p.x + .18*sin*scale - (a.x + .38*Math.sin(yaw) - .3*Math.cos(yaw));
     const dz = p.z + .18*cos*scale - (a.z + .38*Math.cos(yaw) + .3*Math.sin(yaw));
-    const dy = p.y + (.694+.389*(d.breed.leg-1))*scale - a.y - 1.02;
+    const collar = game.swim ? .17 : .694+.389*(d.breed.leg-1);
+    const dy = p.y + collar*scale - a.y - (this.human.swimming ? .87 : 1.02);
     const dist = Math.hypot(dx,dz), max = Math.sqrt(Math.max(1, LINE*LINE - dy*dy));
     if (dist > max) {
       const stretch = (dist - max) / dist;
