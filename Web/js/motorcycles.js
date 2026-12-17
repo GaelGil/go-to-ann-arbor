@@ -18,7 +18,7 @@ import { cityUniforms } from './tsl-materials.js';
 // sizes (as CAR_KINDS) and the paints they come in
 const MOTO_SPECS = {
   superbike: { rf: .306, rr: .323, wb: 1.44, wf: .122, wr: .213, wheel: 'cast', headY: .856, mass: 266,
-    paints: [0xe62938, 0xffb410, 0x0a64cd], tips: [[-.075, .884, -.74, .36], [.075, .884, -.74, .36]], loan: true },
+    paints: [0xe62938, 0xffb410, 0x0a64cd], tips: [[-.075, .884, -.74, .36], [.075, .884, -.74, .36]] },
   sportbike: { rf: 0.31, rr: 0.31, wb: 1.4, wf: 0.12, wr: 0.19, wheel: 'cast', headY: 0.88, mass: 290, paints: [0x0a3fa8, 0xc8102e, 0x3a8d2f, 0xf2f2f2, 0x151515] },
   cruiser: { rf: 0.33, rr: 0.32, wb: 1.65, wf: 0.11, wr: 0.18, wheel: 'wire', headY: 0.98, mass: 380, paints: [0x111111, 0x6a0f12, 0x1d2f4a, 0xe8e2d0] },
   scooter: { rf: 0.21, rr: 0.21, wb: 1.3, wf: 0.1, wr: 0.12, wheel: 'disc', headY: 1.06, mass: 190, paints: [0x9fd3c7, 0xe8dcc0, 0xc8102e, 0x6fa8dc, 0xf2c14e] },
@@ -27,7 +27,7 @@ const MOTO_SPECS = {
   // quiet ones that keep to the curb side of the lane at a cyclist's pace (traffic's `curb`), the hoverboard's two
   // wheels side by side (`side` out from the middle)
   bmx: { rf: .258, rr: .258, wb: .966, wf: .062, wr: .062, wheel: 'wire', headY: .68, mass: 88,
-    quiet: true, paints: [0x0eccc4], loan: true },
+    quiet: true, paints: [0x0eccc4], loan: true }, // (not in traffic: it stands at the skatepark, main.js)
   bicycle: { rf: 0.34, rr: 0.34, wb: 1.04, wf: 0.035, wr: 0.035, wheel: 'wire', headY: 0.98, mass: 95, quiet: true, curbSpeed: 5.6, paints: [0x1f5fa8, 0x2f6b3a, 0xb22222, 0x111111, 0xd8d8d8, 0xe0a91c] },
   // a commuter e-bike: a bicycle with a battery on its down tube and a motor in the back hub, fenders and a rack,
   // quicker than a bicycle at the curb

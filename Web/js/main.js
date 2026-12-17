@@ -1837,6 +1837,7 @@ async function initApp() {
       { pad: [STICK.LEFT], does: 'Walk' }, { keys: ['Space'], pad: [BUTTON.A], does: 'Jump' }, orbit, { keys: ['KeyR'], pad: [BUTTON.RIGHT], does: 'Music' }],
     car: [{ keys: ['KeyW', 'KeyS'], pad: [TRIGGER.RT, TRIGGER.LT], does: 'Drive' },
       { keys: ['KeyA', 'KeyD'], pad: [STICK.LEFT], does: 'Steer' }, { keys: ['Space'], pad: [BUTTON.A], does: 'Handbrake' },
+      { keys: ['ShiftLeft'], pad: [BUTTON.RSTICK], does: 'NOS', nos: true },
       { keys: ['KeyG'], pad: [BUTTON.UP], does: 'Launch boat', boat: true },
       { keys: ['KeyB'], pad: [BUTTON.B], does: 'Horn' }, { keys: ['KeyL'], pad: [BUTTON.UP], does: 'Siren', siren: true },
       { keys: ['KeyR'], pad: [BUTTON.RIGHT], does: 'Radio' }, { pad: [STICK.RIGHT], does: 'Orbit' },
@@ -1848,7 +1849,8 @@ async function initApp() {
       { keys: ['ShiftLeft'], pad: [BUTTON.RSTICK], does: 'Tabletop' }],
     motorbike: [{ keys: ['KeyW', 'KeyS'], pad: [TRIGGER.RT, TRIGGER.LT], does: 'Ride / brake' },
       { keys: ['KeyA', 'KeyD'], pad: [STICK.LEFT], does: 'Lean' },
-      { keys: ['KeyW', 'Space'], pad: [TRIGGER.RT, BUTTON.A], does: 'Wheelie' },
+      { keys: ['Space'], pad: [BUTTON.A], does: 'Wheelie' },
+      { keys: ['ShiftLeft'], pad: [BUTTON.RSTICK], does: 'NOS', nos: true },
       { keys: ['KeyB'], pad: [BUTTON.B], does: 'Horn' },
       { keys: ['KeyX'], pad: [BUTTON.LSTICK], does: 'Look back' }],
     cyclist: [{ keys: ['KeyW', 'KeyS'], pad: [TRIGGER.RT, TRIGGER.LT], does: 'Pedal' },
@@ -2003,7 +2005,7 @@ async function initApp() {
     if (mode === 'person' && hookGame.active) mode = 'hookgame';
     if (mode === 'person' && controllerManager.entities.person.swing) mode = 'swing';
     const pad = on.kind === 'controller';
-    const items = (controlHints[mode] || []).filter((hint) => (pad ? hint.pad : hint.keys) && !(hint.getIn && !getInWords) && !(hint.siren && !sirenCan()) && !(hint.boat && !towWords)).map((hint) => {
+    const items = (controlHints[mode] || []).filter((hint) => (pad ? hint.pad : hint.keys) && !(hint.getIn && !getInWords) && !(hint.siren && !sirenCan()) && !(hint.boat && !towWords) && !(hint.nos && !controllerManager.entities.car.nos)).map((hint) => {
       const item = document.createElement('span');
       item.className = 'hint';
       for (const what of pad ? hint.pad : hint.keys) {
@@ -2173,6 +2175,7 @@ async function initApp() {
     // the parked cars taken and left in this play put back as they were (parked-cars.js), their boxes with them
     // (onColliders above)
     parkedCars.reset?.();
+    parkBmx();
     selectTime('now');
     touchControls.reset();
     gamepadControls.reset();
@@ -2650,6 +2653,7 @@ async function initApp() {
       car.mesh.position.copy(car.position);
       car.mesh.rotation.y = car.heading;
       log(choice.moving ? `[car] took a ${look.kind} out of traffic` : `[car] took a parked ${look.kind}`);
+      rideTips(look.kind);
     }
     if (choice.launch || choice.runabout) {
       // a boat floated off its trailer, or one left floating: the player's boat becomes it (trailers.js)
@@ -3276,66 +3280,24 @@ async function initApp() {
     return teleportTo(s.x, s.z, Math.atan2(Math.cos(s.faceA), Math.sin(s.faceA)), 0);
   }
 
-  // Pick up a previously parked loan before creating another. The old car stays where it was.
-  const rides = {
-    superbike: { x: -141.6, z: 2352, heading: Math.atan2(-8, -519.2), hex: 0xe62636 },
-    // The flat run-in to the skatepark's funbox and bowl.
-    bmx: { x: -2570.43, z: -530.68, heading: Math.atan2(.554, -.832), hex: 0x05cabe }
-  };
-  // Leave space to pull away and to learn the controls. Search within
-  // the same straight section, including traffic approaching from behind.
-  function openLane(start) {
-    const sn = Math.sin(start.heading), cs = Math.cos(start.heading);
-    let best = start, room = -1;
-    for (const d of [0, 28, -28, 56, -56, 84, -84, 112]) {
-      const x = start.x + sn * d, z = start.z + cs * d;
-      if (!controllerManager.clearSpot(x, z, 1.2, controllerManager.getGroundHeight(x, z, 'car'))) continue;
-      let gap = 58;
-      for (const fleet of [trafficSystem.cars, trafficSystem.buses]) {
-        for (const v of fleet) {
-          if (!v.edge || Math.abs((v.x - x) * cs - (v.z - z) * sn) > 3.1) continue;
-          const ahead = (v.x - x) * sn + (v.z - z) * cs;
-          gap = Math.min(gap, ahead > 0 ? ahead : -ahead * 1.4);
-        }
-      }
-      if (gap > room) { room = gap; best = { x, z, heading: start.heading }; }
-      if (gap === 58) break;
-    }
-    return best;
+  // The BMX stands at the skatepark's run-in, got on like any bike left parked (parked-cars.js). Ridden off and left
+  // somewhere else, it stays there. (The superbike is one of traffic's motorbikes: motorcycles.js, its wheelie and nitrous in the controls list)
+  const BMX_HOME = { kind: 'bmx', hex: 0x05cabe, x: -2570.43, z: -530.68, yaw: Math.atan2(.554, -.832), y: 0 };
+  function parkBmx() {
+    if (controllerManager.carLook?.kind === 'bmx' || parkedCars.leftRide('bmx')) return;
+    const done = parkedCars.take(null, { ...BMX_HOME });
+    if (done?.collider) addColliders([done.collider]);
   }
-  function startRide(kind) {
-    const start = rides[kind], cm = controllerManager, car = cm.entities.car;
-    if (!start || mapSystem.isFullMapOpen) return;
-    if (golf.active) golf.quit();
-    if (fishing.active) fishing.quit();
-    if (hookGame.active) hookGame.quit();
-    cm.finishDoor();
-    cm.cycleMove = null;
-    if (cm.carLook?.kind !== kind) {
-      const drop = rides[cm.carLook?.kind] ? null : leaveVehicle(cm, car);
-      const done = parkedCars.take(parkedCars.leftRide(kind), drop);
-      if (done?.collider) addColliders([done.collider]);
-      cm.restyleCar({ kind, hex: start.hex });
-    }
-    cm.stopCar(car);
-    car.coasting = false;
-    if (car.nos) { car.nos.left = 1; car.nos.empty = false; }
-    selectMode('car');
-    const spot = kind === 'superbike' ? openLane(start) : start;
-    teleportTo(spot.x, spot.z, spot.heading, 0);
+  parkBmx();
+  // How to do the BMX's tricks, on getting on it
+  function rideTips(kind) {
     const pad = input().kind === 'controller';
-    if (car.bmx) {
+    if (kind === 'bmx') {
       showNotice(touchControls.available ? 'Tap Hop to jump · Steer + Hop for a 360 · Trick for a tabletop'
         : pad ? 'A to hop · Steer + A for a 360 · Press right stick for a tabletop'
           : 'Space to hop · A or D + Space for a 360 · Shift for a tabletop', 5);
-    } else showNotice(touchControls.available ? 'Throttle + wheelie · Hold NOS to boost'
-      : pad ? 'RT + A to wheelie · Hold right stick in for NOS' : 'W + Space to wheelie · Hold Shift for NOS', 4);
-    savePlayerState();
+    }
   }
-  document.querySelectorAll('[data-ride]').forEach(btn => btn.addEventListener('click', () => {
-    closePopovers();
-    startRide(btn.dataset.ride);
-  }));
 
   function toSledHill(hill) {
     const cm = controllerManager;

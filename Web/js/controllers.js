@@ -4548,6 +4548,8 @@ class ThirdPersonControllerManager {
     const plantedBike = motorbike || !!c.bmx;
     const handbrakeInput = plantedBike ? 0 : +(this.keys.up || 0);
     if (plantedBike && this.keys.backward) throttle = -this.keys.backward;
+    // (Space / A alone on a motorbike opens the throttle with the wheelie: no need to hold W as well)
+    if (motorbike && this.keys.up && !this.keys.backward) throttle = Math.max(throttle, +this.keys.up);
     const braking = c.speed * throttle < 0 || handbrakeInput > 0;
     // a burnout: the brake (or the handbrake) and the throttle together, stopped, in a car with an engine. The car is
     // held where it is while its back wheels spin, smoking and laying rubber; let the brake go with the throttle still

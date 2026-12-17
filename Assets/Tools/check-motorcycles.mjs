@@ -64,10 +64,13 @@ for (const [kind, spec] of Object.entries(MOTO_SPECS)) {
     assert.equal(c.chassisPivot.position.y, 0);
     assert.equal(c.chassisPivot.rotation.x, 0);
   }
+  // Space / A alone rides off and pulls the front up once it's rolling
   reset();
   run(.6, { up: true });
-  assert.equal(c.speed, 0);
-  assert(!c.wheelie);
+  assert(c.speed > 1, 'Space alone rides off');
+  run(.8, { up: true });
+  assert(c.wheelie > .05, 'Space alone pulls a wheelie');
+  reset();
   run(2, { forward: true });
   const launch = mph(c.speed);
   reset(16);

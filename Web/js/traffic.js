@@ -147,7 +147,7 @@ const CAR_KINDS = {
 };
 // A car kind's shape: a car's body or a motorcycle
 const specOf = (kind) => BODY_SPECS[kind] || MOTO_SPECS[kind] || (kind === 'semi' ? TRACTOR : kind === 'rollback' ? ROLLBACK : undefined);
-// The two-wheelers borrowed through Teleport have their own starts. Keep traffic's seeded mix.
+// (the BMX isn't in traffic: it stands at the skatepark)
 const trafficBikes = Object.keys(MOTO_SPECS).filter(k => !MOTO_SPECS[k].loan);
 const MOTO_KINDS = trafficBikes.filter(k => !MOTO_SPECS[k].quiet);
 // bicycles, e-scooters and hoverboards: at the curb side of the lane, where cars pass them
