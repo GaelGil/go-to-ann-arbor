@@ -20,6 +20,7 @@ import { GEO } from './city-geodata.js';
 import { groundHeight, deckTop, streetDeckTop } from './terrain.js';
 import { TIER } from './device-tier.js';
 import { log } from '../lamp-game.js';
+import { addStreetRails, railClearance } from './street-guardrails.js';
 
 // the medians' cable and concrete barriers: off, the medians open
 const MEDIANS = false;
@@ -290,6 +291,7 @@ function buildFreewayBarriers(group) {
     const cx = (a.x + b.x) / 2, cz = (a.z + b.z) / 2, ex = Math.abs(ux) * hx + Math.abs(uz) * hz, ez = Math.abs(uz) * hx + Math.abs(ux) * hz;
     colliders.push({ minX: cx - ex, maxX: cx + ex, minZ: cz - ez, maxZ: cz + ez, minY: Math.min(a.y, b.y) - 0.3, maxY: Math.max(a.y, b.y) + h,
       obb: { cx, cz, hx, hz, cs: ux, sn: -uz }, thin: true, barrier: kind, give: GIVE_OF[kind], ends: [a.x, a.y, a.z, b.x, b.y, b.z], breach });
+    return colliders.at(-1);
   };
   // a run's colliders in straight pieces of up to 6 m (what one hit breaks)
   const solids = (run, across, h, kind) => {
@@ -380,6 +382,7 @@ function buildFreewayBarriers(group) {
     solids(run, 0.6, 0.82, 'concrete');
   }
 
+  addStreetRails(group, solid);
   const mats = {
     beam: [new THREE.MeshStandardNodeMaterial({ color: 0xa4abaf, metalness: 0.65, roughness: 0.42, side: THREE.DoubleSide }), 900],
     post: [new THREE.MeshStandardNodeMaterial({ color: 0x8c9396, metalness: 0.55, roughness: 0.5 }), 380],
@@ -453,7 +456,7 @@ function buildFreewayBarriers(group) {
   }
 
   log(`[barriers] guardrail ${(guardLen / 1000).toFixed(1)} km in ${runs.guard.length} runs, cable ${(cableLen / 1000).toFixed(1)} km, concrete ${(concreteLen / 1000).toFixed(1)} km: ${group.children.length} meshes, ${Math.round(tris / 1000)}k triangles, ${colliders.length} colliders, in ${Math.round(performance.now() - began)} ms`);
-  return { colliders };
+  return { colliders, byRail: railClearance(colliders) };
 }
 
 export { buildFreewayBarriers };

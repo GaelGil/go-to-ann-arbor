@@ -120,7 +120,7 @@ function transformerCan() {
   return g;
 }
 
-function buildUtilityPoles(group, paved, weather) {
+function buildUtilityPoles(group, paved, weather, byRail = null) {
   group.name = 'UtilityPoles';
   PERCHES = [];
   if (TIER.name === 'phone') return { poles: 0, spans: 0, obstacles: [] };
@@ -173,7 +173,14 @@ function buildUtilityPoles(group, paved, weather) {
       // nudged along the curb off a driveway, else left out (and the run broken there)
       let ok = false;
       for (const d of [0, 2.5, -2.5, 5, -5]) {
-        const px = x + tx * d, pz = z + tz * d;
+        let px = x + tx * d, pz = z + tz * d;
+        if (byRail?.(px, pz)) {
+          // The wire and collider follow the relocated stem. Place the
+          // pole on the far side of the beam, clear of the steel posts.
+          px -= tz * side * .99;
+          pz += tx * side * .99;
+          if (byRail(px, pz)) continue;
+        }
         if (blockAt(px, pz) && !onCut(px, pz) && !underground(px, pz) && !nearTrack(px, pz, 3.1)) { x = px; z = pz; ok = true; break; }
       }
       if (!ok) { if (run.length > 1) runs.push(run); run = []; continue; }

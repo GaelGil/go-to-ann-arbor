@@ -439,7 +439,7 @@ async function initApp() {
   const footballPart = await live.keep('footballFields', () => cityPart((g) => buildFootballFields(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/football-fields.js', 'js/sports-posts.js'] });
   // the bleachers by the fields and tracks (bleachers.js)
   // the freeways' guardrails, cable and concrete median barriers (freeway-barriers.js)
-  const barriersPart = await live.keep('freewayBarriers', () => cityPart((g) => buildFreewayBarriers(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: [CITY_MAP, 'js/freeway-barriers.js', 'js/overpass-data.js'] });
+  const barriersPart = await live.keep('freewayBarriers', () => cityPart((g) => buildFreewayBarriers(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: [CITY_MAP, 'js/freeway-barriers.js', 'js/street-guardrails.js', 'js/street-rails.js', 'js/overpass-data.js'] });
   // the roundabouts' central islands (roundabouts.js)
   const roundaboutsPart = await live.keep('roundabouts', () => cityPart((g) => buildRoundabouts(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/roundabouts.js', 'js/roundabout-data.js'] });
   const bleachersPart = await live.keep('bleachers', () => cityPart((g) => buildBleachers(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/bleachers.js', 'data/bleachers.json'] });
@@ -458,8 +458,8 @@ async function initApp() {
     return made;
   }, { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/brick-streets.js', 'js/brick-streets-data.js'] });
   // the overhead wires of the older neighbourhoods and arterials: wooden poles, crossarms, sagging lines (utility-poles.js)
-  const polesPart = live.keep('utilityPoles', () => cityPart((g) => buildUtilityPoles(g, paved, cityUniforms), { cull: setupSceneCulling, still: true }),
-    { inputs: [heights], from: ['js/utility-poles.js', 'js/rail-grid.js', 'js/wheel-support.js', 'js/timber.js', 'js/surface-tile.js'] });
+  const polesPart = live.keep('utilityPoles', () => cityPart((g) => buildUtilityPoles(g, paved, cityUniforms, barriersPart.made.byRail), { cull: setupSceneCulling, still: true }),
+    { inputs: [heights, barriersPart], from: ['js/utility-poles.js', 'js/rail-grid.js', 'js/wheel-support.js', 'js/timber.js', 'js/surface-tile.js'] });
   // Ann Arbor Municipal Airport south of town, with helicopters parked by the FBO to fly (airport.js)
   const airportPart = live.keep('airport', () => cityPart((g) => createAirport(g)), { inputs: [heights], from: ['js/airport.js', 'js/airport-data.js'] });
   // Lamp: the moon in its real phase (moon.js)

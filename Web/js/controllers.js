@@ -3032,7 +3032,7 @@ class ThirdPersonControllerManager {
   // On gravel and dirt the tires lose some of everything; the hot hatch (`dirt`) only a part of what any of it takes.
   roadDrive(c, D) {
     if (c.allTerrain) return D; // (the trail buggy's tyres bite in snow as on dry dirt)
-    const road = roadCondition();
+    const road = roadCondition(c.position);
     const brick = road.wet > 0 && c.surface === SURFACE.brick ? 1 : 0;
     const loose = !c.bike && (c.surface === SURFACE.gravel || c.surface === SURFACE.dirt) ? 1 : 0;
     if (road.brake >= 1 && road.grip >= 1 && !brick && !loose) return D;
@@ -3080,7 +3080,7 @@ class ThirdPersonControllerManager {
   // controller has trigger motors (an Xbox pad in Edge or the Xbox's web view) the right trigger buzzes with a
   // wheelspin off the line and the left with the brakes' anti-lock under hard braking
   feelRoad(e, dt, throttle) {
-    const road = roadCondition();
+    const road = roadCondition(e.position);
     e.roadWet = road.wet;
     e.roadSnow = road.snow;
     e.surface = e.airborne ? 0 : surfaceAt(e.position.x, e.position.z);
@@ -5269,7 +5269,7 @@ class ThirdPersonControllerManager {
     if (dt <= 0) return;
     const b = this.entities.cyclist;
     // the brakes as the road lets them work: longer stops in the rain and longer still in snow (road-feel.js)
-    const road = roadCondition();
+    const road = roadCondition(b.position);
     const BICYCLE = this._bikeDrive ??= { ...BICYCLE_DRIVE };
     BICYCLE.brake = BICYCLE_DRIVE.brake * road.brake;
     BICYCLE.acceleration = BICYCLE_DRIVE.acceleration * (1 - 0.5 * (1 - road.pull));

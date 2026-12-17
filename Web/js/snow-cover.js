@@ -4,6 +4,7 @@ import { cityUniforms } from './tsl-materials.js';
 import { TIER } from './device-tier.js';
 import { settleSnow, powderTile } from './snow-surface.js';
 import { laneWearAt } from './lane-wear.js';
+import { roadTreatment } from './winter-roads.js';
 
 // Lamp: snow lying on Ann Arbor after real snowfall. Open-Meteo's snow depth for the town at this hour (its forecast
 // model for today and the last days, its ERA5 archive for a day further back, as Lamp's preview's fixed day is) sets
@@ -88,6 +89,11 @@ function plowedSlush(frame) {
     const shaped = clamp(gutter.mul(0.95).add(middle.mul(0.3)).add(float(1).sub(track).mul(0.24)).sub(track.mul(0.35)), 0, 1);
     lie = mix(lie, shaped, frame.z);
   }
+  // The same continuous treatment field feeds the tyres in road-feel.
+  // Leave snow at the curb on a salted road and worn tracks on a local.
+  const route = roadTreatment(wp);
+  const packing = max(0, route.negate()).mul(.16);
+  const clearing = max(0, route).mul(.15);
   const lane = laneWearAt(wp);
   if (lane) {
     // Distort both reads in world space. A straight repeat of the larger
@@ -100,7 +106,8 @@ function plowedSlush(frame) {
     const flecks = powder.b.sub(0.5);
     const bank = clamp(lie.mul(0.86).add(lane.g.mul(0.68)).sub(lane.r.mul(0.59)), 0, 1);
     const drifts = bend.x.mul(.22).add(bend.y.mul(.17)).add(patches.mul(.32)).add(.34);
-    const layer = mix(patches, drifts, far).mul(.61).add(bank.mul(.39)).add(flecks.mul(.23)).add(cover.mul(.48));
+    const settled = packing.mul(lane.r.mul(.46).oneMinus()).sub(clearing.mul(lane.g.mul(.73).oneMinus()));
+    const layer = mix(patches, drifts, far).mul(.61).add(bank.mul(.39)).add(flecks.mul(.23)).add(cover.mul(settled.add(.48)));
     // At a distance a pixel covers wet asphalt and ice together. Widen
     // the transition continuously, leaving the close wheel tracks alone.
     const mask = smoothstep(far.mul(-.04).add(.93), far.mul(.215).add(1.075), layer)
@@ -109,7 +116,7 @@ function plowedSlush(frame) {
     const dirty = mix(vec3(0.31, 0.327, 0.35), vec3(0.79, 0.84, 0.91), smoothstep(0.39, 0.94, bank));
     return { mask, color: dirty.mul(flecks.mul(0.39).add(0.94)) };
   }
-  const t = float(1).sub(cover.mul(0.42));
+  const t = float(1).sub(cover.mul(packing.sub(clearing).add(.42)));
   const mask = smoothstep(t.sub(0.12), t.add(0.08).add(far.mul(.16)), broad.mul(0.62).add(lie.mul(0.38)))
     .mul(smoothstep(0.55, 0.85, normalWorldGeometry.y)).mul(smoothstep(0.0, 0.05, cover)).mul(0.88);
   return { mask, color: mix(SLUSH, SNOW, smoothstep(0.7, 1.0, lie).mul(0.65)) };
