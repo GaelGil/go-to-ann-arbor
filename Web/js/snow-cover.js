@@ -110,14 +110,17 @@ function plowedSlush(frame, street) {
     const layer = mix(patches, drifts, far).mul(.61).add(bank.mul(.39)).add(flecks.mul(.23)).add(cover.mul(settled.add(.48)));
     // At a distance a pixel covers wet asphalt and ice together. Widen
     // the transition continuously, leaving the close wheel tracks alone.
-    const mask = smoothstep(far.mul(-.04).add(.93), far.mul(.215).add(1.075), layer)
+    // (widened evenly about its middle, so it blurs the edges without moving them: a snowy bike lane or curb
+    // otherwise ended a set distance ahead of the car and raced along in front of it)
+    const spread = far.mul(.13).add(.0725);
+    const mask = smoothstep(spread.negate().add(1.0025), spread.add(1.0025), layer)
       .mul(smoothstep(0.55, 0.85, normalWorldGeometry.y))
       .mul(smoothstep(0, 0.06, cover));
     const dirty = mix(vec3(0.31, 0.327, 0.35), vec3(0.79, 0.84, 0.91), smoothstep(0.39, 0.94, bank));
     return { mask, color: dirty.mul(flecks.mul(0.39).add(0.94)) };
   }
   const t = float(1).sub(cover.mul(packing.sub(clearing).add(.42)));
-  const mask = smoothstep(t.sub(0.12), t.add(0.08).add(far.mul(.16)), broad.mul(0.62).add(lie.mul(0.38)))
+  const mask = smoothstep(t.sub(0.12).sub(far.mul(.08)), t.add(0.08).add(far.mul(.08)), broad.mul(0.62).add(lie.mul(0.38)))
     .mul(smoothstep(0.55, 0.85, normalWorldGeometry.y)).mul(smoothstep(0.0, 0.05, cover)).mul(0.88);
   return { mask, color: mix(SLUSH, SNOW, smoothstep(0.7, 1.0, lie).mul(0.65)) };
 }

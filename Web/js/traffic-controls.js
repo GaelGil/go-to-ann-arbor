@@ -7,6 +7,8 @@ import { phoneCanvas, uploadOnce } from './device-tier.js';
 import { log } from '../lamp-game.js';
 import { corridorsOf } from './safety-corridors.js';
 import { SPAN_WIRES } from './span-wire-data.js';
+import { REAL_BUILDINGS } from './building-geodata.js';
+import { polygonContains } from './building-collision.js';
 
 // Lamp: Ann Arbor's traffic lights and stop & yield signs, where the road network put them (road-network.js, from
 // OpenStreetMap): at a signalised intersection, a mast arm on the far right corner of every approach with a head over
@@ -271,10 +273,27 @@ function buildTrafficControls(group, network) {
     return false;
   };
   let spans = 0;
+  // (Lamp: never into a building where it stands at the back of the sidewalk: a SPEED LIMIT post stood inside Big City
+  // Small World Bakery on Miller. The buildings in 50 m cells, each listed in every cell its box reaches.)
+  const buildingCells = new Map();
+  for (const b of REAL_BUILDINGS || []) {
+    if (!b.polygons?.length) continue;
+    for (let i = Math.floor(b.minX / 50); i <= Math.floor(b.maxX / 50); i++) for (let j = Math.floor(b.minZ / 50); j <= Math.floor(b.maxZ / 50); j++) {
+      const k = i + ',' + j;
+      if (!buildingCells.has(k)) buildingCells.set(k, []);
+      buildingCells.get(k).push(b);
+    }
+  }
+  const inBuilding = (x, z) => (buildingCells.get(Math.floor(x / 50) + ',' + Math.floor(z / 50)) || []).some((b) =>
+    x >= b.minX && x <= b.maxX && z >= b.minZ && z <= b.maxZ && b.polygons.some((p) => p.outer?.length && polygonContains(p, x, z)));
   const curbside = (e, s, o, tries = 10) => {
     for (let k = 0; k < tries; k++, o += 0.6) {
       const [x, z] = at(e, s, o);
-      if (!onRoad(x, z)) return [x, z, o];
+      if (!onRoad(x, z)) {
+        // (the sign's panel reaches a little past its post: room for that before a wall)
+        const [bx, bz] = at(e, s, o + 0.4);
+        return inBuilding(x, z) || inBuilding(bx, bz) ? null : [x, z, o];
+      }
     }
     return null;
   };
