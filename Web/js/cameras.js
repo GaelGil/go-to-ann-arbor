@@ -259,6 +259,8 @@ class CameraSystem {
       const trick = this.activePresetId === 'pov' && (entity.bmx?.spinning || entity.bmx?.banked);
       if (launch ? launch.looked || rag.time > 0.2 : this._jumpLooked || (!trick && (entity.flightTime || 0) < (entity.sled ? .12 : .3))) return false;
       if (!followView) return false;
+      // Hold a steep launch through the lip, with the player still in the chase view or cockpit.
+      if (!launch && !trick && entity.type === 'car' && entity.vy > 15 && entity.flightTime < .72) return false;
       if (launch) launch.looked = true; else this._jumpLooked = true;
       // the ground a car lands on there (the stadium's stands and field included)
       const surface = (x, z) => this.controllerManager.getGroundHeight?.(x, z, 'car') ?? groundHeight(x, z);
@@ -304,14 +306,23 @@ class CameraSystem {
       const ax = p.x + vx * reach, az = p.z + vz * reach;
       const sx = hv > .01 ? vz / hv : Math.cos(entity.heading);
       const sz = hv > .01 ? -vx / hv : -Math.sin(entity.heading);
-      const side = trick ? 4.1 + hv * .15 : wall < Infinity ? 5.4 : launch ? Math.min(11, 6 + hv * 0.2) : Math.min(16, 8 + hv * 0.25);
+      // Looking up at a high take-off from the bottom of a hill puts
+      // the skyline right across the car. Keep the camera level with the arc.
+      const driveBy = !launch && !trick && entity.type === 'car';
+      // A longer shot needs enough standoff for the pan, then a narrower
+      // field of view so the car still reads clearly against the skyline.
+      const highArc = driveBy ? Math.max(0, Math.min(1, (hv * tLeft - 105) / 100)) : 0;
+      const side = trick ? 4.1 + hv * .15 : wall < Infinity ? 5.4
+        : launch ? Math.min(11, 6 + hv * .2) : Math.min(16, 8 + hv * .25) + 10 * highArc;
       // never below the arc's lower end (the take-off or where it lands), so a bowl or a dip doesn't hide it
       const end = Math.min(tLeft, wall);
       const landY = surface(p.x + vx * end, p.z + vz * end);
       // and over the river, above its water (the ground there is its bed), so the car is seen going in, not landing
       // on what looks like dry ground under the surface
       const above = (x, z) => (riverDepth(x, z) > 0 ? Math.max(surface(x, z), waterLevel(x, z) ?? -Infinity) : surface(x, z));
-      const floorY = Math.min(p.y, Math.max(landY, above(p.x + vx * end, p.z + vz * end))) + 1.4;
+      const baseline = Math.min(p.y, Math.max(landY, above(p.x + vx * end, p.z + vz * end))) + 1.4;
+      const apexY = p.y + Math.max(0, vy) ** 2 / 19.6;
+      const floorY = baseline + Math.max(0, apexY - baseline) * highArc;
       // Where it can see the flight from: either side, near or a little farther back, and low (the best look) or up to
       // 14 m higher and farther out. Each is tried for what hides the car from it at the take-off's end of the view, the
       // top of the arc and where it comes down: a building (or the camera inside one), a tree's crown or trunk, a pole
@@ -321,19 +332,33 @@ class CameraSystem {
         const x = p.x + vx * s, z = p.z + vz * s;
         return [x, Math.max(p.y + vy * t - 4.9 * t * t, surface(x, z)) + .6, z];
       };
-      const marks = [at3(Math.min(0.15, tLeft * 0.2)), at3(Math.min(tLeft, Math.max(0, vy / 9.8))), at3(reach), at3(tLeft)];
-      const near = [...this.controllerManager.nearColliders(ax, az, side * 2.2 + hv * end * 0.6)];
+      const marks = [at3(driveBy ? 0 : Math.min(.15, tLeft * .2)),
+        at3(Math.min(tLeft, Math.max(0, vy / 9.8))), at3(reach), at3(tLeft)];
+      // The broad query around a long jump can include whole blocks.
+      // A sightline stays above the lower endpoint and inside the strip
+      // from the flight path to the farthest camera (1.56 times side).
+      const low = Math.min(floorY, ...marks.map(m => m[1]));
+      const near = this.controllerManager.nearColliders(ax, az, side * 2.2 + hv * end * .6).filter(k => {
+        if (k.knock?.down) return false;
+        const t = k.knock?.kind === 'tree' ? k.knock : null;
+        if ((t ? t.g + (t.height || 8) : k.maxY) < low) return false;
+        const dx = (t ? t.x : (k.minX + k.maxX) / 2) - ax, dz = (t ? t.z : (k.minZ + k.maxZ) / 2) - az;
+        const radius = t ? Math.max(1.5, (t.height || 8) * .26)
+          : (Math.abs(sx) * (k.maxX - k.minX) + Math.abs(sz) * (k.maxZ - k.minZ)) / 2;
+        return Math.abs(dx * sx + dz * sz) <= side * 1.56 + radius;
+      });
       const hides = (x, y, z) => {
         if (y < surface(x, z) + 0.15) return true;
         for (const k of near) {
-          const tree = k.knock?.kind === 'tree' && !k.knock.down ? k.knock : null;
+          const tree = k.knock?.kind === 'tree' ? k.knock : null;
           if (tree) {
             // its crown (a column round the trunk from a third of the way up) and its trunk
-            const g = k.knock.g, top = g + (tree.height || 8), d = Math.hypot(x - tree.x, z - tree.z);
-            if (y < top && ((y > g + (top - g) * 0.3 && d < Math.max(1.4, (top - g) * 0.26)) || d < 0.35)) return true;
+            const g = tree.g, height = tree.height || 8;
+            if (y >= g + height) continue;
+            const r = y > g + height * .3 ? Math.max(1.4, height * .26) : Math.max(.35, tree.trunk || 0);
+            if ((x - tree.x) ** 2 + (z - tree.z) ** 2 < r * r) return true;
             continue;
           }
-          if (k.knock?.down) continue;
           if (x < k.minX || x > k.maxX || z < k.minZ || z > k.maxZ || y > k.maxY || y < (k.minY ?? -Infinity)) continue;
           if (k.polygon && !polygonContains(k.polygon, x, z)) continue;
           return true;
@@ -350,28 +375,58 @@ class CameraSystem {
         }
         return true;
       };
+      // A tree can pass right across a fast car between two clear frames.
+      // Project each trunk onto the path from this camera, and check the
+      // height where the view sweeps through it. Include the rollout.
+      const treeInPan = (x, y, z) => {
+        const width = (p.x - x) * sx + (p.z - z) * sz;
+        const along = (p.z - z) * sx - (p.x - x) * sz;
+        for (const k of near) {
+          const tree = k.knock;
+          if (tree?.kind !== 'tree') continue;
+          const dx = tree.x - x, dz = tree.z - z;
+          // f = 0 at the lens, 1 on the line of flight.
+          const f = (dx * sx + dz * sz) / width;
+          if (f <= 0 || f >= 1) continue;
+          const t = ((dz * sx - dx * sz) / f - along) / hv;
+          if (t < -.08 || t > tLeft + .7) continue;
+          const h = t < tLeft ? p.y + vy * t - 4.9 * t * t : landY;
+          const sight = y + (h + .6 - y) * f;
+          if (sight > tree.g - .2 && sight < tree.g + (tree.height || 8)) return true;
+        }
+        return false;
+      };
       let best = null;
-      for (const lift of [0, 4, 8, 14]) {
-        const out = 1 + lift * 0.04;
-        for (const s of [1, -1]) {
-          for (const back of [0, 0.35, -0.3]) {
+      const weights = [1, 2, 1.5, 2]; // favour the apex and the landing
+      // On tree-lined streets try just inside the trees before climbing higher.
+      // A bike and its rider read better from the nearer position.
+      const nearBike = driveBy && entity.bike && hv <= 43;
+      search: for (const lift of nearBike ? [1.2, 0, 4, 8, 14] : [0, 1.2, 4, 8, 14]) {
+        const close = lift === 1.2;
+        if (close && (!driveBy || hv > 43)) continue;
+        const out = close ? .63 : 1 + lift * .04;
+        for (const back of [0, -.3, .35]) {
+          for (const s of [1, -1]) {
             const x = ax + sx * side * out * s + sz * side * back, z = az + sz * side * out * s - sx * side * back;
             const y = Math.max(above(x, z) + 1.1, floorY) + lift;
             if (hides(x, y, z)) continue;
-            // (the top of the arc and the landing count most)
-            const w = [1, 2, 1.5, 2];
             let missed = 0;
-            marks.forEach((m, i) => { if (!sees(x, y, z, m)) missed += w[i]; });
+            for (let i = 0; i < marks.length; i++) {
+              if (!sees(x, y, z, marks[i])) missed += weights[i];
+              if (best && missed * 10 >= best.n) break;
+            }
+            if (driveBy && treeInPan(x, y, z)) missed += 1;
             const n = missed * 10 + lift * 0.35 + Math.abs(back) * 0.5;
-            if (!best || n < best.n) best = { x, y, z, n, missed, lift };
+            if (!best || n < best.n) best = { x, y, z, n, missed, lift, close };
+            if (missed === 0) break search;
           }
         }
-        if (best && best.missed === 0) break;
       }
       if (launch && (!best || best.missed >= 6.5)) return false;
       best ??= { x: ax + sx * side, y: floorY + 8, z: az + sz * side, missed: -1, lift: 8 };
       const cx = best.x, cz = best.z, camY = best.y;
-      jc = this.jumpCam = { entity, after: 0, pos: new THREE.Vector3(cx, camY, cz), flight: launch ? tLeft : 0, trick };
+      jc = this.jumpCam = { entity, after: 0, pos: new THREE.Vector3(cx, camY, cz),
+        flight: launch ? tLeft : 0, trick, close: best.close || highArc > .6 };
       // Lamp: for the jump's numbers once it lands (a car's: airtime, how far, how high): where it left the ground, back
       // along its flight so far, and the highest it gets over the ground under it
       if (!launch && !trick) {
@@ -383,7 +438,7 @@ class CameraSystem {
       }
       this.currentPos.copy(jc.pos);
       this.currentLookAt.set(p.x, p.y + 0.6, p.z);
-      this.setFov(40);
+      this.setFov((nearBike ? 35 : 40) - 16 * highArc);
       log((launch ? `[jump cam] cut to the side of a wipeout at ${Math.round(hv * 2.237)} mph` : `[jump cam] cut to the side for about ${tLeft.toFixed(1)} s in the air`) + `, ${best.lift} m up${best.missed ? ' (partly hidden)' : ''}`);
     }
     // a body is down once it lies still (or has tumbled a good while), a car once it lands
@@ -454,7 +509,8 @@ class CameraSystem {
         if (!jc.copLogged && jc.copFlew) { jc.copLogged = true; log('[jump cam] a cruiser follows them off it'); }
       }
     }
-    this.currentLookAt.lerp(this._desiredLook, 1 - Math.exp(-dt * 9));
+    // Follow a little faster on a close pass so the nose stays in frame.
+    this.currentLookAt.lerp(this._desiredLook, 1 - Math.exp(-dt * (jc.close ? 16 : 9)));
     this.camera.position.copy(this.currentPos);
     this.camera.lookAt(this.currentLookAt);
     return true;

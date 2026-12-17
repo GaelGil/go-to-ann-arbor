@@ -479,7 +479,7 @@ async function initApp() {
   const outskirts = outskirtsPart.made;
   markInit('outskirts');
   await showLoadingStage('Building the Big House...');
-  const landmarks = live.keep('landmarks', () => cityPart((g) => buildLandmarks(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: [CITY_MAP, 'js/stadium-geodata.js', 'js/sports-posts.js', 'js/campus-landmarks.js', 'js/more-landmarks.js', 'js/nickels-arcade.js', 'js/dairy-layout.js', 'js/dairy-interior.js', 'js/dairy-surface.js', 'js/dairy-art.js', 'js/dairy-display.js', 'assets/dairy-food.jpg', 'assets/dairy-album.jpg', 'js/depot.js', 'js/depot-art.js', 'js/depot-site.js', 'js/depot-surface.js', 'js/street-reflections.js', 'js/metalwork.js', 'js/surface-tile.js', 'js/landmark-glass.js', 'js/skyline-reflections.js', 'js/merge-static.js', 'js/landmarks.js'] });
+  const landmarks = live.keep('landmarks', () => cityPart((g) => buildLandmarks(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: [CITY_MAP, 'js/stadium-geodata.js', 'js/stadium-shape.js', 'js/stadium-seating.js', 'js/sports-posts.js', 'js/campus-landmarks.js', 'js/more-landmarks.js', 'js/nickels-arcade.js', 'js/dairy-layout.js', 'js/dairy-interior.js', 'js/dairy-surface.js', 'js/dairy-art.js', 'js/dairy-display.js', 'assets/dairy-food.jpg', 'assets/dairy-album.jpg', 'js/depot.js', 'js/depot-art.js', 'js/depot-site.js', 'js/depot-surface.js', 'js/street-reflections.js', 'js/metalwork.js', 'js/surface-tile.js', 'js/landmark-glass.js', 'js/skyline-reflections.js', 'js/merge-static.js', 'js/landmarks.js'] });
   // the parking structures, to drive up floor by floor; they stand in for the survey's blocks (parking-structures.js)
   const parkingPart = await live.keep('parkingStructures', () => cityPart((g) => buildParkingStructures(g), { cull: setupSceneCulling, still: true }),
     { inputs: [heights], from: ['js/parking-structures.js', 'data/parking-structures.json'] });
@@ -579,8 +579,13 @@ async function initApp() {
   })), { inputs: [grid, traffic], from: [CITY_MAP, 'js/road-network.js', 'js/far-traffic.js'] });
   const arterialTraffic = arterial.made;
   await showLoadingStage('Adding road markings...');
+  // Raised crossings supply their own stripes. Resolve those before the other road paint.
+  const humpBytes = await asset('data/speed-humps.json');
+  const humpData = humpBytes ? JSON.parse(new TextDecoder().decode(humpBytes)) : null;
+  const humpsPart = live.keep('speed-humps', () => cityPart((g) => buildSpeedHumps(g, humpData, traffic.made.network), { cull: setupSceneCulling, still: true }), { inputs: [heights, grid, traffic], from: ['js/speed-humps.js', 'js/raised-junctions.js', 'data/speed-humps.json'] });
+  log(`[humps] ${humpsPart.made.count} traffic calming sites`);
   const roadPaint = await live.keep('roadPaint', () => cityPart(async (g) => {
-    const made = buildRoadPaint(g, traffic.made.network);
+    const made = buildRoadPaint(g, traffic.made.network, null, humpsPart.made);
     // (waited for: its strips are read for the cut, so they're handed to the GPU only once they're on the ground)
     await setOnTerrain(made, 0); // its strips come cut to length (road-paint.js)
     // in chunks, culled out of sight and far off (scene-culling.js); thin far strips are widened on screen
@@ -590,7 +595,7 @@ async function initApp() {
       o.geometry.boundingSphere.radius += 16;
     });
     return made;
-  }, { cull: setupSceneCulling, still: true }), { inputs: [heights, traffic], from: [CITY_MAP, 'js/road-network.js', 'js/road-paint.js', 'js/reflected-paint.js', 'js/curb-parking.js'] });
+  }, { cull: setupSceneCulling, still: true }), { inputs: [heights, traffic, humpsPart], from: [CITY_MAP, 'js/road-network.js', 'js/road-paint.js', 'js/reflected-paint.js', 'js/curb-parking.js'] });
   const mirrorPaint = createMirrorPaint(roadPaint.made);
   markInit('roadPaint');
   // the protected bike lanes' flex posts and curbs, the boardwalks and steps, and the BIKE ROUTE signs (bike-routes.js)
@@ -658,8 +663,8 @@ async function initApp() {
   const snowBanksPart = live.keep('snowBanks', () => cityPart((g) => buildSnowBanks(g)), { inputs: [heights], from: ['js/snow-banks.js'] });
   const snowBanks = snowBanksPart.made;
   // Cars parked in the lots and along the main streets downtown, solid to the player (parked-cars.js)
-  const parkedPart = live.keep('parkedCars', () => cityPart((g) => buildParkedCars(g, railways.nearTrack, [...parkingPart.made.stalls, ...pumpSpots(gasStations), ...ARGUS_STALLS], (x, z) => truckRigs.keepOut(x, z) || specials.keepOut(x, z) || snowBanks.keepOut(x, z), truckRigs.pickupSpots,
-    (x, z) => controllerManager.solidAt(x, groundHeight(x, z) + 1, z), busBays)), { inputs: [heights, traffic, parkingPart, rigsPart, specialsPart, snowBanksPart], from: ['js/parked-cars.js', 'js/car-shade.js', 'js/axle-contact.js', 'js/curb-parking.js', 'js/railways.js', 'js/gas-stations.js', 'js/more-landmarks.js', 'data/curb-cuts.bin.gz'] });
+  const parkedPart = live.keep('parkedCars', () => cityPart((g) => buildParkedCars(g, railways.nearTrack, [...parkingPart.made.stalls, ...pumpSpots(gasStations), ...ARGUS_STALLS], (x, z) => truckRigs.keepOut(x, z) || specials.keepOut(x, z) || snowBanks.keepOut(x, z) || humpsPart.made.keepOut(x, z), truckRigs.pickupSpots,
+    (x, z) => controllerManager.solidAt(x, groundHeight(x, z) + 1, z), busBays)), { inputs: [heights, traffic, parkingPart, rigsPart, specialsPart, snowBanksPart, humpsPart], from: ['js/parked-cars.js', 'js/car-shade.js', 'js/axle-contact.js', 'js/curb-parking.js', 'js/railways.js', 'js/gas-stations.js', 'js/more-landmarks.js', 'data/curb-cuts.bin.gz'] });
   const parkedCars = parkedPart.made;
   // Kayaks pulled up on the river's banks at the parks, to get into there (kayak-launches.js)
   const launchesPart = live.keep('kayakLaunches', () => cityPart((g) => buildKayakLaunches(g), { cull: setupSceneCulling }), { inputs: [heights], from: ['js/kayak-launches.js'] });
@@ -727,11 +732,6 @@ async function initApp() {
   const potholesPart = live.keep('potholes', () => cityPart((g) => buildPotholes(g, potholeData), { cull: setupSceneCulling, still: true }), { inputs: [heights, grid], from: ['js/potholes.js', 'data/potholes.json'] });
   const potholes = potholesPart.made;
   log(`[potholes] ${potholes.count} on the streets`);
-  // the speed humps and tables the city's Traffic Calming program built (speed-humps.js): a jolt, or a jump taken fast
-  const humpBytes = await asset('data/speed-humps.json');
-  const humpData = humpBytes ? JSON.parse(new TextDecoder().decode(humpBytes)) : null;
-  const humpsPart = live.keep('speed-humps', () => cityPart((g) => buildSpeedHumps(g, humpData), { cull: setupSceneCulling, still: true }), { inputs: [heights, grid], from: ['js/speed-humps.js', 'data/speed-humps.json'] });
-  log(`[humps] ${humpsPart.made.count} speed humps and tables`);
   // trash, recycling and compost carts out at the curb on today's pickup route (curb-carts.js): they fly when hit
   const cartBytes = await asset('data/collection-days.json');
   // (none out on a phone, not the Xbox: their bodies, boxes and shaders for a few blocks' worth of carts)

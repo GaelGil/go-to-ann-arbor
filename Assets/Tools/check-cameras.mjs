@@ -71,6 +71,42 @@ for (const view of ['pov', 'chase']) {
 assert.equal(stats.length, 2);
 assert.deepEqual(stats[0].air, stats[1].air);
 assert(stats.every(s => s.distanceFt > 150 && s.heightFt > 15));
+// A trunk in front of the first camera passes across the car between
+// the apex and landing checks. The opposite side has an open view.
+{
+  cs.setCameraPreset('chase', true);
+  cs.resetForTeleport();
+  car.speed = 32;
+  const tree = { kind: 'tree', x: 12, z: car.position.z + 37.5, height: 13, g: 0, trunk: .5 };
+  cm.nearColliders = () => [{ knock: tree }];
+  tick(.3, 10);
+  assert(cs.jumpCam && cs.camera.position.x < 0, 'trunk in the pan');
+  cs.resetForTeleport();
+  cm.nearColliders = () => [];
+  tick(.3, 10);
+  assert(cs.jumpCam && cs.camera.position.x > 0, 'unobstructed low shot');
+  const carSide = cs.camera.position.x;
+  cs.resetForTeleport();
+  car.bike = true;
+  tick(.3, 10);
+  assert(cs.jumpCam && cs.camera.position.x > 0 && cs.camera.position.x < carSide && cs.camera.fov === 35, 'frame the rider more closely');
+  delete car.bike;
+  cs.resetForTeleport();
+  // On a flight out of the stadium, wait for the rim, then frame the
+  // car side-on at the top of its arc in either driving view.
+  car.speed = 53;
+  for (const view of ['pov', 'chase']) {
+    cs.setCameraPreset(view, true);
+    tick();
+    tick(.35, 22);
+    assert(!cs.jumpCam);
+    tick(.75, 22);
+    assert(cs.jumpCam && cs.camera.position.y > 20 && cs.camera.fov < 35);
+    cs.resetForTeleport();
+  }
+  car.speed = 24;
+  tick();
+}
 cs.setCameraPreset('drone', true);
 tick(.5, 9.8);
 assert(!cs.jumpCam);

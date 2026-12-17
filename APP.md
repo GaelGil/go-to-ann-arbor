@@ -105,8 +105,10 @@ the city's inventory, traffic and people; Michigan Stadium ("the Big House") mod
   lying on the pavement for half a minute).
   At the Big House the runner's shoes and contact shadows follow each visible row, including the short steps
   up to the concourse at the head of each aisle. `stadiumTread` uses the same row endpoints as the mesh in
-  landmarks.js. The running stride follows the depth and direction of the steps. The chase camera and vehicle
-  physics keep the smooth bowl surface.
+  `stadium-seating.js`. Its numbered planks, rented pads, concrete aisles and the maize block M on the east side
+  share a single mesh. From across the field a second small map gives each seat its average colour as the
+  gaps between planks shrink below a pixel. The lips fit inside the existing risers. The running stride follows
+  the depth and direction of the steps, while the chase camera and cars keep the smooth bowl surface.
   Cars drive into the Big House over its rim: `carSurface` in stadium-shape.js is the car's ground there (the wall
   top, the concourse, then the stands' steps down to the field), and the bowl's colliders don't stop cars. Cars leave
   the ground when they come over a crest or up the stands fast (`carVertical` in controllers.js: ballistic flight,
@@ -329,7 +331,9 @@ the city's inventory, traffic and people; Michigan Stadium ("the Big House") mod
     in front of the lawn with `drawOver` (terrain.js: each vertex pulled along its line of sight, so only its depth
     changes) only so they don't flicker far off. Streets are graded level across their width at their centerline
     height, the 5 m of sidewalk beside them level too (`WALK`), with a short bank to the ground behind it, by build-ground.py; a street's ends are pinned to the
-    surveyed height at each crossing. The layers' normals and colours are packed to bytes, so the finer cut costs no
+    surveyed height at each crossing. At Baker Commons across from W Jefferson, the bank behind the sidewalk
+    climbs to the parking lot in a single 6 m cell. `baker-commons.js` keeps the parking polygon, cars and paint
+    above its planted slope. The layers' normals and colours are packed to bytes, so the finer cut costs no
     more memory than the old one. Driveway aprons (small, four
     corners) are always concrete, so the sidewalk never shows a blacktop patch. On campus, the plaza around the bronze
     M (`DIAG_M`) uses square stone paving even though its width would classify it as a parking lot. The map's concrete
@@ -781,13 +785,18 @@ More from the generator, each in `GEO`:
   from the curb onto the street beside it into the wheel path, bigger the longer it's been open; one instanced patch
   of broken asphalt whose normals lean in. A wheel through one jolts the car or bike (`jolt`, after `carVertical` in
   controllers.js) with rumble and a thud (`onPothole` in main.js).
-- Speed humps and tables (`speed-humps.js`, `data/speed-humps.json`), curb carts (`curb-carts.js`,
-  `data/collection-days.json`) and champion trees (`champion-trees.js`), all written by
-  `Assets/Tools/build-humps-carts-champions.py` from the City's Traffic Calming, Collection Routes and Champion Trees
-  data. Humps: placed by each built project's count, laid curb to curb; an axle crossing one jolts the car, and a front
-  axle over `HUMP_LAUNCH` (11 m/s) launches it (controllers.js, after the pothole block). Carts: on today's pickup-day
-  zone (Detroit weekday), trash + recycling (+ compost Apr–Dec 15 for ~35%) at the curb of each single/two-family
-  address; knockable as `cart` (knockdowns.js). In leaf season (Oct 1 to Dec 12, the city's fall leaf collection)
+- `speed-humps.js` follows the [street inventory](Assets/Tools/speed-humps.md). Individual humps, speed tables,
+  raised crossings and painted bumps come from Cityworks, plans, aerials and OpenStreetMap.
+  `raised-junctions.js` gives each raised intersection a shared deck. Only the uphill ramps trigger a jolt.
+  The road network sets the
+  lane boundaries, keeping Miller’s protected path clear. Both axles react, with a jump when the front axle
+  crosses faster than `HUMP_LAUNCH` (11 m/s in controllers.js). The inventory builds offline with
+  `python3 -I Assets/Tools/build-humps-carts-champions.py . --humps-only`.
+- The same tool builds curb carts (`curb-carts.js`, `data/collection-days.json`) and champion trees
+  (`champion-trees.js`) from the City’s Collection Routes and Champion Trees data. In today's pickup zone
+  (Detroit weekday), each single or two-family address has trash and recycling carts at the curb, with compost
+  at about 35% of addresses from April through December 15. See `cart` in knockdowns.js for collisions.
+  In leaf season (Oct 1 to Dec 12, the city's fall leaf collection)
   about half of those houses also put out a row of 2 to 6 plain kraft paper yard bags of leaves along the curb past
   their carts (`bagGeometry`, one instanced mesh `LeafBags`), knockable as carts are. Champion trees: real height and crown spread (trees.js scales by
   `spread`), added in street-details.js replacing street trees beside them, green tree badges on the minimap and the big map at

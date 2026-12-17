@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { BAKER_BANK } from './baker-commons.js';
 import {
   float,
   vec2,
@@ -2345,6 +2346,7 @@ async function buildCityGrid(scene, yards = null) {
     mergeInto([g], cpLawnMat);
   }
   if (railLawns.length) mergeInto(railLawns.map((r) => flatGeo([r], LAWN_Y)), cpLawnMat);
+  mergeInto([flatGeo([BAKER_BANK.map(([x, z]) => ({ x, z }))], LIFT.paving + .009)], cpLawnMat);
   const yardLooks = { lawn: cpLawnMat, concrete: drivewayConcreteMat, blacktop: drivewayBlacktopMat, cuts: cutMat };
   const yardLayers = [];
   if (yards) {
@@ -2399,7 +2401,15 @@ async function buildCityGrid(scene, yards = null) {
     const species = kind === 0 ? (r < 0.45 ? 3 : r < 0.85 ? 4 : 2)
       : kind === 1 ? (r < 0.3 ? 3 : r < 0.55 ? 4 : r < 0.65 ? 0 : r < 0.72 ? 1 : r < 0.86 ? 6 : 2)
         : (r < 0.35 ? 3 : r < 0.55 ? 5 : r < 0.7 ? 6 : r < 0.82 ? 4 : r < 0.88 ? 1 : 2);
-    treeSites.push({ x, y: LAWN_Y, z, scale: (kind === 0 ? 1.35 : 1.15) + prand(x, z, 3) * 0.5, species, likeStreet: true, wild: kind !== 2 });
+    const site = { x, y: LAWN_Y, z, scale: (kind === 0 ? 1.35 : 1.15) + prand(x, z, 3) * 0.5, species, likeStreet: true, wild: kind !== 2 };
+    // The trees on the northeast apron at Michigan Stadium. In the
+    // Washtenaw 2016 3DEP returns the crowns peak 14.7 and 15.9 m above
+    // local ground. Use them here in place of the generic park height.
+    if (kind === 1 && z > 1399 && z < 1404) {
+      if (Math.abs(x - 30.9) < .2 && Math.abs(z - 1402.6) < .2) site.height = 14.7;
+      if (Math.abs(x - 36.7) < .2 && Math.abs(z - 1400.8) < .2) site.height = 15.9;
+    }
+    treeSites.push(site);
   }
 
   // Canopy samples around Airport Blvd, outside the city's tree survey.

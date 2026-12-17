@@ -1,0 +1,69 @@
+facility,name,material,x,z,outward_deg,width_m,zebra,one_way
+RD-0025,Canterbury Rd & Hampshire Rd,concrete,3867.9,3086.2,87.4,8.2,1,0
+RD-0025,Canterbury Rd & Hampshire Rd,concrete,3857.7,3076.7,178,8.2,0,0
+RD-0025,Canterbury Rd & Hampshire Rd,concrete,3873.2,3076.2,358,8.2,0,0
+RD-0028,Canterbury Rd & Beacon Hill,concrete,3563.1,3137.7,32.4,8.2,1,0
+RD-0028,Canterbury Rd & Beacon Hill,concrete,3549.4,3140.4,125.8,8.2,1,0
+RD-0028,Canterbury Rd & Beacon Hill,concrete,3547,3126.8,216.1,8.2,1,0
+RD-0028,Canterbury Rd & Beacon Hill,concrete,3560.8,3124.7,305.8,8.2,1,0
+RD-0029,Creek Dr & Redwood Ave,asphalt,4155.3,4113.8,80.2,10.2,0,0
+RD-0029,Creek Dr & Redwood Ave,asphalt,4144.1,4109.7,169,10.2,0,0
+RD-0029,Creek Dr & Redwood Ave,asphalt,4152.5,4097.8,269.8,10.2,0,0
+RD-0039,Fernwood Ave & Lorraine St,asphalt,4458.8,4585.2,358.8,11.8,1,0
+RD-0039,Fernwood Ave & Lorraine St,asphalt,4432.5,4585.7,178.8,11.8,1,0
+RD-0039,Fernwood Ave & Lorraine St,asphalt,4449.5,4569.8,269.2,11.8,1,0
+RD-0041,Fox Hunt Dr & Cherrystone Ct,asphalt,4862,-676.7,46.1,8.2,0,0
+RD-0041,Fox Hunt Dr & Cherrystone Ct,asphalt,4846.3,-687.3,206.6,8.2,0,0
+RD-0041,Fox Hunt Dr & Cherrystone Ct,asphalt,4860,-688,296.3,8.2,0,0
+RD-0043,Fox Hunt Dr & Penberton Ct & Penberton Dr,asphalt,4833.5,-433.7,92.1,8.2,0,0
+RD-0043,Fox Hunt Dr & Penberton Ct & Penberton Dr,asphalt,4825.1,-440.9,177.1,8.2,1,0
+RD-0043,Fox Hunt Dr & Penberton Ct & Penberton Dr,asphalt,4833.5,-448.2,267.7,8.2,1,0
+RD-0043,Fox Hunt Dr & Penberton Ct & Penberton Dr,asphalt,4839.6,-441.5,358.1,8.2,0,0
+RD-0050,Pauline Blvd & Hutchins Ave,concrete,-714.9,1261.1,88.3,8.2,1,0
+RD-0050,Pauline Blvd & Hutchins Ave,concrete,-725.8,1248.8,178,9.2,1,0
+RD-0050,Pauline Blvd & Hutchins Ave,concrete,-715.5,1237.4,269.2,8.2,1,0
+RD-0050,Pauline Blvd & Hutchins Ave,concrete,-703,1248,358,9.2,1,0
+RD-0126,Glenwood Rd & Warwick Rd,concrete,3919.2,2237.6,73.4,8.2,0,0
+RD-0126,Glenwood Rd & Warwick Rd,concrete,3914.5,2223.6,249.3,8.2,0,0
+RD-0126,Glenwood Rd & Warwick Rd,concrete,3923.2,2229.1,355.7,8.2,0,0
+RD-0128,Glenwood Rd & Exmoor Rd,concrete,3834.2,2089.7,50.2,8.2,0,0
+RD-0128,Glenwood Rd & Exmoor Rd,concrete,3824.3,2079.3,221.7,8.2,0,0
+RD-0128,Glenwood Rd & Exmoor Rd,concrete,3834.1,2079.6,315.4,8.2,0,0
+RD-0130,Granger Ave & White St,concrete,754.1,1727.2,89,8.2,1,0
+RD-0130,Granger Ave & White St,concrete,745.4,1718.1,177.4,9.2,1,0
+RD-0130,Granger Ave & White St,concrete,753.8,1710.4,269,8.2,1,0
+RD-0130,Granger Ave & White St,concrete,762.2,1717.3,357.4,9.2,1,0
+RD-0138,Hilldale Dr & Delafield Dr,asphalt,987.7,-2570.2,90.9,8.2,0,0
+RD-0138,Hilldale Dr & Delafield Dr,asphalt,979.6,-2575.8,165.7,8.2,0,0
+RD-0138,Hilldale Dr & Delafield Dr,asphalt,987.9,-2582.8,270.9,8.2,0,0
+RD-0143,Jewett Ave & Page Ave,concrete,1622.9,2829,77.8,8.2,0,0
+RD-0143,Jewett Ave & Page Ave,concrete,1615.1,2824.5,167.6,8.2,0,0
+RD-0143,Jewett Ave & Page Ave,concrete,1620.3,2816.8,258.5,8.2,0,0
+RD-0143,Jewett Ave & Page Ave,concrete,1628.7,2821.5,348.1,8.2,1,0
+RD-0148,King George Blvd & Esch Ave,asphalt,1948.1,3690.5,89.4,6.2,0,-1
+RD-0148,King George Blvd & Esch Ave,asphalt,1933.7,3690.7,89.3,6.2,0,1
+RD-0148,King George Blvd & Esch Ave,asphalt,1926,3679.1,192.6,8.2,1,0
+RD-0148,King George Blvd & Esch Ave,asphalt,1933.4,3668.9,269.3,6.2,0,-1
+RD-0148,King George Blvd & Esch Ave,asphalt,1947.9,3668.7,269.4,6.2,0,1
+RD-0151,King George Blvd & Page Ave,asphalt,2063,3477,53.2,8.2,1,0
+RD-0151,King George Blvd & Page Ave,asphalt,2053.5,3476.8,141.1,6.2,1,-1
+RD-0151,King George Blvd & Page Ave,asphalt,2043.5,3464.4,140.1,6.2,0,1
+RD-0151,King George Blvd & Page Ave,asphalt,2046,3454.5,232.2,8.2,0,0
+RD-0151,King George Blvd & Page Ave,asphalt,2058,3452.8,322.3,6.2,1,-1
+RD-0151,King George Blvd & Page Ave,asphalt,2067.6,3465.4,321.1,6.2,0,1
+RD-0159,Maplewood Ave & Norwood St,asphalt,4187.7,3604.8,88.8,8.2,0,0
+RD-0159,Maplewood Ave & Norwood St,asphalt,4181.7,3597.4,178.8,9,0,0
+RD-0159,Maplewood Ave & Norwood St,asphalt,4187.4,3590.6,269.1,8.2,0,0
+RD-0159,Maplewood Ave & Norwood St,asphalt,4194.9,3597.1,358.8,9,0,0
+RD-0163,Medford Rd & Nottingham Rd,asphalt,3102.3,2843.8,88.6,8.2,0,0
+RD-0163,Medford Rd & Nottingham Rd,asphalt,3093.1,2834.9,179,8.2,1,0
+RD-0163,Medford Rd & Nottingham Rd,asphalt,3101.9,2826,268.6,8.2,1,0
+RD-0196,Yost Blvd & Brandywine Dr,concrete,5009,3441.2,88.5,8.2,0,0
+RD-0196,Yost Blvd & Brandywine Dr,concrete,4999.5,3433.1,169.5,9.4,1,0
+RD-0196,Yost Blvd & Brandywine Dr,concrete,5008.7,3424.2,269.6,8.2,1,0
+RD-0198,Yost Blvd & Oakwood St,concrete,4949.6,3231.8,67,8.2,0,0
+RD-0198,Yost Blvd & Oakwood St,concrete,4937.2,3230,155.5,8.2,1,0
+RD-0198,Yost Blvd & Oakwood St,concrete,4943.2,3216.9,247,8.2,1,0
+RD-0203,Canterbury Rd & Towner Blvd,concrete,3497,3282.2,41.9,8.2,0,0
+RD-0203,Canterbury Rd & Towner Blvd,concrete,3485.8,3276.2,192.9,8.2,0,0
+RD-0203,Canterbury Rd & Towner Blvd,concrete,3497,3268.8,291.4,8.2,1,0

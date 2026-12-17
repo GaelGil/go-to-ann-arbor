@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { buildPosts } from './sports-posts.js';
+import { stadiumSeating } from './stadium-seating.js';
 import { stadiumGround, groundHeight } from './terrain.js';
 import { GEO } from './city-geodata.js';
 import { buildCampusLandmarks, builder, landmarkGlass } from './campus-landmarks.js';
@@ -27,8 +28,8 @@ function buildBigHouse(group, colliders) {
   const G = stadiumGround();
   const pos = [], col = [];
   const C = (hex) => new THREE.Color(hex); // already linear: three converts a hex color as it's set
-  // the bench rows read slate blue from across the bowl (blue-painted benches over gray concrete risers)
-  const bench = C(0x7d8da6), riser = C(0x56606e), aisle = C(0xd2cdc2), concrete = C(0xa6a39b), blue = C(0x00274c),
+  group.add(stadiumSeating(G));
+  const aisle = C(0xd2cdc2), concrete = C(0xa6a39b), blue = C(0x00274c),
     maize = C(0xffcb05), brick = C(0x8a4d37), stone = C(0xcfc6b4), turfDark = C(0x2f6b2c);
   const quad = (a, b, c, d, color) => {
     pos.push(...a, ...b, ...c, ...a, ...c, ...d);
@@ -51,15 +52,7 @@ function buildBigHouse(group, colliders) {
     quad(at(k, i0, WALL_TOP - 0.25), at(k1, i1, WALL_TOP - 0.25), at(k1, i1, WALL_TOP), at(k, i0, WALL_TOP), concrete);
     // the walk around the field
     quad(at(k, i0, WALL_TOP), at(k1, i1, WALL_TOP), at(k1, i1 + AISLE_IN, WALL_TOP), at(k, i0 + AISLE_IN, WALL_TOP), concrete);
-    // the rows: a riser and a tread each
     const s0 = i0 + AISLE_IN, s1 = i1 + AISLE_IN, e0 = o0 - CONCOURSE, e1 = o1 - CONCOURSE;
-    for (let row = 0; row < ROWS; row++) {
-      const t0 = row / ROWS, t1 = (row + 1) / ROWS;
-      const ya = WALL_TOP + (SEAT_TOP - WALL_TOP) * t0, yb = WALL_TOP + (SEAT_TOP - WALL_TOP) * t1;
-      const ra0 = s0 + (e0 - s0) * t0, ra1 = s1 + (e1 - s1) * t0, rb0 = s0 + (e0 - s0) * t1, rb1 = s1 + (e1 - s1) * t1;
-      quad(at(k, ra0, ya), at(k1, ra1, ya), at(k1, ra1, yb), at(k, ra0, yb), isAisle ? aisle : riser);
-      quad(at(k, ra0, yb), at(k1, ra1, yb), at(k1, rb1, yb), at(k, rb0, yb), isAisle ? aisle : (row % 2 ? bench : C(0x74849d)));
-    }
     // Concrete steps over the last tread take each aisle up to the
     // concourse. Close their exposed ends over the adjacent seats.
     if (isAisle) {
@@ -271,6 +264,25 @@ function buildBigHouse(group, colliders) {
       }
     }
     colliders.push({ minX: Math.min(innerX, outerX), maxX: Math.max(innerX, outerX), minZ: z0, maxZ: z1, minY: G - 3, maxY: G + t.top, solid: true });
+    // The open band below the suite glazing. Paired supports, the rear windows in deep
+    // shade and a metal guard along the sill, all against the existing solid press box.
+    const frame = lin(0x465668), soffit = lin(0x132137), trim = lin(0x98a3aa);
+    const span = Math.floor((z1 - z0 - 6) / 6.4), bay = (z1 - z0 - 6) / span;
+    const lower = t.depth, base = y0 - 2.95;
+    xb(lower, lower + .08, base - .48, y0 + 1.34, z0 + 3, z1 - 3, soffit);
+    xb(lower, lower + .21, base - .58, base - .23, z0 + 3, z1 - 3, BLUE);
+    xb(lower + .15, lower + .26, base - .23, base - .16, z0 + 3, z1 - 3, trim);
+    for (let j = 0; j < span; j++) {
+      const z = z0 + 3 + j * bay;
+      xb(lower + .08, lower + .1, base + .25, y0 + .18, z + .43, z + bay - .4, SGLASS, SB.glass);
+      xb(lower + .08, lower + .24, base - .18, y0 + 1.32, z, z + .33, frame);
+      for (let k = 1; k <= 3; k++) {
+        const a = z + bay * k / 4;
+        xb(lower + .1, lower + .13, base, y0 + .18, a - .04, a + .04, MULL);
+        xb(lower + .2, lower + .24, base - .18, base + .92, a - .025, a + .025, trim);
+      }
+    }
+    xb(lower + .21, lower + .26, base + .89, base + .97, z0 + 3, z1 - 3, trim);
     // the field side's tiers
     let prevTop = y0;
     for (const [ga, gb, proj] of t.tiers) {
@@ -284,9 +296,27 @@ function buildBigHouse(group, colliders) {
       xb(face, face + 0.12, fa, y0 + ga - 0.1, z0 + 3, z1 - 3, BLUE);
       for (let z = z0 + 3 + 2.4; z < z1 - 3; z += 2.4) xb(face + 0.12, face + 0.16, fa + 0.05, y0 + ga - 0.15, z - 0.03, z + 0.03, BLUE_SEAM);
       xb(face, face + 0.2, fa - 0.25, fa, z0 + 3, z1 - 3, MAIZE);
-      xb(face - 0.1, face + 0.02, y0 + ga, y0 + gb, z0 + 3, z1 - 3, SGLASS, SB.glass);
-      for (let z = z0 + 3; z <= z1 - 2.99; z += 1.6) xb(face, face + 0.12, y0 + ga, y0 + gb, z - 0.05, z + 0.05, MULL);
-      xb(face, face + 0.14, y0 + gb, y0 + gb + 0.12, z0 + 3, z1 - 3, MULL);
+      // Window heads, darker returns under the overhangs and balustrades. Alternate banks
+      // of drawn shades break up what would otherwise be a single dark reflective strip.
+      const low = y0 + ga, high = y0 + gb;
+      const dark = lin(0x15243b), sky = lin(0x385268), blind = lin(0x5d6871);
+      for (let j = 0; j < span; j++) {
+        const z = z0 + 3 + bay * j;
+        const pattern = Math.floor(Math.abs(Math.sin(j * 53.73 + ga)) * 19);
+        xb(face - .1, face + .02, low, high, z, z + bay, [SGLASS, sky, dark, SGLASS][pattern % 4], SB.glass);
+        if (pattern % 3 === 1) xb(face + .02, face + .04, high - .7 - pattern * .10, high - .25,
+          z + .08, z + bay - .08, blind);
+        xb(face, face + .26, low - .12, high + .15, z - .11, z + .11, frame);
+        for (let k = 1; k <= 3; k++) {
+          const p = z + k * bay / 4;
+          xb(face, face + .14, low, high, p - .045, p + .045, MULL);
+        }
+      }
+      xb(face, face + .24, low, low + .34, z0 + 3, z1 - 3, soffit);
+      xb(face, face + .16, low + 1.21, low + 1.32, z0 + 3, z1 - 3, trim);
+      xb(face, face + .13, high - 1.24, high - 1.08, z0 + 3, z1 - 3, MULL);
+      xb(face, face + .42, high - .44, high + .12, z0 + 3, z1 - 3, soffit);
+      xb(face, face + .51, high + .12, high + .25, z0 + 3, z1 - 3, frame);
       prevTop = y0 + gb;
     }
     // the top: a maize stripe and the precast cap round it

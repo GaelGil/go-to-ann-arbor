@@ -2,6 +2,7 @@ import { log } from '../lamp-game.js';
 import { asset } from './city-asset.js';
 import { groundHeight } from './terrain.js';
 import { LIFT } from './ground-lifts.js';
+import { plantBakerBank } from './baker-commons.js';
 import { fitDraft, draftEntries } from './drafted-steps.js';
 import { tagPane, sashMaterial, porchOffsets, porchMaterial } from './drafted-glass.js';
 import { stoneBase, dressEntry } from './drafted-joinery.js';
@@ -221,6 +222,7 @@ export async function buildDraftedHouses(group) {
   const reach = (TIER.stream || 1500) * (TIER.farCut < 1 ? 0.8 : 1);
   for (const o of group.children) if (o.name === 'DraftedHouses') o.userData.cullDistance = reach / (TIER.farCut || 1);
   await hedgeDriveways(yard);
+  plantBakerBank(yard);
   const yardMade = buildDraftedYard(group, yard);
   group.userData.terrain = 'set';
   const trees = yard.filter((y) => y.kind === 'tree').length;

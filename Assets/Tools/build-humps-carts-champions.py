@@ -1,68 +1,64 @@
-# Builds three of the City of Ann Arbor's open data sets into the game, in the world frame (1 unit = 1 m, x east,
-# z south, origin at Main St & Liberty St):
-#   Web/data/speed-humps.json   the speed humps and speed tables of the Traffic Calming program's built projects, as
-#                               [x, z, ux, uz, kind] (a point on the street, the street's direction there, 0 a hump or
-#                               1 a table). A project says how many it built ("two speed humps and one speed table");
-#                               where it doesn't, one every ~120 m. Spaced evenly along its street.
+# World coordinates in metres, x east and z south from Main & Liberty.
+#   Web/data/speed-humps.json   measured sites from speed-humps.csv, grouped by road.
 #   Web/data/collection-days.json  the trash and recycling pickup day zones, as rings of x, z by weekday (1 Monday).
 #   Web/js/champion-trees.js    the city's champion trees: kind, address, height, crown spread, trunk.
-# Reads what Lamp downloaded into .lamp/reference/aa/newdata/ (calming.geojson from the Traffic Calming
-# FeatureServer, routes.geojson from CollectionRoutes/FeatureServer/27, champ-webmap.json from the Champion Trees
-# web map 433acf4ca81a4230a6653a6158e2a8bd).
-# Run: python3 -I Assets/Tools/build-humps-carts-champions.py <app folder>
-import json, math, os, re, sys
+# Only the last two need the reference cache (CollectionRoutes/FeatureServer/27 and
+# Champion Trees web map 433acf4ca81a4230a6653a6158e2a8bd).
+# Run: python3 -I Assets/Tools/build-humps-carts-champions.py <app folder> [--humps-only]
+import csv, json, math, os, re, sys
 
-ROOT = sys.argv[1] if len(sys.argv) > 1 else '.'
+args = [a for a in sys.argv[1:] if a != '--humps-only']
+ROOT = args[0] if args else '.'
 SRC = os.path.join(ROOT, '.lamp/reference/aa/newdata')
 LAT0, LON0, KX, KY = 42.27965, -83.74838, 82487.0165, 111078.7167
 xy = lambda lon, lat: ((lon - LON0) * KX, (LAT0 - lat) * KY)
 
-# ---- speed humps
-WORDS = {'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5, 'six': 6, 'seven': 7, 'eight': 8}
-calming = json.load(open(os.path.join(SRC, 'calming.geojson')))
-humps, projects = [], 0
-for f in calming['features']:
-    p = f['properties']
-    if p.get('Status') != 'Constructed' or not f.get('geometry'):
-        continue
-    text = ' '.join(re.sub('<[^>]+>', ' ', p.get('PopupInfo') or '').split()).lower()
-    # what the last installation note says it built
-    last = text.split('installed')[-1] if 'installed' in text else text
-    n_hump = n_table = 0
-    for num, what in re.findall(r'(\d+|one|two|three|four|five|six|seven|eight)\s+speed\s+(hump|table)', last):
-        k = int(num) if num.isdigit() else WORDS[num]
-        if what == 'hump': n_hump += k
-        else: n_table += k
-    g = f['geometry']
-    lines = g['coordinates'] if g['type'] == 'MultiLineString' else [g['coordinates']]
-    pts = [[xy(*c[:2]) for c in line] for line in lines]
-    segs = [(a, b, math.dist(a, b)) for line in pts for a, b in zip(line, line[1:]) if math.dist(a, b) > 0.5]
-    total = sum(s[2] for s in segs)
-    if not segs or total < 40:
-        continue
-    if not n_hump and not n_table:
-        # "speed humps", or nothing said but that it was installed: humps along it; only raised crossings: none here
-        if 'speed hump' in last or not re.search(r'raised|circle|island|narrowing|bump', last):
-            n_hump = max(2, round(total / 120))
-        else:
-            continue
-    # tables and humps alternated along the street, evenly spaced, kept off its ends where it's long enough
-    kinds = [k for i in range(max(n_hump, n_table)) for k in ([0] if i < n_hump else []) + ([1] if i < n_table else [])]
-    n = len(kinds)
-    margin = min(25, total / (2 * n))
-    for i, kind in enumerate(kinds):
-        at = margin + (total - 2 * margin) * (i + 0.5) / n
-        for a, b, L in segs:
-            if at <= L:
-                t = at / L
-                x, z = a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t
-                ux, uz = (b[0] - a[0]) / L, (b[1] - a[1]) / L
-                humps += [round(x, 1), round(z, 1), round(ux, 3), round(uz, 3), kind]
-                break
-            at -= L
-    projects += 1
-json.dump({'humps': humps}, open(os.path.join(ROOT, 'Web/data/speed-humps.json'), 'w'), separators=(',', ':'))
-print(f'{projects} built projects, {len(humps) // 5} humps and tables')
+# The city's project lines give counts, not points. Keep named, individually
+# located sites so a rebuild never redistributes them along a whole street.
+streets = {}
+facilities = set()
+with open(os.path.join(os.path.dirname(__file__), 'speed-humps.csv'), encoding='utf-8', newline='') as f:
+    for row in csv.DictReader(f):
+        street, profile = row['street'], row['profile']
+        x, z = float(row['x']), float(row['z'])
+        material, facility = row['material'], row['facility']
+        width = float(row['width_m']) if row['width_m'] else None
+        if not (street and row['reference'] and math.isfinite(x) and math.isfinite(z)
+                and profile in {'table', 'crossing', 'hump', 'yellow', 'white', 'hatched', 'arrows'}
+                and material in {'asphalt', 'concrete'} and (width is None or 2 < width <= 15)):
+            raise ValueError(row)
+        if facility:
+            if facility in facilities:
+                raise ValueError(f'duplicate raised street device {facility}')
+            facilities.add(facility)
+        entry = [x, z, profile, material]
+        if width is not None:
+            entry.append(width)
+        streets.setdefault(street, []).append(entry)
+# A junction has one flat top, with an oriented ramp on each leg. Keep
+# the clockwise order of the survey. A one-way exit is still drawn.
+junctions = {}
+with open(os.path.join(os.path.dirname(__file__), 'raised-junctions.csv'), encoding='utf-8', newline='') as f:
+    for row in csv.DictReader(f):
+        code, name, material = row['facility'], row['name'], row['material']
+        x, z = float(row['x']), float(row['z'])
+        bearing, width = float(row['outward_deg']), float(row['width_m'])
+        zebra, flow = int(row['zebra']), int(row['one_way'])
+        junction = junctions.setdefault(code, {'name': name, 'material': material, 'arms': []})
+        if (not code or code in facilities or name != junction['name'] or material != junction['material']
+                or material not in {'asphalt', 'concrete'} or not 0 <= bearing < 360 or not 2 < width <= 15
+                or zebra not in {0, 1} or flow not in {-1, 0, 1}):
+            raise ValueError(row)
+        junction['arms'].append([x, z, bearing, width, zebra, flow])
+for code, junction in junctions.items():
+    if len(junction['arms']) < 3:
+        raise ValueError(code)
+with open(os.path.join(ROOT, 'Web/data/speed-humps.json'), 'w', encoding='utf-8') as f:
+    json.dump({'streets': streets, 'junctions': junctions}, f, separators=(',', ':'), allow_nan=False)
+    f.write('\n')
+print(f'{sum(map(len, streets.values()))} bumps and crossings on {len(streets)} streets, {len(junctions)} raised junctions')
+if '--humps-only' in sys.argv:
+    sys.exit()
 
 # ---- pickup days
 DAYS = {'monday': 1, 'tuesday': 2, 'wednesday': 3, 'thursday': 4, 'friday': 5}

@@ -420,7 +420,7 @@ function settleCrosswalks(walks, islandsNear) {
   return kept;
 }
 
-function buildRoadPaint(scene, network, sharedBuilder = null) {
+function buildRoadPaint(scene, network, sharedBuilder = null, humps = null) {
   const builder = sharedBuilder || createRoadPaintChunkBuilder('RoadMarkings');
   const mirror = TIER.ao && !sharedBuilder ? reflectedPaint() : null;
   const lines = [];
@@ -781,7 +781,11 @@ function buildRoadPaint(scene, network, sharedBuilder = null) {
     }
   }
   const settled = settleCrosswalks(walks, islandsNear);
-  for (const w of settled) across(w.e, w.s, w.o0, w.o1, CROSSWALK - 0.3, WHITE, 1.2, 0.5);
+  for (const w of settled) {
+    const { e, s, o0, o1 } = w;
+    if (humps?.raisedCrossing(e, s)) continue;
+    across(e, s, o0, o1, CROSSWALK - 0.3, WHITE, 1.2, 0.5);
+  }
   if (!sharedBuilder) console.info(`[road paint] ${settled.length} crosswalks (${walks.length} before settling them with each other and the roundabouts)`);
 
   // At a simple bend, corresponding offset lines meet at a bounded miter, without an intersection-sized gap.

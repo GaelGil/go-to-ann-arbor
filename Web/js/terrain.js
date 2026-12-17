@@ -11,6 +11,7 @@
 
 import { gpuOnly, dropBuffers, byteAttribute } from './gpu-only.js';
 import { bankTiles } from './river-bed.js';
+import { gradeBakerLot } from './baker-commons.js';
 import { railApproachHeight } from './rail-profile.js';
 import { b2bMissingBridges, b2bCrossings, onB2BBridge } from './b2b-route.js';
 import * as THREE from 'three/webgpu';
@@ -31,7 +32,7 @@ let grid = null; // { x0, z0, step, cols, rows, heights: Float32Array }
 // read once; the parts of the city built on them name what this returns as one of their inputs.
 async function loadTerrain(url = './data/elevation.bin.gz') {
   grid = await hot(import.meta).keep('heightsAndRiver', () => readHeights(url),
-    { from: [url.replace(/^\.\//, ''), 'js/cascades.js', 'js/rail-profile.js', 'data/river.bin.gz', 'data/ground.bin.gz', 'js/ground-core.js', 'js/device-tier.js', 'js/overpass-data.js'] });
+    { from: [url.replace(/^\.\//, ''), 'js/baker-commons.js', 'js/cascades.js', 'js/rail-profile.js', 'data/river.bin.gz', 'data/ground.bin.gz', 'js/ground-core.js', 'js/device-tier.js', 'js/overpass-data.js'] });
   return grid;
 }
 
@@ -157,6 +158,7 @@ async function readCore(g, url) {
     const size = Math.round(n), delta = new Int16Array(bytes, 20, size * size), heights = new Float32Array(size * size);
     for (let i = 0, run = 0; i < heights.length; i++) { run += delta[i]; heights[i] = run / 100; }
     const fine = { x0, z0, step, cols: size, rows: size, heights };
+    gradeBakerLot(fine);
     digBowl(fine);
     g.stadiumGround = fine.stadiumGround;
     const r = g.river;
