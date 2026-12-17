@@ -4,7 +4,7 @@ import { cityUniforms } from './tsl-materials.js';
 import { TIER } from './device-tier.js';
 import { settleSnow, powderTile } from './snow-surface.js';
 import { laneWearAt } from './lane-wear.js';
-import { roadTreatment } from './winter-roads.js';
+import { surveyAt } from './road-map.js';
 
 // Lamp: snow lying on Ann Arbor after real snowfall. Open-Meteo's snow depth for the town at this hour (its forecast
 // model for today and the last days, its ERA5 archive for a day further back, as Lamp's preview's fixed day is) sets
@@ -73,7 +73,7 @@ const carSnowAt = Fn(([packed]) => {
 // the actual wheel paths and curbs, including intersections. Further
 // away simpler strips follow a brick or concrete road's cross-section.
 const SLUSH = vec3(0.56, 0.575, 0.6);
-function plowedSlush(frame) {
+function plowedSlush(frame, street) {
   const cover = cityUniforms.uSnow;
   const wp = positionWorld.xz;
   const far = smoothstep(48, 200, positionWorld.sub(cameraPosition).length());
@@ -91,7 +91,7 @@ function plowedSlush(frame) {
   }
   // The same continuous treatment field feeds the tyres in road-feel.
   // Leave snow at the curb on a salted road and worn tracks on a local.
-  const route = roadTreatment(wp);
+  const route = (street || surveyAt(wp)).r;
   const packing = max(0, route.negate()).mul(.16);
   const clearing = max(0, route).mul(.15);
   const lane = laneWearAt(wp);
@@ -143,7 +143,7 @@ function dressForSnow(root, streamed) {
         mat.vertexColors = false;
       }
       if (mat.userData.plowed) {
-        const slush = plowedSlush(mat.userData.roadFrame || null);
+        const slush = plowedSlush(mat.userData.roadFrame || null, mat.userData.streetSurvey);
         mat.colorNode = mix(base, slush.color, slush.mask);
       } else if (mat.userData.carSnow) {
         mat.colorNode = mix(base, SNOW, carSnowAt(mat.userData.carSnow));

@@ -4,7 +4,7 @@ import './offline-scene.mjs';
 const { GEO } = await import('../../Web/js/city-geodata.js');
 const { fingerprint, SIDE, STEP, WEST, NORTH } = await import('../../Web/js/road-field.js');
 const { winterKey, winterRoutes } = await import('../../Web/js/winter-routes.js');
-const { treatmentAt } = await import('../../Web/js/winter-roads.js');
+const { treatmentAt } = await import('../../Web/js/road-map.js');
 const { cityUniforms } = await import('../../Web/js/tsl-materials.js');
 const { roadCondition, setRoadWeather } = await import('../../Web/js/road-feel.js');
 

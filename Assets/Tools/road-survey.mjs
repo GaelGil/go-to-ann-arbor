@@ -6,14 +6,19 @@ import { GEO } from '../../Web/js/city-geodata.js';
 
 const { nodes, links, names } = GEO.roadGraph;
 const cell = v => Math.floor(v / 32);
-const project = ([lon, lat]) => [(lon + 83.74838) * 82487.0165, (42.27965 - lat) * 111078.7167];
+export const project = ([lon, lat]) => [(lon + 83.74838) * 82487.0165, (42.27965 - lat) * 111078.7167];
 
 export function survey(paths, classify) {
   const cells = new Map();
-  for (const path of paths) {
+  const seen = new Set();
+  for (const [index, path] of paths.entries()) {
     const data = JSON.parse(readFileSync(path, 'utf8'));
-    if (!data.features?.length || data.exceededTransferLimit || data.properties?.exceededTransferLimit) throw Error('Incomplete survey ' + path);
+    const more = !!(data.exceededTransferLimit || data.properties?.exceededTransferLimit);
+    if (!data.features?.length || more !== (index + 1 < paths.length)) throw Error('Incomplete survey ' + path);
     for (const { geometry: g, properties } of data.features) {
+      const id = properties.OBJECTID ?? properties.FID;
+      if (id != null && seen.has(id)) throw Error('Repeated record in ' + path);
+      if (id != null) seen.add(id);
       const value = classify(properties);
       if (!value) continue;
       if (!g || !['LineString', 'MultiLineString'].includes(g.type)) throw Error('Expected WGS84 lines');

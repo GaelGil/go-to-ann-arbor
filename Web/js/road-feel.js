@@ -13,7 +13,7 @@ import { bridgeDecks } from './terrain.js';
 import { cityUniforms } from './tsl-materials.js';
 import { log } from '../lamp-game.js';
 import { asset } from './city-asset.js';
-import { treatmentAt } from './winter-roads.js';
+import { treatmentAt } from './road-map.js';
 
 // the sky now, from weather.js (null: not the "Now" sky, so dry)
 let weather = null;

@@ -41,7 +41,7 @@ export function traceRoads(graph, values, stamp) {
           const rx = WEST + (col + .5) * STEP - x;
           const t = Math.min(1, Math.max(0, (rx * dx + rz * dz) * inv));
           const d2 = (rx - t * dx) ** 2 + (rz - t * dz) ** 2;
-          if (d2 < reach * reach) stamp(row * SIDE + col, value, Math.min(1, (reach - Math.sqrt(d2)) / STEP));
+          if (d2 < reach * reach) stamp(row * SIDE + col, value, Math.min(1, (reach - Math.sqrt(d2)) / STEP), d2);
         }
       }
       x = u;
@@ -51,11 +51,11 @@ export function traceRoads(graph, values, stamp) {
 }
 
 // Bilinear lookup at the same half-pixel offset as the GPU's linear filter.
-export function roadValue(bytes, x, z) {
+export function roadValue(bytes, x, z, channel = 0) {
   const u = (x - WEST) / STEP - .5, v = (z - NORTH) / STEP - .5;
   if (!(u >= 0 && u < SIDE - 1 && v >= 0 && v < SIDE - 1)) return 0;
-  const col = Math.floor(u), row = Math.floor(v), i = row * SIDE + col;
-  const a = bytes[i] + (bytes[i + 1] - bytes[i]) * (u - col);
-  const b = bytes[i + SIDE] + (bytes[i + SIDE + 1] - bytes[i + SIDE]) * (u - col);
+  const col = Math.floor(u), row = Math.floor(v), i = 2 * (row * SIDE + col) + channel;
+  const a = bytes[i] + (bytes[i + 2] - bytes[i]) * (u - col);
+  const b = bytes[i + 2 * SIDE] + (bytes[i + 2 * SIDE + 2] - bytes[i + 2 * SIDE]) * (u - col);
   return (a + (b - a) * (v - row) - 128) / 127;
 }

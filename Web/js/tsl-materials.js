@@ -98,6 +98,7 @@ import { barkTexture } from './bark.js';
 import { rootZonesAt } from './root-zones.js';
 import { paintMulch } from './mulch.js';
 import { laneWearAt } from './lane-wear.js';
+import { surveyAt } from './road-map.js';
 import { localReflections, shopGlass, groundSky } from './street-reflections.js';
 import { flatRoof, wallWeather } from './roof-surface.js';
 import { SHOP_FLOOR } from './entry-grade.js';
@@ -2734,10 +2735,12 @@ const voronoiBorder = Fn(([p]) => {
  * z = pothole depth (0 .. 1 at the bottom of the bowl), w = 1 where the 11 m cell has a patch.
  * Cracks are only traced near the camera and in the worn stretches, where they can show, potholes only in their cells.
  */
-const roadWear = Fn(([wxz, px, grain]) => {
-  // Worn stretches: about a quarter of the roadway, in patches a block or so across
-  const worn = smoothstep(0.5, 0.78, noise2D(wxz.mul(0.045).add(71.0))).toVar();
-
+const roadWear = Fn(([wxz, px, grain, age]) => {
+  // Keep the existing pattern on unrated streets. More of the binder
+  // has broken up on a worn block, with clean areas between the patches.
+  const old = age.max(0), fresh = age.negate().max(0);
+  const exposed = noise2D(wxz.mul(.045).add(71.0)).add(age.mul(.24));
+  const worn = smoothstep(.5, .78, exposed).mul(fresh.oneMinus()).toVar();
   const crack = float(0.0).toVar();
   If(worn.greaterThan(0.001).and(px.lessThan(0.04)), () => {
     const warp = vec2(noise2D(wxz.mul(2.7)), noise2D(wxz.mul(2.7).add(13.0))).sub(0.5).mul(0.35);
@@ -2749,16 +2752,17 @@ const roadWear = Fn(([wxz, px, grain]) => {
     const deflect = clump.mul(.14).add(vec2(grain, grain.negate()).mul(.019));
     const border = voronoiBorder(wxz.div(cell).add(warp).add(deflect)).mul(cell);
     const gap = smoothstep(-.14, .07, warp.x.add(warp.y).add(clump.y.mul(.22)));
-    const width = worn.mul(.0016).add(.0012).mul(gap.mul(.95).add(.13)).mul(grain.add(1));
+    const width = worn.mul(.0016).add(.0012).mul(gap.mul(.95).add(.13)).mul(grain.add(1)).mul(old.mul(1.75).add(1));
     const effWidth = max(width, px.mul(0.6));
     crack.assign(float(1.0).sub(smoothstep(effWidth, effWidth.add(px), border)).mul(width.div(effWidth)).mul(worn)
       .mul(smoothstep(0.04, 0.015, px)));
   });
 
-  // Rectangular utility-cut patches (water, sewer and gas trenches): one 11 m cell in five, kept inside its cell. Some
-  // are squarish cuts, others long narrow trenches running along the street or across it
+  // A utility cut can span several metres. Fade its seal and patch
+  // together wherever the top course has since been resurfaced.
   const pCell = floor(wxz.div(11.0));
-  const hasPatch = step(0.88, hash2D(pCell.add(vec2(3.7, 8.1))));
+  const cut = hash2D(pCell.add(vec2(3.7, 8.1)));
+  const hasPatch = step(.88, cut.add(old.mul(.12))).mul(fresh.mul(.98).oneMinus());
   const trench = step(0.6, hash2D(pCell.add(vec2(2.9, 6.3))));
   const alongX = step(0.5, hash2D(pCell.add(vec2(5.5, 9.9))));
   const pCentre = pCell.add(0.5).add(vec2(hash2D(pCell.add(vec2(1.3, 5.9))), hash2D(pCell.add(vec2(9.2, 2.4)))).sub(0.5)
@@ -2781,7 +2785,7 @@ const roadWear = Fn(([wxz, px, grain]) => {
     pothole.assign(smoothstep(hRadius.add(px), hRadius.mul(0.35), hDist));
   });
 
-  return vec4(crack.mul(float(1.0).sub(step(patchDist, 0.0).mul(hasPatch))), patchDist, pothole, hasPatch);
+  return vec4(crack.mul(float(1.0).sub(step(patchDist, 0.0).mul(hasPatch))), patchDist, pothole.mul(fresh.oneMinus()), hasPatch);
 });
 
 /**
@@ -2789,9 +2793,10 @@ const roadWear = Fn(([wxz, px, grain]) => {
  * the wider cracks, in a broken network of ~2.4 m cells across sealed stretches of the roadway. Wide enough to read
  * from the car, so they are traced further than the hairline cracks, thinning out before they shrink below a pixel.
  */
-const roadTarSnakes = Fn(([wxz, px]) => {
-  // (sealed stretches are the exception, not the rule: about one block in six, so most roadway is plain worn asphalt)
-  const zone = smoothstep(0.56, 0.7, noise2D(wxz.mul(0.03).add(17.0))).toVar();
+const roadTarSnakes = Fn(([wxz, px, age]) => {
+  // Long frost seams read at driving speed. Keep them intermittent
+  // within a block and scarce where the binder is still dark.
+  const zone = smoothstep(.56, .7, noise2D(wxz.mul(.03).add(17.0)).add(age.mul(.14))).toVar();
   const snake = float(0.0).toVar();
   If(zone.greaterThan(0.001).and(px.lessThan(0.12)), () => {
     const warp = vec2(noise2D(wxz.mul(0.9)), noise2D(wxz.mul(0.9).add(31.0))).sub(0.5).mul(0.6);
@@ -2799,7 +2804,7 @@ const roadTarSnakes = Fn(([wxz, px]) => {
     const border = voronoiBorder(wxz.div(cell).add(warp)).mul(cell);
     // Only some cracks were sealed: the network breaks up into runs a few metres long
     const keep = smoothstep(0.5, 0.6, noise2D(wxz.mul(0.6).add(5.0)));
-    const width = noise2D(wxz.mul(1.7).add(9.0)).mul(0.008).add(0.01);
+    const width = noise2D(wxz.mul(1.7).add(9.0)).mul(0.008).add(0.01).mul(age.max(0).mul(.46).add(1));
     const effWidth = max(width, px.mul(0.6));
     snake.assign(float(1.0).sub(smoothstep(effWidth, effWidth.add(px), border)).mul(width.div(effWidth)).mul(zone).mul(keep)
       .mul(smoothstep(0.12, 0.06, px)));
@@ -2961,7 +2966,12 @@ function createRoadSurfaceMaterial({ potholes = false } = {}) {
   // World size of a pixel: fine texture settles to its mean before it can alias at grazing angles or from the air
   const pixelSize = length(fwidth(positionWorld.xz));
   // Cracks, utility-cut patches & potholes, shared by every channel below (see roadWear)
-  const wear = roadWear(positionWorld.xz, pixelSize, grain);
+  // The road and the 311 repair mesh above it must sample identical
+  // asphalt. Snow and paint read the other component of this same map.
+  const survey = surveyAt(positionWorld.xz);
+  mat.userData.streetSurvey = survey;
+  const age = survey.g, fresh = age.negate().max(0), old = age.max(0);
+  const wear = roadWear(positionWorld.xz, pixelSize, grain, age);
   const crack = wear.x;
   const patchDist = wear.y;
   // The 311 reports use the same world-space aggregate, repairs and rain as
@@ -2977,9 +2987,9 @@ function createRoadSurfaceMaterial({ potholes = false } = {}) {
   // Fresh patches are darker & tighter than the roadway, old ones paler & greyer
   const patchFresh = step(0.55, hash2D(floor(positionWorld.xz.div(11.0)).add(vec2(12.9, 6.6))));
   const aggregate = asphaltChips();
-  const chips = aggregate.b.mul(float(1).sub(patchCover.mul(patchFresh))).mul(float(1).sub(polish.mul(.47)));
+  const chips = aggregate.b.mul(float(1).sub(patchCover.mul(patchFresh))).mul(float(1).sub(polish.mul(.47))).mul(fresh.mul(.6).oneMinus());
   // Tar-snake crack sealant (none over the newer patches)
-  const tarSnake = roadTarSnakes(positionWorld.xz, pixelSize).mul(float(1.0).sub(patchCover));
+  const tarSnake = roadTarSnakes(positionWorld.xz, pixelSize, age).mul(float(1.0).sub(patchCover)).mul(fresh.oneMinus());
   // Oil & coolant drips from parked & idling cars: ragged dark blots a hand or two across, one 2.5 m cell in three
   const oilDrip = Fn(() => {
     const px = float(pixelSize).toVar();
@@ -3037,7 +3047,8 @@ function createRoadSurfaceMaterial({ potholes = false } = {}) {
       fineGrain.mul(0.11).add(microAggregate.mul(0.13)).add(patchNoise.mul(0.20)).add(mottle.mul(0.09)).add(0.22)
     )
       .mul(float(1.0).sub(oilyStain.mul(0.18)))
-      .mul(float(1.0).sub(tarSeam));
+      .mul(float(1.0).sub(tarSeam.mul(fresh.oneMinus()).mul(old.mul(1.25).add(1))))
+      .mul(float(1).sub(fresh.mul(.59)).add(old.mul(mottle.mul(.44).add(patchNoise.mul(.36)).sub(.11))));
 
     // Utility-cut patches with their tar-sealed edges, stone chips, tar snakes, oil drips, cracks & potholes
     // (a fresh patch a little darker and bluer than the weathered road round it, not a black box)
@@ -3047,7 +3058,7 @@ function createRoadSurfaceMaterial({ potholes = false } = {}) {
       .add(chips.mul(0.055))
       .mul(float(1.0).sub(tarSnake.mul(0.42)))
       .mul(float(1.0).sub(oilDrip.mul(0.45)))
-      .mul(float(1.0).sub(crack.mul(0.65)))
+      .mul(float(1.0).sub(crack.mul(old.mul(.27).add(.65))))
       .mul(float(1.0).sub(pothole.mul(0.4)));
 
     // Water filling the pores darkens the surface: damp stains & pools most, the overall wet film a little
@@ -3063,7 +3074,7 @@ function createRoadSurfaceMaterial({ potholes = false } = {}) {
     const microRough = fadedDetail(px.lessThan(0.08), 0.04, () =>
       mix(float(0.04), noise2D(positionWorld.xz.mul(12.0)).mul(0.08), smoothstep(0.08, 0.03, px)));
     // Tar sealant is glossier, oil satin, fresh patches a little tighter, potholes & cracks rougher
-    const dry = float(0.90).add(microRough).sub(polish.mul(0.115))
+    const dry = float(0.90).add(age.mul(.058)).add(microRough).sub(polish.mul(0.115))
       .sub(patchSeal.mul(0.3))
       .sub(tarSnake.mul(0.38))
       .sub(oilDrip.mul(0.18))
@@ -3111,7 +3122,7 @@ function createRoadSurfaceMaterial({ potholes = false } = {}) {
     const patchStep = smoothstep(ramp, ramp.negate(), patchDist).mul(wear.w).mul(0.004);
     const sealBead = float(1.0).sub(smoothstep(0.0, max(float(0.03), ramp), abs(patchDist))).mul(wear.w).mul(0.0015);
     const bowl = pothole.mul(potholes ? 0.052 : 0.03);
-    const height = swell.add(ripples).add(coarseGrit).add(midGrit).add(fineGrit).add(chipRelief).add(snakeBead).sub(crackGroove)
+    const height = swell.add(ripples).add(coarseGrit.mul(age.mul(.42).add(1))).add(midGrit).add(fineGrit).add(chipRelief).add(snakeBead).sub(crackGroove)
       .add(patchStep).add(sealBead).sub(bowl);
     const relief = mix(height, swell.add(iron.height), iron.band);
     return bumpNormal(relief.sub(polish.mul(0.007)).mul(float(1.0).sub(puddle)));
