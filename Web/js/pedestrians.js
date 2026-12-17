@@ -1272,7 +1272,9 @@ const DIVE_POSES = [
 ];
 
 // The limp body: 16 joints (see startRagdoll), bones of fixed length, braces that keep the trunk and head a solid
-// piece, and soft links (a fraction of their length) that only stop knees and elbows folding right through.
+// piece, and soft links [i, j, min, max] limiting folds and splits.
+// Use body dimensions for those limits. On a seated rider a heel can
+// already be close to a hip when the bike hits the wall.
 const RAG_N = 16;
 const RAG_STEP = 1 / 120;
 const RAG_RADIUS = [0.12, 0.13, 0.08, 0.1, 0.06, 0.05, 0.05, 0.08, 0.06, 0.05, 0.06, 0.05, 0.05, 0.08, 0.06, 0.05];
@@ -1281,9 +1283,11 @@ const RAG_LINKS = (() => {
   for (let i = 0; i < 2; i++) {
     const k = 4 + i * 6;
     links.push([1, k], [2, k], [0, k], [k, k + 1], [k + 1, k + 2], [0, k + 3], [1, k + 3], [k + 3, k + 4], [k + 4, k + 5],
-      [k, k + 2, 0.45, 0.5], [k + 3, k + 5, 0.55, 0.5], [3, k]);
+      [k, k + 2, .28], [k + 3, k + 5, .45], [3, k],
+      [2, k + 4, .42], [1, k + 5, .63]);
   }
   links.push([4, 10], [7, 13], [4, 13], [10, 7]); // shoulders and hips across, and the trunk's diagonals
+  links.push([8, 14, .13, .68], [9, 15, .12, 1.12]); // knees and ankles apart
   return links;
 })();
 
@@ -1493,6 +1497,7 @@ class PersonRig {
 
   // Standing still at (x, z) facing yaw, feet side by side on the ground
   reset(x, z, yaw, ground, owner = null) {
+    this.perched = false;
     this.x = x;
     this.z = z;
     this.yaw = yaw;
@@ -2307,7 +2312,10 @@ class PersonRig {
     // body's solve would throw away for wherever they last walked
     if (!this.diving && !this.ragdolling && !this.perched) this.solve();
     this.perched = false;
-    const P = this.rag || (this.rag = { p: new Float32Array(RAG_N * 3), o: new Float32Array(RAG_N * 3), len: new Float32Array(RAG_LINKS.length), time: 0, still: 0 });
+    // Velocity is the difference of two world positions, 1/120 s apart.
+    // Kilometres from downtown a float's rounding can keep a resting
+    // limb moving above the sleep threshold for the whole 12 s timeout.
+    const P = this.rag || (this.rag = { p: new Float64Array(RAG_N * 3), o: new Float64Array(RAG_N * 3), len: new Float32Array(RAG_LINKS.length), time: 0, still: 0 });
     P.floorReady = false; // (each joint's ground looked up afresh on the first step: stepRagdoll)
     const joint = (b, out) => {
       const o = b * 8;
@@ -2346,8 +2354,8 @@ class PersonRig {
       P.o[i * 3 + 2] = pz - (vz * lag + rx * spin + tz * up) * dt;
     }
     for (let l = 0; l < RAG_LINKS.length; l++) {
-      const [i, j] = RAG_LINKS[l];
-      P.len[l] = Math.hypot(P.p[i * 3] - P.p[j * 3], P.p[i * 3 + 1] - P.p[j * 3 + 1], P.p[i * 3 + 2] - P.p[j * 3 + 2]);
+      const [i, j, minimum] = RAG_LINKS[l];
+      P.len[l] = minimum ? minimum * s : Math.hypot(P.p[i * 3] - P.p[j * 3], P.p[i * 3 + 1] - P.p[j * 3 + 1], P.p[i * 3 + 2] - P.p[j * 3 + 2]);
     }
     P.time = 0;
     P.still = 0;
@@ -2400,16 +2408,19 @@ class PersonRig {
         fl[i] = f;
       }
       P.floorReady = true;
+      const walls = owner?.ragdollWalls?.(pp[0], pp[2]);
       for (let it = 0; it < 4; it++) {
         for (let l = 0; l < RAG_LINKS.length; l++) {
           const link = RAG_LINKS[l];
           const i = link[0] * 3, j = link[1] * 3;
           const dx = pp[j] - pp[i], dy = pp[j + 1] - pp[i + 1], dz = pp[j + 2] - pp[i + 2];
           const d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1e-6;
-          // a soft link only stops a limb folding too far (knees and elbows), a hard one keeps a bone's length
-          const target = link[2] ? P.len[l] * link[2] : P.len[l];
-          if (link[2] && d >= target) continue;
-          const w = (d - target) / d * 0.5 * (link[3] ?? 1);
+          let target = P.len[l];
+          if (link[2] && d >= target) {
+            if (!link[3] || d <= link[3] * this.s) continue;
+            target = link[3] * this.s;
+          }
+          const w = (d - target) / d * (link[2] ? .25 : .5);
           pp[i] += dx * w; pp[i + 1] += dy * w; pp[i + 2] += dz * w;
           pp[j] -= dx * w; pp[j + 1] -= dy * w; pp[j + 2] -= dz * w;
         }
@@ -2422,6 +2433,21 @@ class PersonRig {
           if (po[k + 1] < floor) po[k + 1] = floor + (floor - po[k + 1]) * 0.15;
           po[k] += (pp[k] - po[k]) * 0.12;
           po[k + 2] += (pp[k + 2] - po[k + 2]) * 0.12;
+        }
+        // Resolve after the links, which can pull a joint back through a wall.
+        // Shift the old point too so depenetration adds no speed. The small
+        // rebound is only along the wall normal, letting a glancing hit slide.
+        if (walls) for (const wall of walls) {
+          for (let i = 0; i < RAG_N; i++) {
+            const k = i * 3;
+            const hit = owner.ragdollContact(wall, pp[k], pp[k + 1], pp[k + 2], RAG_RADIUS[i] * this.s, i === 0);
+            if (!hit) continue;
+            const { nx, nz, depth } = hit;
+            const vn = (pp[k] - po[k]) * nx + (pp[k + 2] - po[k + 2]) * nz;
+            const shift = depth + Math.min(0, vn) * 1.12;
+            pp[k] += nx * depth; pp[k + 2] += nz * depth;
+            po[k] += nx * shift; po[k + 2] += nz * shift;
+          }
         }
       }
     }
@@ -2926,7 +2952,7 @@ class PersonRig {
    * forward), where the hips, shoulders, hands and feet go, and whether they stand (on a deck, knees a little bent)
    * or sit (on the saddle, leaning as far as the shoulders are ahead of the hips).
    */
-  perch(root, p) {
+  perch(root, p, mount = null) {
     const s = this.s;
     this.gait = 0;
     this.run = 0;
@@ -2943,9 +2969,11 @@ class PersonRig {
     const pitch = p.standing ? .04 + lean * .5 : lean * .6;
     const bend = p.standing ? lean * .5 : lean * .4 + .05;
     const reach = p.grip ? this.reachBars(pitch, bend, p.hand[0], p.hand[1] - pelvisY, p.hand[2] - pelvisZ) : 0;
-    qX(_qPelvis, pitch + reach).premultiply(_qRoot);
+    const body = mount?.body || _qRoot;
+    qX(_qPelvis, mount ? lerp(mount.pitch, pitch + reach, mount.seated) : pitch + reach).premultiply(body);
     if (p.lean) _qPelvis.multiply(qZ(_q, p.lean)); // weight over the inside runner on a sled
-    toWorld(_pelvis.set(0, pelvisY, pelvisZ));
+    if (mount) _pelvis.copy(mount.hip);
+    else toWorld(_pelvis.set(0, pelvisY, pelvisZ));
     this.writeBone(BONE.PELVIS, _qPelvis, _pelvis);
     _qChest.copy(_qPelvis).multiply(qX(_q, bend));
     this.writeBone(BONE.CHEST, _qChest, this.jointFrom(BONE.PELVIS, BONE.CHEST, _qPelvis, _pelvis, _chest));
@@ -2953,12 +2981,13 @@ class PersonRig {
     _qa.copy(_qRoot).multiply(qX(_q, Math.max(-0.1, lean * 0.25 - 0.08)));
     // (Lamp: `head` [turn, nod] looks somewhere of its own: the people in the shops, shop-interiors.js)
     if (p.head) _qa.copy(_qRoot).multiply(qY(_q, p.head[0])).multiply(qX(_q, p.head[1]));
+    if (mount) _qa.slerp(_q.copy(body).multiply(qX(_q2, .27)), 1 - mount.seated);
     this.jointFrom(BONE.CHEST, BONE.HEAD, _qChest, _chest, _v);
     this.writeBone(BONE.HEAD, _qa, _v);
     this.headPosition = (this.headPosition || new THREE.Vector3()).copy(_v);
     this.headQuaternion = (this.headQuaternion || new THREE.Quaternion()).copy(_qa);
 
-    _fwd.set(0, 0, 1).applyQuaternion(_qRoot);
+    _fwd.set(0, 0, 1).applyQuaternion(body);
     this.yaw = Math.atan2(_fwd.x, _fwd.z);
     for (let i = 0; i < 2; i++) {
       const side = SIDES[i];
@@ -2968,10 +2997,11 @@ class PersonRig {
       toWorld(hd ? _target.set(hd[0], hd[1], hd[2]) : _target.set(side * p.hand[0], p.hand[1], p.hand[2] - (p.grip ? 0 : .05)));
       // The wheel and door pull may be out of reach while standing
       // up. Keep the wrist attached as the hand lets go.
-      if (p.ankles && p.grip) {
+      if (mount) _target.lerp(mount.hands[i], 1 - mount.hold[i]);
+      if ((mount || p.ankles) && p.grip) {
         _target.sub(_shoulder).clampLength(0, (UPPER_ARM + FOREARM + .045) * s).add(_shoulder);
       }
-      _pole.set(side * 0.6, -1, -0.4).applyQuaternion(_qRoot);
+      _pole.set(side * 0.6, -1, -0.4).applyQuaternion(body);
       this.limb(LIMB.upperArm[i], LIMB.forearm[i], _shoulder, _target, UPPER_ARM * s, (FOREARM + 0.07) * s, _pole, _fwd, side * ARM_BIND_ABDUCTION);
       if (p.grip) {
         // A turning steering wheel presents a different tangent to each palm.
@@ -2989,8 +3019,10 @@ class PersonRig {
       // (Lamp: the knees ahead and up of the seat as the seat itself is turned, not level ahead in the world: tipped
       // far back on a swing, a level pole bent them backwards)
       const knee = p.knees ? _seatKnee.fromArray(p.knees[i]) : p.seatKnees ? _seatKnee.set(0, .6, 1) : null;
-      const ankle = this.solveLeg(i, _hip, _target, this.yaw, knee?.applyQuaternion(_qRoot));
+      if (mount) _target.lerp(mount.ankles[i], 1 - mount.on[i]);
+      const ankle = this.solveLeg(i, _hip, _target, this.yaw, mount?.knees[i] || knee?.applyQuaternion(_qRoot));
       _qa.copy(_qRoot);
+      if (mount) _qa.slerp(mount.feet[i], 1 - mount.on[i]);
       if (p.footTurns) _qa.multiply(qY(_q, p.footTurns[i]));
       if (p.footPitch) _qa.multiply(qX(_q, p.footPitch));
       this.writeFoot(i, ankle, _qa, 0);

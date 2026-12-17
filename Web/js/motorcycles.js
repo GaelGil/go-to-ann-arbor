@@ -495,7 +495,12 @@ const MODELS = {
     // The nose overhangs the front wheel. Twin intakes sit below the daytime running lights.
     b.shell([[.913, .817, .055, .024], [.85, .836, .157, .064], [.723, .862, .208, .107], [.56, .85, .222, .13], [.4, .775, .195, .135]], 0xffffff, PAINT);
     b.shell([[.911, .807, .058, .027], [.854, .816, .143, .04], [.758, .837, .174, .061]], 0x101417);
-    b.shell([[.813, .905, .086, .012], [.725, .972, .145, .026], [.603, 1.06, .164, .022], [.51, 1.102, .123, .011]], GLASS, { rough: .073, metal: .47 });
+    // The smoked screen rolls down into the nose. Its lower edge and
+    // the instrument hood overlap even at the rider's low eye line.
+    b.shell([[.803, .898, .094, .019], [.717, .959, .152, .038], [.612, 1.022, .165, .059],
+      [.539, 1.056, .153, .062], [.493, 1.064, .137, .058]], 0x1a252d, { rough: .24, metal: .24 }, { e: 1.94 });
+    b.shell([[.61, 1.008, .138, .045], [.53, 1.028, .145, .063], [.48, 1.041, .119, .052]],
+      0x191c22, { rough: .6 }, { e: 3.25 });
     b.fender(s.rf + .033, .14, s.rf, f, .31, 2.24, 0xffffff, PAINT);
     // Rising subframe with a recessed pad and a split tail light above the two exhausts.
     b.shell([[-.04, .762, .124, .074], [-.23, .775, .135, .087], [-.44, .849, .129, .067], [-.65, .919, .127, .055], [-.748, .949, .067, .033]], CARBON);
@@ -506,6 +511,13 @@ const MODELS = {
     b.box(.159, .09, .011, 0, .74, -.883, 0xd9d7cc, { rough: .41 }, .38);
     for (const side of [-1, 1]) {
       // A pair of overlapping painted fins with a dark air channel between them.
+      b.shell([[.76, .893, .036, .025, .126 * side], [.638, .933, .048, .056, .16 * side],
+        [.54, .978, .036, .062, .159 * side], [.454, .995, .016, .033, .136 * side]], 0xffffff, PAINT);
+      if (b.detail) {
+        b.tube([.119 * side, .98, .429], [.143 * side, 1.032, .497], .009, BLACK, {},
+          [.167 * side, 1.006, .62]);
+        b.blob(.007, .007, .004, .132 * side, 1.012, .456, ALU, alloy);
+      }
       b.shell([[.748, .85, .025, .054, .164 * side], [.56, .754, .075, .155, .17 * side], [.4, .632, .065, .202, .179 * side], [.19, .506, .038, .125, .192 * side], [.04, .408, .018, .029, .186 * side]], 0xffffff, PAINT);
       b.shell([[.56, .714, .02, .061, .228 * side], [.412, .618, .015, .106, .238 * side], [.194, .514, .01, .017, .215 * side]], 0x141922);
       b.shell([[.47, .449, .018, .081, .18 * side], [.346, .346, .052, .139, .168 * side], [.124, .278, .052, .095, .15 * side], [-.159, .243, .021, .017, .143 * side]], 0xffffff, PAINT);
@@ -882,8 +894,9 @@ export function makeBikeDial() {
     update(car, dt, visible) {
       clock += dt;
       this.reading = instrument(car, 'superbike', clock);
+      const opening = visible && !panel.visible;
       panel.visible = visible;
-      if (!visible || clock - last < .09) return;
+      if (!visible || (!opening && clock - last < .09)) return;
       last = clock;
       const { gear, rpm } = this.reading;
       const white = '#f1faff', ice = '#72e2ff', hot = '#ff533b';

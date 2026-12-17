@@ -81,12 +81,13 @@ for (const [x, z] of [[-157.87, 636], [-152.6, 639.52], [-152.8, 642.34], [-155.
 // The door may be a free path for the player. A closed door between
 // the street and the camera still has to bring the camera outside.
 const eye = new THREE.Vector3(-153.64, floor + 2.44, 644.98);
+const lens = new THREE.PerspectiveCamera(56, 16 / 9, .1);
 const walker = { type: 'person', position: new THREE.Vector3(-148.87, floor - .33, 644.63) };
-CameraSystem.prototype.pullClear.call({ currentPos: eye, controllerManager: { walkIns, solidAt: () => false } }, walker, 1 / 60);
+CameraSystem.prototype.pullClear.call({ camera: lens, currentPos: eye, controllerManager: { walkIns, solidAt: () => false } }, walker, 1 / 60);
 assert(eye.x > -151.10, 'Camera left behind after exit');
 const crossing = { type: 'person', position: new THREE.Vector3(-151.29, floor, 644.86) };
 eye.set(-154.45, floor + 2.12, 645.10);
-CameraSystem.prototype.pullClear.call({ currentPos: eye, controllerManager: { walkIns, solidAt: () => false } }, crossing, 1 / 60);
+CameraSystem.prototype.pullClear.call({ camera: lens, currentPos: eye, controllerManager: { walkIns, solidAt: () => false } }, crossing, 1 / 60);
 assert(eye.y > floor + 1.95, 'Camera clipped through the player while exiting');
 const seat = new THREE.Vector3(-153.425, floor + .1, 647.46);
 eye.set(-159, ceil + 2, 650);

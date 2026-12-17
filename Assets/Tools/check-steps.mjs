@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import './offline-scene.mjs';
 const THREE = await import('three/webgpu');
 const { PersonRig, PERSON_BONES: B } = await import('../../Web/js/pedestrians.js');
+const { ThirdPersonControllerManager } = await import('../../Web/js/controllers.js');
 const { stairSpeed } = await import('../../Web/js/step-contact.js');
 const { createShoeContacts } = await import('../../Web/js/shoe-contact.js');
 const { soleField, STRIDE_MAP } = await import('../../Web/js/sole-field.js');
@@ -198,3 +199,51 @@ function jump(fps, speed) {
 for (const fps of [20, 30, 60, 120]) for (const speed of [0, 4, 8.2]) jump(fps, speed);
 contacts.dispose();
 console.log('Snow landings in place, jogging and sprinting at 20/30/60/120 Hz.');
+
+// Exercise real input, movement and stamina together on level ground.
+for (const fps of [20, 30, 60, 120]) {
+  const p = { position: new THREE.Vector3(), speed: 0, heading: 0, verticalVel: 0, jumpPrep: 0,
+    cameraTargetOffset: new THREE.Vector3(), chaseDistance: 0, chaseHeight: 0 };
+  const cm = Object.assign(Object.create(ThirdPersonControllerManager.prototype), {
+    entities: { person: p }, keys: {}, resolveHorizontalCollision() {}, groundShadow() {},
+    getGroundHeight: () => 0, personRoof: () => 0
+  });
+  function step(seconds, keys) {
+    cm.keys = keys;
+    for (let i = 0; i < Math.round(seconds * fps); i++) cm.updatePerson(1 / fps);
+  }
+  const walk = { forward: 1 }, run = { forward: 1, boost: true };
+  step(2, walk);
+  assert(p.speed >= 1.5 && p.speed < 2);
+  const walking = p.speed, s = p.stamina;
+  step(1, { forward: .5 });
+  assert.equal(p.speed, walking / 2);
+  step(1, { boost: true });
+  assert.equal(p.speed, 0);
+  step(1, { backward: 1, boost: true });
+  assert(p.speed < 0 && p.speed > -walking);
+  assert.equal(s.left, 1);
+  step(3, run);
+  assert(s.running && p.speed === 8.2 && s.left < .84 && s.left > .74);
+  step(.2, { ...run, up: true });
+  assert(p.jumping && p.speed === 8.2);
+  step(1, run);
+  assert(!p.jumping);
+  step(11, run);
+  assert(s.empty && !s.running && p.speed === walking && s.left > 0);
+  step(1, run);
+  assert.equal(p.speed, walking, 'no repeated acceleration on empty');
+  step(1, walk);
+  const rested = s.left;
+  step(1, run);
+  assert(p.speed > 5 && s.left < rested);
+  step(10, walk);
+  assert(!s.running && s.left === 1);
+  cm.resolveHorizontalCollision = pos => { pos.z = p.prevZ; };
+  step(2, run);
+  assert(!s.running && p.speed === 0 && s.left === 1);
+  p.sled = {};
+  step(1, run);
+  assert(!s.available && !s.running);
+}
+console.log('Walk, analog input, running jumps, stamina, stops and rest at 20/30/60/120 Hz.');

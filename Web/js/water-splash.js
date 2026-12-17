@@ -339,8 +339,13 @@ function createWaterSplash(scene) {
       const v = Math.hypot(d.vx, d.vy, d.vz);
       dir.set(d.vx, d.vy, d.vz).multiplyScalar(1 / (v || 1));
       q.setFromUnitVectors(up, dir);
-      sc.set(d.r, d.r * 2 + v * d.streak, d.r);
-      drops.setMatrixAt(n++, m.compose(p.set(d.x, d.y, d.z), q, sc));
+      // Long streaks hold up at chase distance, but become solid rods
+      // across the paddler's view. Shorten and thin only nearby spray.
+      p.set(d.x, d.y, d.z);
+      const far = camera ? THREE.MathUtils.smoothstep(p.distanceToSquared(camera.position), .04, 6.25) : 1;
+      const r = d.r * (.17 + .83 * far);
+      sc.set(r, r * 2 + v * d.streak * (.12 + .88 * far), r);
+      drops.setMatrixAt(n++, m.compose(p, q, sc));
     }
     drops.count = n;
     if (n) {
@@ -351,6 +356,7 @@ function createWaterSplash(scene) {
 
     n = 0;
     if (camera) q.copy(camera.quaternion); else q.identity();
+    dir.set(0, 0, -1).applyQuaternion(q);
     const mdrag = Math.exp(-1.2 * dt);
     for (const s of M) {
       if (s.life <= 0) continue;
@@ -360,7 +366,10 @@ function createWaterSplash(scene) {
       s.vx *= mdrag; s.vz *= mdrag; s.vy = s.vy * mdrag - 0.3 * dt;
       s.x += s.vx * dt; s.y += s.vy * dt; s.z += s.vz * dt;
       const k = s.age / s.life, r = s.r * (0.6 + k * 1.4);
-      mistFade.array[n] = Math.sin(Math.PI * Math.min(1, k * 1.1 + 0.05));
+      // Fade a camera-facing puff out before the eye passes through
+      // its plane, even if the centre is well off to one side.
+      const depth = camera ? p.set(s.x, s.y, s.z).sub(camera.position).dot(dir) : 1;
+      mistFade.array[n] = Math.sin(Math.PI * Math.min(1, k * 1.1 + 0.05)) * THREE.MathUtils.smoothstep(depth, .15, .95);
       mist.setMatrixAt(n++, m.compose(p.set(s.x, s.y, s.z), q, sc.set(r, r, r)));
     }
     mist.count = n;

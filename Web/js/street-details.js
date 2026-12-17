@@ -1592,6 +1592,9 @@ async function buildStreetDetails(scene, colliders = [], streetFurniture = null,
     let offPath = 0;
     keepWhere(bushes, (b) => {
       const reach = Math.max(b.w, b.len) / 2;
+      // A dry tree can scatter its understory several metres into
+      // navigable water. Check each root, keeping the shallow bank.
+      if (riverDepth(b.x, b.z) > .45) return false;
       if (skatePark?.keepOut(b.x, b.z, reach) || !clearOfShelters(b.x, b.z, reach) || nearTrack(b.x, b.z, reach + 1.86)) return false;
       const n = b2bNearest(b.x, b.z, reach + B2B_TREAD + 2, true);
       if (!n || n.d >= (n.way.width || B2B_TREAD) / 2 + reach + 0.4) return true;

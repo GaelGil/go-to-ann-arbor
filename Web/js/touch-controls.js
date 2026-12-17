@@ -177,14 +177,36 @@ class TouchControls {
     if (this.tow) this.tow.hidden = mode !== 'car' || !this.towWords;
     const motorbike = mode === 'car' && this.controller.entities.car.bike && !this.controller.entities.car.quiet;
     const bmx = mode === 'car' && this.controller.entities.car.bmx;
-    const labels = { boost: bmx ? 'Trick' : 'NOS', up: bmx ? 'Hop' : motorbike ? 'Wheelie' : this.controller.entities.person.sled ? 'Back to top' : mode === 'helicopter' ? 'Ascend' : mode === 'car' ? 'Handbrake' : 'Jump', down: 'Descend' };
+    const labels = { boost: mode === 'person' ? 'Run' : bmx ? 'Trick' : 'NOS',
+      up: bmx ? 'Hop' : motorbike ? 'Wheelie' : this.controller.entities.person.sled ? 'Back to top' : mode === 'helicopter' ? 'Ascend' : mode === 'car' ? 'Handbrake' : 'Jump', down: 'Descend' };
     for (const button of this.buttons) {
       const action = button.getAttribute('data-touch-action');
       button.hidden = (action === 'up' && mode !== 'person' && mode !== 'helicopter' && mode !== 'car') || (action === 'down' && mode !== 'helicopter')
-        || (action === 'boost' && !bmx && !(mode === 'car' && this.controller.entities.car.nos));
+        || (action === 'boost' && !bmx && !(mode === 'car' && this.controller.entities.car.nos)
+          && !(mode === 'person' && this.controller.entities.person.stamina?.available));
       if (action === 'boost') button.textContent = labels.boost;
       button.setAttribute('aria-label', labels[action]);
       if (TOUCH_ICONS[labels[action]]) this.setIcon(action, TOUCH_ICONS[labels[action]]);
+    }
+  }
+
+  // Stepping into deep water, sitting down, etc. can leave the
+  // player in person mode. Release just Run without losing the stick.
+  setRunAvailable(available) {
+    if (!this.boost || this.mode !== 'person') return;
+    // On phones the charge ring is visible but the dashboard isn't.
+    // Explain why holding Run no longer works as the ring fills up.
+    if (this.available && available) {
+      const label = this.controller.entities.person.stamina?.empty ? 'Release' : 'Run';
+      if (this.boost.textContent !== label) {
+        this.boost.textContent = label;
+        this.boost.setAttribute('aria-label', label);
+      }
+    }
+    if (this.boost.hidden === !available) return;
+    this.boost.hidden = !available;
+    if (!available) {
+      for (const [id, pointer] of this.buttonPointers) if (pointer.action === 'boost') this.releaseButton(id);
     }
   }
 

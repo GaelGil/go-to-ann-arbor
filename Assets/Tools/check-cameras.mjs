@@ -99,5 +99,150 @@ for (const speed of [0, 6]) {
   assert.equal(cs.activePresetId, 'pov');
   assert.equal(stats.length, 2);
 }
+
+// One V press, one frame. The LCD should never lag a change of
+// view, a cinematic cut or a glance over the rider's shoulder.
+{
+  const { makeBikeDial } = await import('../../Web/js/motorcycles.js');
+  const dial = car.bikeDial = makeBikeDial();
+  cm.entities = { car };
+  cm.keys = {};
+  delete car.bmx;
+  car.quiet = false;
+  car.nos = { left: 1, on: 0 };
+  car.gears = true;
+  car.speed = 14;
+  cs.setCameraPreset('pov', true);
+  tick();
+  assert(dial.panel.visible && dial.reading);
+  const version = dial.panel.material.map.version;
+  cm.keys.lookBack = 1;
+  tick();
+  assert(!dial.panel.visible);
+  cm.keys.lookBack = 0;
+  tick();
+  assert(dial.panel.visible && dial.panel.material.map.version > version);
+  tick(.48, 10);
+  assert(cs.jumpCam && !dial.panel.visible);
+  for (let i = 0; i < 70 && cs.jumpCam; i++) tick();
+  assert(dial.panel.visible);
+  cs.setCameraPreset('chase', true);
+  tick();
+  assert(!dial.panel.visible);
+  delete car.bikeDial;
+}
+
+// The paddler's high hand is within a forearm's length of the eye.
+{
+  const kayak = { type: 'kayak', boat: 'kayak', position: new THREE.Vector3(), heading: 0,
+    speed: 0, chaseHeight: 2.3, chaseDistance: 7.6, cameraTargetOffset: new THREE.Vector3(0, .85, 0) };
+  cm.getActiveEntity = () => kayak;
+  for (const [view, near] of [['pov', .075], ['chase', .35]]) {
+    cs.setCameraPreset(view, true);
+    cs.update(1/60, elapsed += 1/60);
+    assert.equal(cs.camera.near, near);
+  }
+
+  // Both directions including X. Until both ends pass the deck, the
+  // sightline must clear its .69 m beams and the camera's near plane.
+  const span = (x, z) => Math.abs(z) <= 1.5 ? 2.75 : -Infinity;
+  for (const sign of [-1, 1]) for (const hz of [25, 60, 120]) {
+    let prev = 2.91;
+    for (let z = -20; z <= 20; z += 6 / hz) {
+      kayak.position.z = z;
+      cs.currentPos.set(0, 2.91, z + 8 * sign);
+      cs.currentLookAt.set(0, 2.4, z - 5 * sign);
+      cs.clearFootbridge(kayak.position, 1 / hz, span);
+      const eye = cs.currentPos;
+      if (Math.min(z, eye.z) <= 1.5 && Math.max(z, eye.z) >= -1.5) {
+        assert(eye.y <= 1.65 && eye.y > 1.25);
+        assert(cs.currentLookAt.y < eye.y);
+      }
+      assert(Math.abs(prev - eye.y) < .18);
+      prev = eye.y;
+    }
+    assert(prev > 2.9);
+  }
+}
+
+// No one-frame peek through a facade when walking up to it, looking
+// back or switching straight to a zoomed-out chase. Test the actual
+// near rectangle, independent of the renderer's depth convention.
+const person = { type: 'person', speed: 0, heading: 0, position: new THREE.Vector3(), chaseDistance: 4.8,
+  chaseHeight: 2.4, cameraTargetOffset: new THREE.Vector3(0, -.35, 0), rig: {} };
+cm.getActiveEntity = () => person;
+cm.solidAt = (x, y, z) => z > .48;
+cm.keys = {};
+const lens = cs.camera;
+for (const aspect of [16/9, 9/16, 32/9]) {
+  cs.onResize(900 * aspect, 900, true);
+  for (const view of ['pov', 'chase']) for (const zoom of [1, 2.4]) {
+    for (let i = 0; i < 360; i++) {
+      cs.setCameraPreset(view, true);
+      cm.keys.lookBack = i >= 180;
+      person.heading = (i % 180) * Math.PI / 180;
+      cs.zoomMultiplier = zoom;
+      cs.update(1/60, elapsed += 1/60);
+      const y = lens.near * Math.tan(lens.fov * Math.PI / 360);
+      assert(lens.position.z < .48);
+      for (const x of [-1, 1]) for (const h of [-1, 1]) {
+        const q = new THREE.Vector3(x * y * lens.aspect, h * y, -lens.near).applyQuaternion(lens.quaternion).add(lens.position);
+        assert(q.z < .48, `${view}, aspect ${aspect}, yaw ${i}°, lens corner through wall`);
+      }
+      if (view === 'pov') {
+        const toward = new THREE.Vector3(Math.sin(i*Math.PI/180), 0, Math.cos(i*Math.PI/180));
+        assert(lens.position.dot(toward) > .19, 'Looking back through own head');
+      }
+    }
+  }
+}
+
+// A superbike hitting a wall cannot launch its rider through the
+// building. Put the camera on the rider's side even when the rest of
+// the predicted flight clears the opposite side.
+cs.onResize(1600, 900);
+cm.keys.lookBack = false;
+cs.setCameraPreset('chase', true);
+person.heading = 0;
+person.rig = { ragdolling: true, rag: { p: [0, .94, 0], time: 0, still: 0 } };
+person.fallen = { launch: { vx: 0, vy: 4.1, vz: 18 } };
+cm.solidAt = (x, y, z) => z > 1 && z < 8;
+cm.nearColliders = () => [{ minX: -40, maxX: 40, minZ: 1, maxZ: 8, minY: 0, maxY: 12 }];
+cs.update(1/60, elapsed += 1/60);
+assert(cs.jumpCam && lens.position.z < 1);
+assert(lens.position.distanceTo(person.position) < 9);
+
+// A light fall can leave the rider facing out with their back to a wall.
+// Stay on the open side as they get up, then ease back behind them.
+{
+  const wall = (x, y, z) => z < -.55;
+  cm.solidAt = wall;
+  cm.nearColliders = () => [];
+  cs.resetForTeleport();
+  cm.keys.lookBack = false;
+  person.heading = Math.PI;
+  person.rig = {};
+  person.fallen = { getUp: -1 };
+  cs.update(.04, elapsed += .04);
+  person.heading = .18;
+  person.fallen.getUp = 0;
+  for (let j = 0; j < 40; j++) {
+    cs.update(.04, elapsed += .04);
+    person.fallen.getUp += .04;
+    assert(lens.position.z > 2, 'The wall hid the recovering rider');
+  }
+  person.fallen = null;
+  person.speed = 4;
+  for (let j = 0; j < 70; j++) {
+    person.position.z += .16;
+    cs.update(.04, elapsed += .04);
+    assert(lens.position.z > -.55);
+  }
+  assert(lens.position.z < person.position.z - 3);
+  cs.setCameraPreset('pov', true);
+  cs.update(.04, elapsed += .04);
+  assert(lens.getWorldDirection(new THREE.Vector3()).z > .95);
+}
+
 cs.release();
-console.log('Passed camera controls, small hops, cinematic jumps, both landings, saved views and BMX tricks');
+console.log('Passed camera controls, jumps, landings, BMX tricks, walking lens clearance and crash framing');

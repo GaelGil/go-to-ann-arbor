@@ -134,6 +134,30 @@ function stopped(colliders = [], parking = null) {
   return cm;
 }
 
+// Argo's land destination is on the path inside the bank blend. Only
+// watercraft should move off it. Clear saved positions stay where picked.
+{
+  const { TELEPORT_LOCATIONS } = await import('../../Web/js/city-config.js');
+  const { CASCADE_START, CASCADE_WAVES, cascadePutIn, onWeirRocks } = await import('../../Web/js/cascades.js');
+  const cm = stopped(), boat = cm.entities.kayak;
+  boat.mesh = new THREE.Group();
+  Object.assign(cm, { _pressedCodes: new Set(), keys: {}, activeMode: 'kayak' });
+  const { x, z, heading } = TELEPORT_LOCATIONS.cascades;
+  assert.deepEqual(cm.teleportActiveTo(x, z, heading), { x: 380, z: -1228.5 });
+  assert.equal(boat.heading, Math.PI / 2);
+  assert.equal(TELEPORT_LOCATIONS.cascades.z, z);
+  assert.deepEqual(cascadePutIn(380, -1225, -.5), { x: 380, z: -1225, heading: -.5 });
+  assert.deepEqual(cascadePutIn(CASCADE_START.x, CASCADE_START.z, CASCADE_START.heading), CASCADE_START);
+  assert.equal(cascadePutIn(0, 0, 0), null);
+  for (const w of CASCADE_WAVES) for (const lateral of [-13, -5, 0, 5, 13]) for (const offset of [-1.6, 0, 1.6]) {
+    const p = cascadePutIn(w.x - lateral * w.tz + offset * w.tx, w.z + lateral * w.tx + offset * w.tz, Math.atan2(w.tx, w.tz));
+    if (!p) continue; // outside the channel on a bend
+    for (const d of [-1.55, 0, 1.55]) {
+      assert(!onWeirRocks(p.x + d * Math.sin(p.heading), p.z + d * Math.cos(p.heading)), 'stranded hull at a weir');
+    }
+  }
+}
+
 function vehicleAccess() {
   const wall = (x, z, w, l) => ({ minX: 885 + x - w, maxX: 885 + x + w, minZ: 222 + z - l, maxZ: 222 + z + l,
     minY: -1, maxY: 2.6, solid: true });
@@ -339,3 +363,33 @@ async function cockpitControls() {
 }
 
 await cockpitControls();
+
+// The facade across the street from the Veterans skatepark. A BMX hop
+// into it used to leave the fallen player several metres inside.
+{
+  const { PersonRig } = await import('../../Web/js/pedestrians.js');
+  const outline = [[-2538, -619], [-2519, -672.5], [-2504.5, -667], [-2502.5, -672], [-2489.5, -667.5], [-2511, -609]];
+  const wall = { minX: -2538, maxX: -2489.5, minZ: -672.5, maxZ: -609, minY: 52, maxY: 62.37,
+    polygon: { holes: [], outer: outline.map(([x, z]) => ({ x, z })) } };
+  const cm = manager([wall]);
+  const floor = () => 52.8;
+  for (const hz of [25, 60, 120]) for (const speed of [8, 23, 52]) {
+    const rig = new PersonRig({ scale: 1, seed: 4.2 });
+    rig.reset(-2518, -606.5, 2.52, floor, cm);
+    rig.startRagdoll(speed * .45, 3.6, -speed * .91, .5, 4);
+    let done = false, nearest = Infinity;
+    while (!done && rig.rag.time < 5) {
+      done = rig.stepRagdoll(1 / hz, floor, cm, true, .4);
+      const p = rig.rag.p;
+      for (let k = 0; k < p.length; k += 3) {
+        const gap = (27 * (p[k + 2] + 609) - 10 * (p[k] + 2511)) / Math.hypot(27, 10);
+        assert.ok(gap >= (k ? .04 : .479), 'joint stays outside and leaves standing room at the hips');
+        if (!k) nearest = Math.min(nearest, gap);
+      }
+    }
+    assert.ok(nearest < .51 && rig.x > -2517, 'hit the wall and slide along it');
+    assert.ok(done, 'come to rest without waiting for the timeout');
+  }
+  cm._personStanding = new Set([wall]);
+  assert.equal(cm.ragdollWalls(-2516, -611), null, 'the roof underfoot is not a wall');
+}

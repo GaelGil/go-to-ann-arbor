@@ -464,8 +464,8 @@ function buildLandmarks(scene) {
   // the rest, on the survey's own outlines
   // (and where their tables and benches can be sat at: seats.js, from main.js)
   // (and the shops walked into: their rooms, doors and furniture made near the player, main.js buildWalkIns)
-  const seats = [], walkIns = [];
-  campus.push(...buildMoreLandmarks(group, colliders, seats, walkIns, signBands));
+  const seats = [], walkIns = [], covered = [];
+  campus.push(...buildMoreLandmarks(group, colliders, seats, walkIns, signBands, covered));
   // the bronze block M where the Diag's walks meet
   if (buildDiagM(group)) campus.push('the Diag M');
   // Graffiti Alley beside the theater, painted over every surface
@@ -486,7 +486,7 @@ function buildLandmarks(scene) {
   if (reach) group.traverse((o) => { if (o.isMesh && !o.userData.cullDistance) o.userData.cullDistance = reach / TIER.farCut; });
   console.info(`[landmarks] the Big House, ${campus.join(', ')}; ${before} pieces drawn as ${after}`);
   scene.add(group);
-  return { group, colliders, seats, walkIns, signBands, obstacles };
+  return { group, colliders, seats, walkIns, signBands, obstacles, covered };
 }
 
 export { buildLandmarks, bryantParkLawn };

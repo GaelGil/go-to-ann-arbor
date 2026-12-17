@@ -3,7 +3,7 @@ import { driverView } from './cockpit-layout.js';
 import { transferView } from './door-transfer.js';
 import { coachView } from './bus-layout.js';
 import { TIER, XBOX } from './device-tier.js';
-import { groundHeight, riverbedHeight, stadiumGround, waterLevel, riverDepth } from './terrain.js';
+import { footbridgeTop, groundHeight, riverbedHeight, stadiumGround, waterLevel, riverDepth } from './terrain.js';
 import { hot, log } from '../lamp-game.js';
 import { polygonContains } from './building-collision.js';
 
@@ -189,6 +189,7 @@ class CameraSystem {
 
   resetOrbit() {
     this.orbitYawOffset = 0;
+    this.riseYaw = 0;
     this.orbitPitchOffset = 0.09;
     this.zoomMultiplier = 1;
     this.userOrbitTimer = 0;
@@ -222,8 +223,16 @@ class CameraSystem {
   updateJumpCam(entity, dt) {
     const followView = FOLLOW_CAMERAS.includes(this.activePresetId);
     let jc = this.jumpCam;
-    if (jc && (entity !== jc.entity || !followView)) return this.endJumpCam(), false;
     const rag = entity.type === 'person' && entity.fallen && entity.rig?.ragdolling ? entity.rig.rag : null;
+    // Hitting a wall mid-trick hands control from the bike to its fallen
+    // rider. Keep the same shot through impact instead of cutting to an
+    // upright pedestrian view while the rider is still in the air.
+    if (jc && followView && jc.entity.bike && rag && entity.fallen.launch && rag.time < .2) {
+      const launch = entity.fallen.launch;
+      launch.looked = true;
+      jc = this.jumpCam = { entity, pos: jc.pos, after: 0, flight: Math.max(.1, launch.vy / 4.9) };
+    }
+    if (jc && (entity !== jc.entity || !followView)) return this.endJumpCam(), false;
     // where to watch: the car, or the thrown body's pelvis (the player's own position stays on the ground meanwhile)
     const at = (out) => (rag ? out.set(rag.p[0], rag.p[1] - 0.4, rag.p[2]) : out.copy(entity.position));
     // a jump that touched down and took off again on a flight too short for a new cut: its numbers once it settles
@@ -277,25 +286,43 @@ class CameraSystem {
       const hv = Math.hypot(vx, vz);
       // (a sled off a bank: smaller and slower than a car's, but worth the same shot)
       if (!trick && (launch ? hv < 9 || hv * tLeft < 6 : entity.sled ? tLeft < .45 || hv < 5 : tLeft < 1.1 || hv < 8)) return false;
-      const reach = launch ? tLeft * 0.75 + 0.35 : tLeft * 0.62;
+      // A thrown rider strikes the first facade in their path. A
+      // ballistic prediction past it can put the whole shot on the
+      // far side of the building, with an empty wall in view.
+      let wall = Infinity;
+      if (launch && this.controllerManager.solidAt) {
+        for (let d = .25; d <= hv * (tLeft + .35); d += .5) {
+          const t = d / hv;
+          if (this.controllerManager.solidAt(p.x + vx * t, p.y + .4 + Math.max(0, vy * t - 4.9 * t * t), p.z + vz * t)) {
+            wall = Math.max(0, d - .75) / hv;
+            break;
+          }
+        }
+      }
+      const reach = launch ? Math.min(wall - 2 / hv, tLeft * .75 + .35) : tLeft * .62;
       // beside the arc, a little past its middle, on whichever side has open ground
       const ax = p.x + vx * reach, az = p.z + vz * reach;
       const sx = hv > .01 ? vz / hv : Math.cos(entity.heading);
       const sz = hv > .01 ? -vx / hv : -Math.sin(entity.heading);
-      const side = trick ? 4.1 + hv * .15 : launch ? Math.min(11, 6 + hv * 0.2) : Math.min(16, 8 + hv * 0.25);
+      const side = trick ? 4.1 + hv * .15 : wall < Infinity ? 5.4 : launch ? Math.min(11, 6 + hv * 0.2) : Math.min(16, 8 + hv * 0.25);
       // never below the arc's lower end (the take-off or where it lands), so a bowl or a dip doesn't hide it
-      const landY = surface(p.x + vx * tLeft, p.z + vz * tLeft);
+      const end = Math.min(tLeft, wall);
+      const landY = surface(p.x + vx * end, p.z + vz * end);
       // and over the river, above its water (the ground there is its bed), so the car is seen going in, not landing
       // on what looks like dry ground under the surface
       const above = (x, z) => (riverDepth(x, z) > 0 ? Math.max(surface(x, z), waterLevel(x, z) ?? -Infinity) : surface(x, z));
-      const floorY = Math.min(p.y, Math.max(landY, above(p.x + vx * tLeft, p.z + vz * tLeft))) + 1.4;
+      const floorY = Math.min(p.y, Math.max(landY, above(p.x + vx * end, p.z + vz * end))) + 1.4;
       // Where it can see the flight from: either side, near or a little farther back, and low (the best look) or up to
       // 14 m higher and farther out. Each is tried for what hides the car from it at the take-off's end of the view, the
       // top of the arc and where it comes down: a building (or the camera inside one), a tree's crown or trunk, a pole
       // or sign, or a rise of the ground. The lowest that sees all three, or failing that the one that sees the most
-      const at3 = (t) => [p.x + vx * t, Math.max(p.y + vy * t - 4.9 * t * t, surface(p.x + vx * t, p.z + vz * t)) + 0.6, p.z + vz * t];
+      const at3 = (t) => {
+        const s = Math.max(0, Math.min(wall, t));
+        const x = p.x + vx * s, z = p.z + vz * s;
+        return [x, Math.max(p.y + vy * t - 4.9 * t * t, surface(x, z)) + .6, z];
+      };
       const marks = [at3(Math.min(0.15, tLeft * 0.2)), at3(Math.min(tLeft, Math.max(0, vy / 9.8))), at3(reach), at3(tLeft)];
-      const near = [...this.controllerManager.nearColliders(ax, az, side * 2.2 + hv * tLeft * 0.6)];
+      const near = [...this.controllerManager.nearColliders(ax, az, side * 2.2 + hv * end * 0.6)];
       const hides = (x, y, z) => {
         if (y < surface(x, z) + 0.15) return true;
         for (const k of near) {
@@ -341,6 +368,7 @@ class CameraSystem {
         }
         if (best && best.missed === 0) break;
       }
+      if (launch && (!best || best.missed >= 6.5)) return false;
       best ??= { x: ax + sx * side, y: floorY + 8, z: az + sz * side, missed: -1, lift: 8 };
       const cx = best.x, cz = best.z, camY = best.y;
       jc = this.jumpCam = { entity, after: 0, pos: new THREE.Vector3(cx, camY, cz), flight: launch ? tLeft : 0, trick };
@@ -689,8 +717,15 @@ class CameraSystem {
     if (cm.solidAt && entity.type !== 'helicopter' && !(parking && parking.inside(entity.position.x, entity.position.z))) {
       const hx = entity.position.x, hy = entity.position.y + 1.2, hz = entity.position.z;
       const dx = this.currentPos.x - hx, dy = this.currentPos.y - hy, dz = this.currentPos.z - hz;
+      // Skimming parallel to a facade, a corner of the lens can be
+      // inside even if the centre line clears. Test the width of the
+      // walking lens in the same sweep, including on a wide display.
+      const distance = Math.hypot(dx, dz);
+      const width = entity.type === 'person' && distance > .001
+        ? this.camera.near * Math.tan(this.camera.fov * Math.PI / 360) * this.camera.aspect + .018 : 0;
+      const wx = width ? width * dz / distance : 0, wz = width ? -width * dx / distance : 0;
       // a sample every meter or so, and the camera's own spot last
-      const n = Math.max(3, Math.min(10, Math.ceil(Math.hypot(dx, dz))));
+      const n = Math.max(3, Math.min(10, Math.ceil(distance)));
       for (let i = 1; i <= n; i++) {
         const t = i / n;
         const x = hx + dx * t, y = hy + dy * t, z = hz + dz * t;
@@ -698,7 +733,8 @@ class CameraSystem {
         // is a gap in the walls, but the camera must come out with us
         // before the leaf swings shut between us and the street.
         throughShop = entity.type === 'person' && !!cm.walkIns?.roomAt(x, y, z);
-        if (throughShop || cm.solidAt(x, y, z)) {
+        if (throughShop || cm.solidAt(x, y, z) ||
+            (width && (cm.solidAt(x + wx, y, z + wz) || cm.solidAt(x - wx, y, z - wz)))) {
           let last = (i - 1) / n;
           // On the steps a one-metre sample would jump a full stride.
           // Find the doorway on this interval and clear its outer face.
@@ -710,7 +746,10 @@ class CameraSystem {
               else last = mid;
             }
           }
-          clear = Math.max(.12, last - (throughShop ? .44 / Math.hypot(dx, dz) : .05));
+          // When backed up flush to a wall, 12% of the follow distance
+          // can already be on its other side, especially when zoomed out.
+          const min = entity.type === 'person' && !throughShop ? Math.min(.12, .32 / distance) : .12;
+          clear = Math.max(min, last - (throughShop ? .44 / distance : .05));
           break;
         }
       }
@@ -719,7 +758,9 @@ class CameraSystem {
     if (this.wallPull >= 0.999) return;
     // At a doorway the near plane can come within a shoulder's width
     // of the player. Carry the camera over their head through the gap.
-    const hy = entity.position.y + (throughShop ? 2.03 : 1.2), k = this.wallPull;
+    const k = this.wallPull;
+    const lift = entity.type === 'person' ? clamp01((.4 - k) / .28) : 0;
+    const hy = entity.position.y + (throughShop ? 2.03 : 1.2 + .83 * lift);
     this.currentPos.set(
       entity.position.x + (this.currentPos.x - entity.position.x) * k,
       hy + (this.currentPos.y - hy) * k,
@@ -856,17 +897,38 @@ class CameraSystem {
     if (this.activePresetId === 'chase' && this.swingCam?.arc && !entity.sitting && entity.type === 'person') {
       this.orbitYawOffset = angleDiff(this.swingCam.arc.angle - Math.PI, yaw + back);
     }
-    const totalYaw = yaw + this.orbitYawOffset + back;
+    // Standing up can turn the rider around in one frame. If that
+    // would pin the chase view between their shoulders and a wall,
+    // keep the clear side of the fall until they start moving.
+    const view = yaw + this.orbitYawOffset + back;
+    if (entity.type !== 'person' || this.activePresetId !== 'chase') this.riseYaw = 0;
+    else if (entity.fallen?.getUp === 0 && !back && !this.isDragging) {
+      const p = entity.position, eye = this.currentPos;
+      if (this.controllerManager.solidAt?.(p.x - Math.sin(view) * 2, p.y + 1.5, p.z - Math.cos(view) * 2)) {
+        this.riseYaw = angleDiff(Math.atan2(p.x - eye.x, p.z - eye.z), view);
+      }
+    } else if (this.riseYaw && Math.abs(entity.speed) > .5) this.riseYaw *= Math.exp(-dt * 2.2);
+    const totalYaw = view + (this.riseYaw || 0);
     const ahead = yaw + back;
     // Use the outside lens, audio and mirror state for the entire cinematic shot.
     // Resolve the cut first so the cockpit comes back on the very frame the shot ends.
     const cut = this.updateOverride(dt) || this.updateJumpCam(entity, dt);
     this.controllerManager.viewInside = this.activePresetId === 'pov' && !cut;
+    // Only now is this frame's lens known. In the controller update
+    // the LCD would still be using the previous frame's camera.
+    const car = this.controllerManager.entities?.car;
+    car?.bikeDial?.update(car, dt, entity === car && this.controllerManager.viewInside && !back);
     // Clear the driver's head while keeping the headliner and side
     // glass inside the frustum. Restore the street lens on exit.
     const transfer = this.controllerManager.doorMove;
     const helmet = entity.bike && (!entity.quiet || entity.bmx) && entity.riderMesh?.visible;
-    const near = (entity.cockpit || transfer || helmet) && this.controllerManager.viewInside && !back ? .142 : .35;
+    // Keep the eye and the corners of its near plane inside the 48 cm
+    // walking radius. Otherwise walking up to a facade can see through it.
+    const walking = !cut && FOLLOW_CAMERAS.includes(this.activePresetId) && entity.type === 'person' &&
+      !transfer && !entity.onBus && !entity.sled && !entity.sitting && !entity.swing;
+    const inside = this.controllerManager.viewInside && !back;
+    // The upper hand passes close to the paddler's face on each recovery.
+    const near = walking ? .1 : entity.boat === 'kayak' && inside ? .075 : (entity.cockpit || transfer || helmet) && inside ? .142 : .35;
     if (this.camera.near !== near) {
       this.camera.near = near;
       this.camera.updateProjectionMatrix();
@@ -906,14 +968,20 @@ class CameraSystem {
         );
 
         const lookUpBias = entity.type === 'helicopter' ? 0.2 : (entity.type === 'car' ? 0.52 : 1.55);
-        // On foot the look-ahead must orbit with the camera. A fixed target
-        // 5.2 m ahead of the walker can end up behind the 4.8 m camera.
-        const viewYaw = entity.type === 'person' ? totalYaw : ahead;
+        // The walker and bikes have a short follow distance. Orbit the
+        // look-ahead too or it can end up behind the camera.
+        const viewYaw = entity.type === 'person' || entity.type === 'cyclist' || entity.bike ? totalYaw : ahead;
         desiredLook.set(
           entity.position.x + Math.sin(viewYaw) * 5.2,
           entity.position.y + entity.cameraTargetOffset.y + lookUpBias + (this.lookUp || 0),
           entity.position.z + Math.cos(viewYaw) * 5.2
         );
+        if (entity.fall?.pose) {
+          // Keep the hip and the fallen bike together while lifting.
+          const lifting = 1 - THREE.MathUtils.smoothstep(entity.fall.lift, .24, .94);
+          desiredLook.lerp(entity.fall.pose.hip, lifting);
+          desiredPos.y += .41 * lifting;
+        }
         break;
       }
 
@@ -965,7 +1033,11 @@ class CameraSystem {
           desiredLook.set(desiredPos.x + 6 * s, desiredPos.y - .97 - drop - Math.sin(this.orbitPitchOffset) * 4, desiredPos.z + 6 * c);
           break;
         }
-        if (entity.type === 'person' && entity.sitting) {
+        if (walking) {
+          // Offset toward the view, even when looking back, so the camera
+          // never aims through the player's own head.
+          fwdOffset = .24;
+        } else if (entity.type === 'person' && entity.sitting) {
           const t = entity.sitting.motion?.seated ?? 1;
           fwdOffset -= .214 * t;
           eyeY += (entity.sitting.hipY + .765 * (entity.rig?.s ?? 1) - eyeY) * t;
@@ -984,10 +1056,11 @@ class CameraSystem {
           eyeY = entity.pov ? entity.pov.y : entity.boat === 'motorboat' ? 1.36 : 0.98;
         }
 
+        const eyeYaw = walking ? totalYaw : yaw;
         desiredPos.set(
-          entity.position.x + Math.sin(yaw) * fwdOffset,
+          entity.position.x + Math.sin(eyeYaw) * fwdOffset,
           entity.position.y + eyeY,
-          entity.position.z + Math.cos(yaw) * fwdOffset
+          entity.position.z + Math.cos(eyeYaw) * fwdOffset
         );
         desiredLook.set(
           entity.position.x + Math.sin(totalYaw) * 40.0,
@@ -1083,10 +1156,12 @@ class CameraSystem {
       desiredPos.z += z; desiredLook.z += z;
     }
 
-    if (!this.initialized || this.activePresetId === 'pov') {
+    // A snap into chase still has to clear the walls on its very first frame.
+    const snap = !this.initialized || (entity.fall?.lift > 0 && this.followEntity !== entity);
+    this.initialized = true;
+    if ((snap && this.activePresetId !== 'chase') || this.activePresetId === 'pov') {
       this.currentPos.copy(desiredPos);
       this.currentLookAt.copy(desiredLook);
-      this.initialized = true;
       this.followEntity = null; // the follow cameras re-anchor from here
     } else if (this.activePresetId === 'chase') {
       // Smoothed in the followed entity's frame rather than in world space. A world-space follower trails a moving
@@ -1094,7 +1169,8 @@ class CameraSystem {
       // surged back and forth behind an accelerating or fast car. Relative to the entity a steady drive keeps the
       // camera steady, while turns, orbit drags, zoom & the speed pull-back are still eased. The entity's height is
       // eased in world space (curbs, park lawns, jumps, the helicopter climbing).
-      if (this.followEntity !== entity) {
+      if (snap) this.wallPull = 1;
+      if (snap || this.followEntity !== entity) {
         // preset or mode switch: start from where the camera is and glide over to the new framing
         this.followEntity = entity;
         this.followBaseY = entity.position.y;
@@ -1102,7 +1178,8 @@ class CameraSystem {
         this.followLookOffset.subVectors(this.currentLookAt, entity.position);
       }
       // (looking back or ahead again: there at once)
-      const k = this._snap ? 1 : 1 - Math.exp(-dt * 8.5);
+      const k = snap || this._snap ? 1 : 1 - Math.exp(-dt * 8.5);
+      if (k === 1 || entity.type !== 'kayak') this.bridgeDip = 0;
       this._snap = false;
       this.followBaseY += (entity.position.y - this.followBaseY) * k;
       // falling out of the helicopter (free or under the canopy): the height is kept with the player, not eased, or a
@@ -1142,6 +1219,7 @@ class CameraSystem {
       const crossing = walkIns?.followDoor?.(this.currentPos, entity.position);
       if (inShop || crossing) this.wallPull = 1;
       else this.pullClear(entity, dt);
+      if (entity.type === 'kayak' && !entity.ashore && !entity.beached) this.clearFootbridge(entity.position, dt);
       // inside a parking structure: kept between the deck the player is on and the one over them, wherever the
       // camera is, so it never looks down through a deck from the floor above or up from the one below
       const parking = this.controllerManager.parking;
@@ -1179,7 +1257,7 @@ class CameraSystem {
     if (this.activePresetId === 'chase') {
       // Aim through foreground leaves at the player. Use the visible
       // hip while walking a bike out, before rider and bike coincide.
-      const at = this.controllerManager.cycleMove?.pose.hip;
+      const at = entity.fall?.pose?.hip || this.controllerManager.cycleMove?.pose.hip;
       const focus = this._sight ??= new THREE.Vector3();
       if (at) focus.copy(at);
       else {
@@ -1188,6 +1266,29 @@ class CameraSystem {
       }
       this.camera.userData.sightLine = focus;
     }
+  }
+
+  // Unlike street bridges the wooden spans aren't in groundHeight. Ease
+  // down before the boat reaches one and stay low until the eye clears
+  // the last beam. Probe the actual sightline so orbit and X work too.
+  clearFootbridge(p, dt, topAt = footbridgeTop) {
+    const eye = this.currentPos, dx = eye.x - p.x, dz = eye.z - p.z, len = Math.hypot(dx, dz);
+    const ux = dx / (len || 1), uz = dz / (len || 1);
+    let dip = 0, required = 0;
+    for (let d = -6; d <= len + 6; d++) {
+      const deck = topAt(p.x + ux * d, p.z + uz * d);
+      if (!Number.isFinite(deck) || deck <= p.y + 1) continue;
+      // The beams reach .69 m below the boards. Leave the lens room too.
+      const lower = eye.y - Math.max(p.y + .65, deck - 1.12);
+      const gap = Math.max(-d, d - len, 0);
+      dip = Math.max(dip, lower * (1 - THREE.MathUtils.smoothstep(gap, .75, 6)));
+      if (gap < .75) required = Math.max(required, lower);
+    }
+    const prev = this.bridgeDip ?? 0;
+    this.bridgeDip = Math.max(required, dip + (prev - dip) * Math.exp(-dt * 10));
+    const drop = Math.min(this.bridgeDip, Math.max(0, eye.y - p.y - .65));
+    eye.y -= drop;
+    this.currentLookAt.y -= Math.min(drop, Math.max(0, this.currentLookAt.y - p.y - .7));
   }
 
   // Speed and hits felt in the follow views (SPEED_FOV): in the car or on the bike the chase view widens

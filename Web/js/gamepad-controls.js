@@ -315,7 +315,9 @@ class GamepadControls {
     this.controller.setGamepadInput('up', mode === 'person' || mode === 'car' || mode === 'cyclist' ? Number(Boolean(held(0))) : Math.max(0, vertical));
     // the left stick's click, held: look behind (cameras.js)
     this.controller.setGamepadInput('lookBack', Boolean(held(10)));
-    this.controller.setGamepadInput('boost', !!rightAction && Boolean(held(11)));
+    // The free throttle trigger runs on foot, leaving the right stick
+    // available to look around and recenter while running.
+    this.controller.setGamepadInput('boost', mode === 'person' ? Boolean(held(7)) : !!rightAction && Boolean(held(11)));
     this.controller.setGamepadInput('down', Math.max(0, -vertical));
     // (towing, the pad's up held is the trailer let go at speed (main.js tickTowHold), not the zoom)
     const towing = mode === 'car' && !!(this.controller.entities?.car?.trailer || this.controller.entities?.car?.lifted);

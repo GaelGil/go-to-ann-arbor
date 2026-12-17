@@ -479,7 +479,7 @@ async function initApp() {
   const outskirts = outskirtsPart.made;
   markInit('outskirts');
   await showLoadingStage('Building the Big House...');
-  const landmarks = live.keep('landmarks', () => cityPart((g) => buildLandmarks(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: [CITY_MAP, 'js/stadium-geodata.js', 'js/sports-posts.js', 'js/campus-landmarks.js', 'js/more-landmarks.js', 'js/dairy-layout.js', 'js/dairy-interior.js', 'js/dairy-surface.js', 'js/dairy-art.js', 'js/dairy-display.js', 'assets/dairy-food.jpg', 'assets/dairy-album.jpg', 'js/depot.js', 'js/depot-art.js', 'js/depot-site.js', 'js/depot-surface.js', 'js/street-reflections.js', 'js/metalwork.js', 'js/surface-tile.js', 'js/landmark-glass.js', 'js/skyline-reflections.js', 'js/merge-static.js', 'js/landmarks.js'] });
+  const landmarks = live.keep('landmarks', () => cityPart((g) => buildLandmarks(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: [CITY_MAP, 'js/stadium-geodata.js', 'js/sports-posts.js', 'js/campus-landmarks.js', 'js/more-landmarks.js', 'js/nickels-arcade.js', 'js/dairy-layout.js', 'js/dairy-interior.js', 'js/dairy-surface.js', 'js/dairy-art.js', 'js/dairy-display.js', 'assets/dairy-food.jpg', 'assets/dairy-album.jpg', 'js/depot.js', 'js/depot-art.js', 'js/depot-site.js', 'js/depot-surface.js', 'js/street-reflections.js', 'js/metalwork.js', 'js/surface-tile.js', 'js/landmark-glass.js', 'js/skyline-reflections.js', 'js/merge-static.js', 'js/landmarks.js'] });
   // the parking structures, to drive up floor by floor; they stand in for the survey's blocks (parking-structures.js)
   const parkingPart = await live.keep('parkingStructures', () => cityPart((g) => buildParkingStructures(g), { cull: setupSceneCulling, still: true }),
     { inputs: [heights], from: ['js/parking-structures.js', 'data/parking-structures.json'] });
@@ -984,7 +984,7 @@ async function initApp() {
   const shopRoomsPart = live.keep('shopRooms', () => cityPart((g) => createShopInteriors(g)), { inputs: [blocks], from: ['js/shop-interiors.js', 'js/shop-light.js', 'js/reflected-traffic.js', 'js/mirror-traffic.js', 'js/street-reflections.js', 'js/shop-holiday.js', 'js/shop-kits.js', 'js/shop-kits-b.js', 'js/shop-kits-c.js', 'js/shop-kit-core.js', 'js/shop-types.js'] });
   // the shops walked into on foot (more-landmarks.js: Washtenaw Dairy, the farm stop on W Liberty): their doors, and
   // their furniture in full only near the player
-  const walkInsPart = live.keep('walkIns', () => cityPart((g) => buildWalkIns(g, landmarks.made.walkIns)), { inputs: [landmarks], from: ['js/more-landmarks.js'] });
+  const walkInsPart = live.keep('walkIns', () => cityPart((g) => buildWalkIns(g, landmarks.made.walkIns, landmarks.made.covered)), { inputs: [landmarks], from: ['js/more-landmarks.js'] });
   const parts = [rigsPart, specialsPart, shopRoomsPart, walkInsPart, grid, bandShellPart, restroomsPart, draftedPart, cascadesPart, riverPeoplePart, animalsPart, outskirtsPart, landmarks, blocks, details, traffic, highway, arterial, farCityPart, roadPaint, controlsPart, pedSignalsPart, midblockPart, signsPart, railPart, parkedPart, snowBanksPart, launchesPart, liveryPart, roadWorkPart, potholesPart, humpsPart, cartsPart, metersPart, planesPart, scootersPart, racksPart, poolsPart, seatingPart, diamondsPart, footballPart, bleachersPart, roundaboutsPart, barriersPart, docksPart, skatePart, mtbPart, b2bPart, bikeRoutesPart, parkingPart, airportPart, moonPart, starsPart, helipadsPart, brickPart, polesPart];
   for (const part of parts) {
     scene.add(part.group);
@@ -1788,6 +1788,7 @@ async function initApp() {
   const elAltitude = document.getElementById('hud-altitude');
   const elGear = document.getElementById('hud-gear');
   const elNos = document.getElementById('hud-nos'), elNosFill = document.getElementById('hud-nos-fill');
+  const elEffort = document.getElementById('hud-effort');
   const elRpm = document.getElementById('hud-rpm');
   const elLocation = document.getElementById('hud-location');
   const elControlsHint = document.getElementById('hud-controls-hint');
@@ -1834,7 +1835,8 @@ async function initApp() {
   const orbit = { keys: ['Drag'], pad: [STICK.RIGHT], does: 'Orbit' };
   const controlHints = {
     person: [{ keys: ['KeyW', 'KeyS'], does: 'Walk' }, { keys: ['KeyA', 'KeyD'], does: 'Turn' },
-      { pad: [STICK.LEFT], does: 'Walk' }, { keys: ['Space'], pad: [BUTTON.A], does: 'Jump' }, orbit, { keys: ['KeyR'], pad: [BUTTON.RIGHT], does: 'Music' }],
+      { pad: [STICK.LEFT], does: 'Walk' }, { keys: ['ShiftLeft'], pad: [TRIGGER.RT], does: 'Run', run: true },
+      { keys: ['Space'], pad: [BUTTON.A], does: 'Jump' }, orbit, { keys: ['KeyR'], pad: [BUTTON.RIGHT], does: 'Music' }],
     car: [{ keys: ['KeyW', 'KeyS'], pad: [TRIGGER.RT, TRIGGER.LT], does: 'Drive' },
       { keys: ['KeyA', 'KeyD'], pad: [STICK.LEFT], does: 'Steer' }, { keys: ['Space'], pad: [BUTTON.A], does: 'Handbrake' },
       { keys: ['ShiftLeft'], pad: [BUTTON.RSTICK], does: 'NOS', nos: true },
@@ -2005,7 +2007,9 @@ async function initApp() {
     if (mode === 'person' && hookGame.active) mode = 'hookgame';
     if (mode === 'person' && controllerManager.entities.person.swing) mode = 'swing';
     const pad = on.kind === 'controller';
-    const items = (controlHints[mode] || []).filter((hint) => (pad ? hint.pad : hint.keys) && !(hint.getIn && !getInWords) && !(hint.siren && !sirenCan()) && !(hint.boat && !towWords) && !(hint.nos && !controllerManager.entities.car.nos)).map((hint) => {
+    const items = (controlHints[mode] || []).filter((hint) => (pad ? hint.pad : hint.keys) && !(hint.getIn && !getInWords)
+      && !(hint.siren && !sirenCan()) && !(hint.boat && !towWords) && !(hint.nos && !controllerManager.entities.car.nos)
+      && !(hint.run && !controllerManager.entities.person.stamina?.available)).map((hint) => {
       const item = document.createElement('span');
       item.className = 'hint';
       for (const what of pad ? hint.pad : hint.keys) {
@@ -2046,7 +2050,7 @@ async function initApp() {
   function relabelKeys(on) {
     document.body.dataset.input = on.kind;
     for (const kbd of document.querySelectorAll('kbd[data-key], kbd[data-pad]')) {
-      const badge = on.kind === 'controller' && kbd.dataset.pad ? glyph(BUTTON[kbd.dataset.pad], on) : null;
+      const badge = on.kind === 'controller' && kbd.dataset.pad ? glyph(BUTTON[kbd.dataset.pad] ?? TRIGGER[kbd.dataset.pad], on) : null;
       if (badge) kbd.replaceChildren(badge);
       else if (kbd.dataset.key) kbd.textContent = label(kbd.dataset.key, on);
     }
@@ -4261,12 +4265,23 @@ async function initApp() {
         }
         elLimit.classList.toggle('over', !!limit && mphExact > limit + 10);
       }
-      // a car's nitrous: what's left in its bottle, lit while it's open
+      // A single meter and touch ring, with independent reserves.
+      const stamina = dialMode === 'person' && ent.stamina?.available ? ent.stamina : null;
+      if (hud.canRun !== !!stamina) {
+        hud.canRun = !!stamina;
+        if (dialMode === 'person') renderControlHints(dialMode);
+      }
+      if (dialMode === 'person') touchControls.setRunAvailable(!!stamina);
       if (elNos) {
         const nos = dialMode === 'car' ? ent.nos : null;
-        if (elNos.hidden !== !nos) elNos.hidden = !nos;
-        if (nos) {
-          const left = Math.round(nos.left * 100) / 100, lit = nos.on > 0.1;
+        const reserve = stamina || nos;
+        if (elNos.hidden !== !reserve) elNos.hidden = !reserve;
+        if (stamina && hud.winded !== stamina.empty) {
+          hud.winded = stamina.empty;
+          if (elEffort) elEffort.textContent = stamina.empty ? 'RELEASE' : 'STAMINA';
+        }
+        if (reserve) {
+          const left = Math.round(reserve.left * 100) / 100, lit = stamina ? stamina.running : nos.on > 0.1;
           if (left !== hud.nosLeft) {
             hud.nosLeft = left; elNosFill.style.transform = `scaleX(${left})`;
             touchControls.boost?.style.setProperty('--charge', `${Math.round(left * 100)}%`);

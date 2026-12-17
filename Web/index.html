@@ -501,7 +501,11 @@
         </div>
         <div class="gauge-speed"><span id="hud-speed">0</span><span class="gauge-unit">mph</span><span id="hud-limit" class="limit-sign" hidden aria-label="Speed limit"><span class="limit-words">Speed<br>Limit</span><span id="hud-limit-mph">25</span></span></div>
         <div class="gauge-meter" aria-hidden="true"><span id="hud-speed-meter"></span></div>
-        <div id="hud-nos" class="gauge-nos" hidden aria-label="Nitrous left"><span class="gauge-nos-label">NOS <kbd data-key="ShiftLeft" data-pad="RSTICK">Shift</kbd></span><span class="gauge-nos-bottle"><span id="hud-nos-fill"></span></span></div>
+        <div id="hud-nos" class="gauge-nos" hidden>
+          <span class="gauge-nos-label" id="hud-bottle">NOS <kbd data-key="ShiftLeft" data-pad="RSTICK">Shift</kbd></span>
+          <span class="gauge-nos-label" id="hud-stamina"><span id="hud-effort">STAMINA</span> <kbd data-key="ShiftLeft" data-pad="RT">Shift</kbd></span>
+          <span class="gauge-nos-bottle"><span id="hud-nos-fill"></span></span>
+        </div>
       </div>
       <div id="camera-switch" class="camera-switch">
         <button id="cam-prev" class="icon-btn" type="button" title="Previous follow camera [Shift+V]" aria-label="Previous camera">

@@ -218,6 +218,22 @@ function inCascades(x, z) {
   return inBox(x, z) && weightOf(locate(x, z)) > 0;
 }
 
+// The terrain blend reaches up onto the towpath, including the Argo
+// landmark. Keep a clear put-in (and its heading) where it was picked.
+// From a bank or weir, face downstream in the pool or the nearest chute.
+export function cascadePutIn(x, z, heading, half = 1.55) {
+  if (!inBox(x, z)) return null;
+  const h = locate(x, z);
+  if (!weightOf(h)) return null;
+  const { s, dist, tx, tz } = h;
+  const dx = Math.sin(heading) * half, dz = Math.cos(heading) * half;
+  if (dist <= HALF - 1.5 && !onWeirRocks(x, z) &&
+      !onWeirRocks(x + dx, z + dz) && !onWeirRocks(x - dx, z - dz)) return { x, z, heading };
+  const [cx, cz] = along(s);
+  const gap = DROPS.find(p => Math.abs(p.s - s) < half + 1.5)?.gap ?? 0;
+  return { x: cx - tz * gap, z: cz + tx * gap, heading: Math.atan2(tx, tz) };
+}
+
 // Whether (x, z) is within `reach` metres of a drop, along the channel (where the water's cut fine)
 function nearDrop(x, z, reach) {
   if (!inBox(x, z)) return false;

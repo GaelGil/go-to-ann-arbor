@@ -226,3 +226,115 @@ for (const [kind, spec] of Object.entries(MOTO_SPECS)) {
   }
   console.log('BMX grips, tricks, landings and reset at 24–120 Hz');
 }
+
+// The same crash should leave a pedalled frame, a faired motorcycle
+// and the player's regular cycle lying on the ground. Check the real
+// vertices with either crank down, including wide touring panniers.
+{
+  const { dropBike, updateBikeFall, liftPose, standBike } = await import('../../Web/js/bike-fall.js');
+  const { PersonRig } = await import('../../Web/js/pedestrians.js');
+  const rig = new PersonRig({ seed: 4.2, scale: 1 });
+  function nearest(body, nx = 0, ny = 1, nz = 0) {
+    body.updateWorldMatrix(true, true);
+    let min = Infinity;
+    body.traverseVisible(o => {
+      if (!o.isMesh) return;
+      const p = o.geometry.attributes.position, m = o.matrixWorld.elements;
+      const project = j => nx * m[j] + ny * m[j + 1] + nz * m[j + 2];
+      const a = project(0), b = project(4), c = project(8), d = project(12);
+      for (let i = 0; i < p.count; i++) {
+        min = Math.min(min, a * p.getX(i) + b * p.getY(i) + c * p.getZ(i) + d);
+      }
+    });
+    return min;
+  }
+  for (const kind of [...Object.keys(MOTO_SPECS), 'cycle']) {
+    const { cm, c } = track(kind === 'cycle' ? 'bicycle' : kind);
+    const b = kind === 'cycle' ? cm.createCyclistEntity() : c;
+    const body = b.chassisPivot || b.leanPivot, shadow = b.bikeShadow || b.contactShadow;
+    b.heading = 0;
+    b.position.set(0, 0, 0);
+    if (kind === 'hoverboard' || kind === 'escooter') {
+      dropBike(cm, b, 16, 0, 0);
+      assert(!b.fall);
+      continue;
+    }
+    for (const hz of [24, 120]) for (const side of [1, -1]) {
+      const cranks = b.cranks || b;
+      b.pedalPhase = hz === 24 ? 0 : Math.PI;
+      if (cranks.crankPivot) {
+        cranks.crankPivot.rotation.x = b.pedalPhase;
+        for (const pedal of cranks.pedals) pedal.rotation.x = -b.pedalPhase;
+      }
+      cm.solidAt = x => x * side < -.5;
+      dropBike(cm, b, 16, side * 3, 0);
+      const f = b.fall;
+      assert.equal(f.side, side, 'Fall away from the wall');
+      updateBikeFall(b, false, 1 / hz);
+      assert(Math.abs(f.pivot.rotation.z) < .1, 'A fall takes time');
+      for (let i = 0; i < 3 * hz; i++) updateBikeFall(b, false, 1 / hz);
+      assert(-side * f.pivot.rotation.z > 1.16 && shadow.position.x * side > .2, kind);
+      assert(Math.abs(nearest(body)) < .015, kind + ' rests on the paving');
+      for (let i = 0; i < hz && b.fall; i++) {
+        const roll = Math.abs(f.pivot.rotation.z);
+        updateBikeFall(b, true, 1 / hz);
+        if (!b.fall) break;
+        assert(Math.abs(f.pivot.rotation.z) <= roll + 1e-6, 'Smooth lift');
+        const m = liftPose(b, rig);
+        if (f.frame) rig.ride(body, b.pedalPhase, f.frame, m);
+        else rig.perch(body, b.riderPose, m);
+        assert(rig.pose.every(Number.isFinite));
+        assert(rig.headPosition.y > .8 && rig.headPosition.y < 2);
+      }
+      assert(!b.fall && body.parent === b.mesh && shadow.position.x === 0 && shadow.scale.x === 1);
+    }
+    dropBike(cm, b, 18, 1, 2);
+    updateBikeFall(b, false, .21);
+    standBike(b);
+    assert(!b.fall && body.parent === b.mesh, 'Teleport or vehicle swap mid-fall');
+
+    // Put the riding collider against a wall and try to fall into it.
+    for (const angle of [-.81, 0, .81]) {
+      const sn = Math.sin(angle), cs = Math.cos(angle);
+      const wall = b.bike ? b.boxW * Math.abs(sn) + b.boxL * cs : .65;
+      cm.solidAt = (x, y, z) => x * sn + z * cs > wall;
+      b.position.set(0, 0, 0);
+      dropBike(cm, b, 16, sn < 0 ? 1 : -1, 0);
+      updateBikeFall(b, false, 1);
+      b.mesh.position.copy(b.position);
+      assert(nearest(body, -sn, 0, -cs) >= -wall - .005, kind + ' protrudes through the wall');
+      standBike(b);
+    }
+  }
+
+  // Throw the actual player rig. The helmet's world transform must
+  // travel with the head on the very first frame, too.
+  for (const kind of ['bmx', 'superbike', 'cycle']) {
+    const { cm, c } = track(kind === 'cycle' ? 'bicycle' : kind);
+    const p = cm.entities.person = cm.createPersonEntity();
+    cm.personFloor = () => 0;
+    const b = kind === 'cycle' ? cm.entities.cyclist = cm.createCyclistEntity() : c;
+    cm.setMode(b.type);
+    b.position.set(-2357, 0, 667);
+    b.mesh.position.copy(b.position);
+    b.mesh.rotation.y = b.heading = .41;
+    cm.poseCharacters(.04);
+    const head = (b.riderRig || p.rig).headPosition.clone();
+    if (b === c) cm.throwMotoRider(12);
+    else cm.throwRider(12);
+    cm.poseCharacters(.04);
+    assert.equal(cm.activeMode, 'person');
+    assert(b.leftEmpty && b.fall && p.rig.ragdolling);
+    const h = b.riderMesh || b.helmet;
+    assert(h.visible && h.position.distanceTo(head) < .003);
+    p.rig.stepRagdoll(.06, () => 0, cm);
+    cm.poseCharacters(.04);
+    assert(h.position.distanceTo(head) > .1);
+    if (h === c.riderMesh) assert(h.position.distanceTo(new THREE.Vector3().setFromMatrixPosition(h.matrixWorld)) < .003);
+    cm.setMode(b.type);
+    for (let i = 0; i < 30 && b.fall; i++) updateBikeFall(b, true, 1/25);
+    cm.setMode('person');
+    assert(!b.fall, 'An ordinary dismount leaves it upright');
+  }
+  console.log('Crashed bicycles and motorbikes, ground contact, lift and reset');
+}

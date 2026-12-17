@@ -3,6 +3,7 @@ import { positionWorld, normalWorld, cameraPosition, vertexColor, mx_noise_float
 import { builder, groundOf, strips, landmarkGlass } from './campus-landmarks.js';
 import { plazaGlass } from './landmark-glass.js';
 import { buildDepot } from './depot.js';
+import { arcadeGallery } from './nickels-arcade.js';
 import { CEILING, ORIGIN_X, ORIGIN_Z, FRONT, TILL, queue as dairyQueue, chairs as dairyChairs, fixtures as dairyFixtures } from './dairy-layout.js';
 import { furnishDairy } from './dairy-interior.js';
 import { prepareDairyArt } from './dairy-art.js';
@@ -45,7 +46,7 @@ import { log } from '../lamp-game.js';
 //   classroom pods joined by a long diagonal spine, curved wings around them, the gym block to the north, glass dome
 //   skylights over the pods and ribbon windows wrapping every curve.
 // - Atomic Object (123 N Ashley, 1926): cream brick with a shaped parapet, tall glass bays and punched windows.
-// - Nickels Arcade (1915-18): the terra cotta State St front with its arched portico, the yellow brick Maynard end, and
+// - Nickels Arcade (1915-18): the terra cotta State St front with its columned portico, the yellow brick Maynard end, and
 //   the gable-skylit gallery between them, shopfronts down both sides, that you can walk through.
 // Colliders follow each outline in strips, so the neighbours stay; the survey's block is dropped by `replaces`.
 
@@ -2050,26 +2051,18 @@ function atomicObject(B, T) {
   return { s, maxY: Y(H + 2.4) };
 }
 
-// Nickels Arcade (326-330 S State St, Herman Pipp, 1915-18; National Register 1987): a three-storey block with a
-// 261 ft skylit gallery through it from State St to Maynard St. As Wikipedia and SAH Archipedia describe it: on State a
-// three-bay front in buff glazed terra cotta, the middle bay the open portico (here its tall round arch between giant
-// pilasters, shop and office windows in the flanking bays); on Maynard a plainer front of yellow brick with terra cotta
-// trim; inside, a gable skylight of metal-framed wire-glass panels over the passage, shopfronts two storeys high (with
-// a mezzanine) down both sides with office windows above, the gallery split into three by segmental arches (the State
-// St third carrying on the front's terra cotta, the Maynard one a vestibule), and a floor of square red tiles in black
-// borders. No shop names: the shopfronts are plain. Walkable: its colliders are the two shop ranges either side of the
-// passage, the arches' piers and the roof over the gallery, so you can walk it end to end.
+// Nickels Arcade (326–330 S State). The long, skylit passage is open
+// between two shop ranges. The portico, cornices and office windows
+// follow the State Street District's gallery and the AADL facade photos.
+// Shop interiors, pendants and paving are in nickels-arcade.js.
 const NA_TERRA = [0.86, 0.8, 0.66];
 const NA_TERRA_DARK = [0.74, 0.68, 0.55];
 const NA_BRICK = [0.8, 0.67, 0.43];
 const NA_PLASTER = [0.82, 0.78, 0.69];
 const NA_WOOD = [0.16, 0.2, 0.17];
 const NA_IRON = [0.13, 0.14, 0.14];
-const NA_TILE = [0.52, 0.18, 0.13];
-const NA_JOINT = [0.05, 0.05, 0.05];
-const NA_SHOP = [0.42, 0.34, 0.24];
 const NA_OFFICE = [0.3, 0.33, 0.36];
-function nickelsArcade(B, T) {
+function nickelsArcade(B, T, group) {
   const s = surveyAt(576, 140.25);
   if (!s) return null;
   // u along the passage from Maynard (west, u 0) to State (east, u L); v across it, south positive
@@ -2083,29 +2076,25 @@ function nickelsArcade(B, T) {
   // the floors are level from the higher street; the shopfronts and fronts come down to the ground in front of them
   const gT = Math.max(gW, gE), H = (y) => gT + y;
   // (over the city's paved slab, which is drawn 0.16 m over the ground: ground-lifts.js)
-  const floorAt = (u) => gAt(Math.max(0, Math.min(L, u))) + LIFT.lawn + 0.03;
+  const floorAt = (u, v = 0) => gAt(u, v) + LIFT.lawn + .04;
   const bx = (u0, u1, y0, y1, v0, v1, col, m = B.stone) => T.ebox(F, u0, u1, y0, y1, v0, v1, col, m);
   const W3 = (u, y, v) => { const [x, z] = P(u, v); return [x, y, z]; };
   const ROOF_Y = 10.6, EAVE = 10.6, RIDGE = 12.0, TOP = 12.4;
 
   // the two ranges either side of the passage, the roof over them, parapets round the outside
   for (const sg of [-1, 1]) {
-    bx(0, L, gMin - 1, H(ROOF_Y), sg * PW, sg * HW, NA_PLASTER);
+    // Keep clear pockets behind both the arcade glass and the street
+    // windows. A solid plinth behind the glass would mask the displays.
+    bx(0, L, H(4.48), H(ROOF_Y), sg * PW, sg * HW, NA_PLASTER);
+    bx(1.79, L - 1.79, gMin - 1, H(4.48), sg * (PW + 3.18), sg * HW, NA_PLASTER);
+    bx(0, L, gMin - 1, H(4.48), sg * (HW - .23), sg * HW, NA_PLASTER);
+    for (const u of [1.71, L - 1.85]) bx(u, u + .14, gMin - 1, H(4.48), sg * PW, sg * HW, NA_TERRA);
     bx(0, L, H(ROOF_Y), H(ROOF_Y + 0.05), sg * PW, sg * HW, ROOF);
     bx(0, L, H(ROOF_Y), H(TOP - 0.9), sg * (HW - 0.3), sg * HW, NA_PLASTER);
     // the skylight's curb along the passage
     bx(0, L, H(ROOF_Y - 0.1), H(ROOF_Y + 0.3), sg * PW, sg * (PW + 0.35), NA_TERRA_DARK);
     // rooftop units back from the streets
     bx(30 + sg * 12, 34 + sg * 12, H(ROOF_Y), H(ROOF_Y + 1.4), sg * 5.5, sg * 8, [0.6, 0.61, 0.61]);
-  }
-
-  // the floor: red square tiles set in black, a row every 0.6 m following the ground (and a little out of each end)
-  const TL = 0.6, TN = 8, tw = (2 * PW) / TN;
-  const flat = (ua, ub, va, vb, yy, col) => B.quad(B.stone, W3(ua, yy, va), W3(ua, yy, vb), W3(ub, yy, vb), W3(ub, yy, va), col);
-  for (let u = -0.6; u < L + 0.6; u += TL) {
-    const y = floorAt(u + TL / 2);
-    flat(u, u + TL, -PW, PW, y, NA_JOINT);
-    for (let k = 0; k < TN; k++) flat(u + 0.035, u + TL - 0.035, -PW + k * tw + 0.035, -PW + (k + 1) * tw - 0.035, y + 0.012, NA_TILE);
   }
 
   // a box between two points in the (v, y) plane at u, w along u, t thick (a rafter or a bar)
@@ -2172,114 +2161,86 @@ function nickelsArcade(B, T) {
     bx(a0 - 0.1, a1 + 0.1, H(8.45), H(9.0), -0.25, 0.25, NA_TERRA_DARK);
   }
 
-  // the shopfronts down each side, in bays of about 4.2 m between terra cotta piers, and the office windows over them
-  const sections = [[0.6, 7.3 - 0.45], [7.3 + 0.45, L - 26.7 - 0.45], [L - 26.7 + 0.45, L - 0.6]];
-  for (const sg of [-1, 1]) {
-    const v = (d) => sg * (PW - d);
-    for (const [si, [s0, s1]] of sections.entries()) {
-      const face = si === 2 ? NA_TERRA : NA_PLASTER;
-      // the gallery's wall over the shops, and its cornices
-      bx(s0 - 0.3, s1 + 0.3, H(5.2), H(EAVE), v(0), v(0.02), face);
-      bx(s0 - 0.3, s1 + 0.3, H(5.15), H(5.5), v(0), v(0.3), NA_TERRA_DARK);
-      bx(s0 - 0.3, s1 + 0.3, H(9.0), H(9.4), v(0), v(0.38), NA_TERRA_DARK);
-      const nb = Math.max(1, Math.round((s1 - s0) / 4.2)), w = (s1 - s0) / nb;
-      for (let k = 0; k <= nb; k++) bx(s0 + k * w - 0.2, s0 + k * w + 0.2, floorAt(s0 + k * w) - 0.1, H(9.0), v(0), v(0.2), NA_TERRA);
-      for (let k = 0; k < nb; k++) {
-        const u0 = s0 + k * w + 0.2, u1 = u0 + w - 0.4, c = (u0 + u1) / 2, f = floorAt(c);
-        const left = (k + (sg > 0 ? 1 : 0) + si) % 2 === 0, door = left ? [u0 + 0.1, u0 + 1.15] : [u1 - 1.15, u1 - 0.1];
-        const g0 = left ? door[1] + 0.06 : u0 + 0.05, g1 = left ? u1 - 0.05 : door[0] - 0.06;
-        // a dark-painted wooden front: bulkhead, display glass, the door, the transom lights, a fascia and the mezzanine
-        bx(u0, u1, f - 0.06, H(5.2), v(0), v(0.02), NA_WOOD);
-        bx(g0, g1, f - 0.06, f + 0.5, v(0), v(0.16), NA_WOOD);
-        bx(g0, g1, f + 0.5, f + 2.7, v(0.1), v(0.12), NA_SHOP, B.glass);
-        bx(door[0], door[1], f, f + 2.25, v(0.04), v(0.06), [0.25, 0.22, 0.18], B.glass);
-        for (const ue of [door[0] - 0.06, door[1]]) bx(ue, ue + 0.06, f, f + 2.7, v(0), v(0.14), NA_WOOD);
-        bx(door[0], door[1], f + 2.25, f + 2.32, v(0), v(0.14), NA_WOOD);
-        bx(u0, u1, f + 2.7, f + 2.82, v(0), v(0.16), NA_WOOD);
-        bx(u0, u1, f + 2.82, f + 3.4, v(0.1), v(0.12), [0.62, 0.6, 0.5], B.glass);
-        for (let t = u0 + 0.45; t < u1 - 0.2; t += 0.45) bx(t - 0.02, t + 0.02, f + 2.82, f + 3.4, v(0.1), v(0.15), NA_WOOD);
-        bx(u0, u1, f + 3.4, f + 3.95, v(0), v(0.22), NA_WOOD);
-        bx(u0, u1, f + 3.95, H(4.95), v(0.1), v(0.12), NA_OFFICE, B.glass);
-        for (const t of [u0 + (u1 - u0) / 3, u0 + (2 * (u1 - u0)) / 3]) bx(t - 0.04, t + 0.04, f + 3.95, H(4.95), v(0.1), v(0.16), NA_WOOD);
-        bx(u0, u1, H(4.95), H(5.15), v(0), v(0.18), NA_WOOD);
-        // two office windows above, a sash bar and a stone sill each
-        for (const o of [-0.25, 0.25]) {
-          const wc = c + o * (u1 - u0), a = wc - 0.6, b = wc + 0.6;
-          bx(a, b, H(6.0), H(8.3), v(0.0), v(0.03), NA_OFFICE, B.glass);
-          bx(a - 0.06, b + 0.06, H(5.9), H(6.0), v(0), v(0.12), NA_TERRA_DARK);
-          bx(a - 0.06, b + 0.06, H(8.3), H(8.4), v(0), v(0.08), NA_WOOD);
-          for (const e of [a - 0.06, b]) bx(e, e + 0.06, H(6.0), H(8.3), v(0), v(0.08), NA_WOOD);
-          bx(a, b, H(7.12), H(7.18), v(0), v(0.06), NA_WOOD);
-        }
-      }
-    }
-  }
-  // lamps hung down the middle on rods from the ridge
-  for (let u = 4; u < L - 2; u += 6.5) {
-    if (arches.some((a) => Math.abs(a - u) < 1.2)) continue;
-    bx(u - 0.02, u + 0.02, H(7.7), H(RIDGE - 0.1), -0.02, 0.02, NA_IRON);
-    bx(u - 0.2, u + 0.2, H(7.2), H(7.7), -0.2, 0.2, [1, 0.86, 0.62], B.glass);
-    bx(u - 0.26, u + 0.26, H(7.65), H(7.75), -0.26, 0.26, NA_IRON);
-  }
+  const D = shopBuilder();
+  const gallery = arcadeGallery(B, D, group, {
+    L, PW, H, floorAt, bx, W3, arches, ridge: RIDGE, eave: EAVE, spacing: du
+  });
 
-  // State St: buff terra cotta in three bays, giant pilasters, the round-arched portico in the middle, a cornice and
-  // a raised parapet over the arch (no lettering)
+  // State Street has a tall, square-headed portico. Keep the inner
+  // columns to either side of the walk, with a recessed return and
+  // panelled soffit between the wings.
   const fe = (u0, u1, y0, y1, v0, v1, col, m) => bx(L + u0, L + u1, y0, y1, v0, v1, col, m);
-  fe(-0.02, 0.02, gE - 0.5, H(11.75), -HW, -2.5, NA_TERRA);
-  fe(-0.02, 0.02, gE - 0.5, H(11.75), 2.5, HW, NA_TERRA);
-  archFill(L - 0.6, L + 0.02, 2.5, 2.5, H(5.6), H(11.75), NA_TERRA, B.stone, 0.4, NA_TERRA_DARK, [L, L + 0.18]);
-  fe(0, 0.3, H(7.85), H(8.6), -0.3, 0.3, NA_TERRA_DARK); // the keystone
-  // a fanlight in the arch's head over an iron transom bar
-  {
-    const f = soffit(2.5, 2.5, H(5.6)), N = 16;
-    fe(-0.3, -0.18, H(5.5), H(5.68), -2.5, 2.5, NA_IRON);
-    for (let k = 0; k < N; k++) {
-      const va = -2.5 + (5 * k) / N, vb = va + 5 / N;
-      fe(-0.28, -0.26, H(5.68), f((va + vb) / 2), va, vb, [0.55, 0.6, 0.62], B.aoGlass);
-    }
-    for (const vv of [-1.25, 0, 1.25]) fe(-0.3, -0.24, H(5.68), f(vv), vv - 0.03, vv + 0.03, NA_IRON);
-  }
+  fe(-1.95, .01, H(10.08), H(11.75), -HW, HW, NA_TERRA);
+  fe(-1.93, .22, H(9.85), H(10.15), -5.28, 5.28, NA_TERRA_DARK);
+  for (let v = -5.1; v <= 5.2; v += .76) fe(-1.91, .16, H(9.77), H(9.88), v, v + .092, NA_TERRA);
+  for (let v = -9.75; v < 9.8; v += .54) fe(.41, .72, H(11.06), H(11.34), v, v + .27, NA_TERRA);
   for (const sg of [-1, 1]) {
-    // giant pilasters either side of the arch and at the corners, base blocks and capitals
-    for (const [a, b] of [[2.5, 3.5], [HW - 0.8, HW]]) {
-      fe(0, 0.4, gE - 0.4, H(10.5), sg * a, sg * b, NA_TERRA);
-      fe(0, 0.5, gE - 0.4, H(0.9), sg * (a - 0.08), sg * (b + 0.08), NA_TERRA_DARK);
-      fe(0, 0.55, H(10.2), H(10.6), sg * (a - 0.1), sg * (b + 0.1), NA_TERRA_DARK);
+    const v = t => sg * t;
+    fe(-1.82, -.94, gE - .3, H(10.55), v(PW), v(5.14), NA_TERRA);
+    fe(-1.8, .018, H(3.4), H(10.59), v(5.12), sg * HW, NA_TERRA);
+    fe(-1.78, .04, gE - .3, H(3.45), v(HW - .97), sg * HW, NA_TERRA);
+    fe(-1.71, .03, gE - .3, H(3.45), v(4.72), v(5.48), NA_TERRA);
+    // Recessed sidelight behind the columns and its bronze door.
+    fe(-.96, -.87, gE, H(6.55), v(2.95), v(4.48), NA_WOOD, D.room);
+    for (const [lo, hi] of [[.33, 2.57], [3.02, 4.86], [5, 6.4]]) {
+      fe(-.87, -.842, H(lo), H(hi), v(3.04), v(4.39), NA_OFFICE, B.aoGlass);
+      fe(-.84, -.782, H(lo), H(hi), v(3.69), v(3.76), NA_WOOD, D.room);
     }
-    // the flanking bay: shop window and transom, a panel, then the second- and third-floor windows in threes
-    const v0 = sg * 3.6, v1 = sg * (HW - 0.9), vm = (v0 + v1) / 2, hw = Math.abs(v1 - v0) / 2;
+    fe(-.97, .54, gE - .27, floorAt(L), v(2.21), v(5.15), NA_TERRA_DARK);
+    // Stepped plinths, capitals and small brackets cast their own shadows.
+    for (const [a, b] of [[2.27, 2.97], [4.57, 5.42], [HW - .94, HW]]) {
+      fe(-.96, .27, gE - .4, H(10), v(a), v(b), NA_TERRA);
+      fe(-1.03, .41, gE - .4, H(.94), v(a - .07), v(b + .07), NA_TERRA_DARK);
+      for (const mid of [.33, 1.0, 1.19, 9.66, 9.91]) {
+        fe(-1.05, .447, H(mid), H(mid + .12), v(a - .08), v(b + .08), NA_TERRA);
+      }
+      fe(-1.04, .376, H(9.3), H(9.67), v(a - .038), v(b + .038), NA_TERRA_DARK);
+      for (const x of [a + .056, b - .056]) {
+        fe(.264, .313, H(1.2), H(9.34), v(x - .028), v(x + .028), NA_TERRA_DARK);
+        fe(.273, .415, H(8.85), H(9.56), v(x - .067), v(x + .067), NA_TERRA);
+        fe(.39, .48, H(9.27), H(9.46), v(x - .087), v(x + .087), NA_TERRA_DARK);
+      }
+      fe(.276, .378, H(8.54), H(9.41), v(a + .17), v(b - .17), NA_TERRA);
+    }
+    const v0 = v(5.4), v1 = v(HW - .9), vm = (v0 + v1) / 2, hw = Math.abs(v1 - v0) / 2;
     const gs = gAt(L + 1.5, vm);
-    fe(0, 0.16, gs - 0.3, gs + 0.5, v0, v1, NA_TERRA_DARK);
-    fe(0.04, 0.06, gs + 0.5, H(3.4), v0, v1, NA_SHOP, B.glass);
-    for (const t of [-hw / 3, hw / 3]) fe(0.04, 0.12, gs + 0.5, H(3.4), vm + t - 0.04, vm + t + 0.04, NA_WOOD);
-    fe(0, 0.14, H(3.4), H(3.55), v0, v1, NA_WOOD);
-    fe(0.04, 0.06, H(3.55), H(4.5), v0, v1, [0.62, 0.6, 0.5], B.glass);
-    for (let t = -hw + 0.5; t < hw - 0.2; t += 0.5) fe(0.04, 0.1, H(3.55), H(4.5), vm + t - 0.02, vm + t + 0.02, NA_WOOD);
-    fe(0, 0.2, H(4.5), H(4.7), v0, v1, NA_TERRA_DARK);
-    fe(0, 0.12, H(4.9), H(5.6), vm - hw + 0.3, vm + hw - 0.3, NA_TERRA_DARK);
-    const [x, z] = P(L + .12, vm);
-    B.signBands.push({ x, y: H(5.25), z, nx: F.tx, nz: F.tz, width: 2 * hw - .8, height: .59, light: true });
-    for (const [y0, y1] of [[6.0, 8.3], [8.9, 10.0]]) {
-      fe(-0.2, -0.18, H(y0), H(y1), vm - hw + 0.25, vm + hw - 0.25, NA_OFFICE, B.aoGlass);
-      for (const t of [-hw + 0.25, -hw / 3, hw / 3, hw - 0.25]) fe(-0.2, 0.02, H(y0), H(y1), vm + t - 0.18, vm + t + 0.18, NA_TERRA);
-      fe(-0.2, 0.12, H(y0 - 0.15), H(y0), vm - hw + 0.1, vm + hw - 0.1, NA_TERRA_DARK);
-      fe(-0.2, 0.02, H(y1), H(y1 + 0.15), vm - hw + 0.25, vm + hw - 0.25, NA_TERRA);
+    fe(0, .16, gs - .3, gs + .5, v0, v1, NA_TERRA_DARK);
+    gallery.endWindow(1, vm, gs, H(3.4), 2 * hw, sg < 0 ? 'coffee' : 'tailor');
+    for (const t of [-hw / 3, hw / 3]) fe(.04, .12, gs + .5, H(3.4), vm + t - .04, vm + t + .04, NA_WOOD);
+    fe(.025, .18, H(3.37), H(3.57), v0, v1, NA_WOOD);
+    fe(.025, .215, H(3.61), H(4.48), v0, v1, NA_TERRA_DARK);
+    fe(.02, .26, H(4.46), H(4.62), v0, v1, NA_TERRA);
+    const [x, z] = P(L + .22, vm);
+    B.signBands.push({ x, y: H(4.02), z, nx: F.tx, nz: F.tz, width: 2 * hw - .16, height: .62, light: true });
+    for (const [lo, hi] of [[4.78, 6.72], [8.02, 9.87]]) {
+      fe(.035, .056, H(lo), H(hi), v0, v1, NA_OFFICE, B.aoGlass);
+      for (const t of [-hw, -hw / 3, hw / 3, hw]) fe(.04, .132, H(lo), H(hi), vm + t - .051, vm + t + .051, NA_WOOD);
+      fe(.04, .119, H(hi - .65), H(hi - .575), v0, v1, NA_WOOD);
+      fe(.016, .27, H(lo - .146), H(lo), v0, v1, NA_TERRA_DARK);
+      fe(.016, .145, H(hi), H(hi + .095), v0, v1, NA_TERRA);
     }
+    fe(.02, .147, H(7.05), H(7.68), vm - 1.08, vm + 1.08, NA_TERRA_DARK);
+    fe(.14, .176, H(7.13), H(7.62), vm - .99, vm + .99, NA_TERRA);
+    for (const t of [-1.31, 1.31]) fe(.058, .264, H(7), H(7.91), vm + t - .18, vm + t + .18, NA_TERRA);
   }
-  // the entablature, cornice and parapet over all three bays, raised over the arch
-  fe(0, 0.45, H(10.6), H(11.3), -HW, HW, NA_TERRA);
-  fe(0, 0.75, H(11.3), H(11.55), -HW - 0.1, HW + 0.1, NA_TERRA_DARK);
-  fe(-0.3, 0.3, H(11.55), H(TOP), -HW, HW, NA_TERRA);
-  fe(-0.3, 0.35, H(TOP), H(TOP + 0.12), -HW, HW, NA_TERRA_DARK);
-  fe(-0.3, 0.3, H(TOP), H(13.1), -3.5, 3.5, NA_TERRA);
-  fe(-0.32, 0.36, H(13.1), H(13.25), -3.6, 3.6, NA_TERRA_DARK);
-  fe(0.3, 0.36, H(11.8), H(12.9), -2.9, 2.9, NA_TERRA_DARK);
-
+  // The two raised pediments are over the office bays.
+  fe(0, .45, H(10.6), H(11.3), -HW, HW, NA_TERRA);
+  fe(0, .75, H(11.3), H(11.55), -HW - .1, HW + .1, NA_TERRA_DARK);
+  fe(-.3, .3, H(11.55), H(TOP), -HW, HW, NA_TERRA);
+  fe(-.3, .35, H(TOP), H(TOP + .12), -HW, HW, NA_TERRA_DARK);
+  for (const v of [-7.31, 7.31]) {
+    fe(-.27, .355, H(TOP - .33), H(TOP + .28), v - 1.93, v + 1.93, NA_TERRA);
+    for (const sg of [-1, 1]) beam(L + .25, v, H(TOP + .71), v + sg * 1.88, H(TOP + .21), .44, .146, NA_TERRA_DARK);
+    B.tri(B.stone, W3(L + .27, H(TOP + .19), v - 1.82), W3(L + .27, H(TOP + .19), v + 1.82), W3(L + .27, H(TOP + .71), v), NA_TERRA);
+  }
   // Maynard: yellow brick, terra cotta trim, a lower round arch into the vestibule, shop windows either side, two rows
   // of paired windows, a terra cotta cornice
   const fw = (u0, u1, y0, y1, v0, v1, col, m) => bx(-u1, -u0, y0, y1, v0, v1, col, m);
-  fw(-0.02, 0.02, gW - 0.5, H(TOP - 0.3), -HW, -2.4, NA_BRICK, B.brick);
-  fw(-0.02, 0.02, gW - 0.5, H(TOP - 0.3), 2.4, HW, NA_BRICK, B.brick);
+  for (const sg of [-1, 1]) {
+    fw(-.06, .02, H(3.3), H(TOP - .3), sg * HW, sg * PW, NA_BRICK, B.brick);
+    fw(-1.72, .02, gW - .5, H(3.3), sg * 3.6, sg * PW, NA_BRICK, B.brick);
+    fw(-1.72, .02, gW - .5, H(3.3), sg * HW, sg * (HW - .8), NA_BRICK, B.brick);
+  }
   archFill(-0.02, 0.5, 2.4, 2.4, H(3.6), H(TOP - 0.3), NA_BRICK, B.brick, 0.35, NA_TERRA, [-0.15, 0]);
   fw(0, 0.22, H(5.65), H(6.3), -0.28, 0.28, NA_TERRA_DARK);
   for (const sg of [-1, 1]) {
@@ -2287,18 +2248,19 @@ function nickelsArcade(B, T) {
     const v0 = sg * 3.6, v1 = sg * (HW - 0.8), vm = (v0 + v1) / 2, hw = Math.abs(v1 - v0) / 2;
     const gs = gAt(-1.5, vm);
     fw(0, 0.14, gs - 0.3, gs + 0.5, v0, v1, NA_TERRA_DARK);
-    fw(0.03, 0.05, gs + 0.5, H(3.3), v0, v1, NA_SHOP, B.glass);
+    gallery.endWindow(-1, vm, gs, H(3.3), 2 * hw, sg < 0 ? 'barber' : 'cabinet');
+    for (const t of [-hw / 3, hw / 3]) fw(.04, .12, gs + .5, H(3.3), vm + t - .04, vm + t + .04, NA_WOOD);
     fw(0, 0.12, H(3.3), H(3.5), v0 - sg * 0.1, v1 + sg * 0.1, NA_TERRA);
     const [x, z] = P(-.02, vm);
     B.signBands.push({ x, y: H(4.14), z, nx: -F.tx, nz: -F.tz, width: 2 * hw - .24, height: .63, light: true });
     for (const [y0, y1] of [[5.0, 7.3], [8.1, 10.0]]) {
       for (const o of [-0.5, 0.5]) {
         const c = vm + o * hw, a = c - 0.75, b = c + 0.75;
-        fw(-0.18, -0.16, H(y0), H(y1), a, b, NA_OFFICE, B.aoGlass);
+        fw(.028, .045, H(y0), H(y1), a, b, NA_OFFICE, B.aoGlass);
         fw(-0.18, 0.12, H(y0 - 0.15), H(y0), a - 0.1, b + 0.1, NA_TERRA);
-        fw(-0.18, 0.06, H(y1), H(y1 + 0.25), a - 0.15, b + 0.15, NA_TERRA);
-        for (const e of [a - 0.15, b]) fw(-0.18, 0.0, H(y0), H(y1), e, e + 0.15, NA_BRICK, B.brick);
-        fw(-0.16, -0.12, H(y0 + (y1 - y0) * 0.55), H(y0 + (y1 - y0) * 0.55 + 0.05), a, b, NA_WOOD);
+        fw(.025, .106, H(y1), H(y1 + 0.25), a - 0.15, b + 0.15, NA_TERRA);
+        for (const e of [a - 0.15, b]) fw(.025, .10, H(y0), H(y1), e, e + 0.15, NA_BRICK, B.brick);
+        fw(.05, .075, H(y0 + (y1 - y0) * 0.55), H(y0 + (y1 - y0) * 0.55 + 0.05), a, b, NA_WOOD);
       }
     }
   }
@@ -2306,6 +2268,19 @@ function nickelsArcade(B, T) {
   fw(0, 0.1, gW - 0.5, H(TOP - 0.3), HW - 0.5, HW, NA_BRICK, B.brick);
   fw(0, 0.4, H(10.6), H(10.9), -HW - 0.05, HW + 0.05, NA_TERRA);
   fw(-0.3, 0.3, H(TOP - 0.3), H(TOP - 0.15), -HW, HW, NA_TERRA_DARK);
+
+  gallery.build();
+  const start = group.children.length;
+  // Snow cover is applied to whole materials. Sheltering these
+  // displays must leave other landmarks' outdoor fixtures alone.
+  const room = roomMaterial(), lit = lampMaterial();
+  room.userData.snow = lit.userData.snow = 0;
+  shopMeshes(D, group, 'Nickels', false, { ...shopMats(), room, lit });
+  // A roof only. The passage has no door or interior camera transition.
+  B.covered.push({ ring: [...P(0, -HW), ...P(L, -HW), ...P(L, HW), ...P(0, HW)],
+    floor: gMin, ceil: H(ROOF_Y) });
+  // Cull the display contents on their own, including on the phone.
+  for (const mesh of group.children.slice(start)) mesh.userData.cullDistance = 255;
 
   // colliders: the two ranges (to their shopfronts' faces), the arches' piers, and the roof over the gallery
   const poly = (u0, u1, v0, v1, y0, y1) => {
@@ -3910,8 +3885,7 @@ function shopMats() {
 
 // The corner shops' channels as meshes into `group` (all but the landmarks' own: masonry and glass are drawn here too
 // when `all`), each named `prefix` and its part
-function shopMeshes(B, group, prefix, all = false) {
-  const M = shopMats();
+function shopMeshes(B, group, prefix, all = false, M = shopMats()) {
   const mesh = (m, mat, name, shadow = true) => {
     if (!m.pos.length) return null;
     const geo = new THREE.BufferGeometry();
@@ -3979,7 +3953,7 @@ function shopMeshes(B, group, prefix, all = false) {
 // Their walls, floors, steps and roofs are colliders of the model's own; the places to sit inside are seats.js's.
 // rooms and doors are what the camera (cameras.js keepIndoors) and this file's update need; the rest is the model's.
 const NEAR_IN = 30, NEAR_OUT = 42, DOOR_REACH = 2.4, DOOR_OPEN = 1.5;
-function buildWalkIns(group, specs = []) {
+function buildWalkIns(group, specs = [], covered = []) {
   const built = (draw, name) => {
     const B = shopBuilder(), T = tools(B), g = new THREE.Group();
     draw(B, T, g);
@@ -4173,7 +4147,8 @@ function buildWalkIns(group, specs = []) {
   // as the lines it lies inside of, { planes: [[nx, nz, d]] (inside where nx x + nz z <= d), y0, y1 }
   function shelters() {
     const out = [];
-    for (const s of shops) for (const r of s.sp.awnings || s.sp.rooms) {
+    const roofs = shops.flatMap(s => s.sp.awnings || s.sp.rooms);
+    for (const r of roofs.concat(covered)) {
       const pts = [];
       for (let i = 0; i < r.ring.length; i += 2) pts.push([r.ring[i], r.ring[i + 1]]);
       pts.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
@@ -4226,11 +4201,12 @@ function buildWalkIns(group, specs = []) {
   return { update, top, roomAt, keepIndoors, followDoor, shelters, entrances, count: shops.length };
 }
 
-function buildMoreLandmarks(group, colliders, seats = [], walkIns = [], signBands = []) {
+function buildMoreLandmarks(group, colliders, seats = [], walkIns = [], signBands = [], covered = []) {
   const B = shopBuilder(), T = tools(B), built = [];
   B.seats = seats;
   B.walkIns = walkIns;
   B.signBands = signBands;
+  B.covered = covered;
   B.knocks = [];
   B.pave = [];
   for (const [name, make] of MODELS) {

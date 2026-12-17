@@ -1103,7 +1103,9 @@ body[data-mode='helicopter'] .gauge-alt {
   overflow: hidden;
 }
 
-/* A car's nitrous: its name and what's left in the bottle, lit while it's open */
+/* Nitrous while driving, stamina on foot. */
+body[data-mode='person'] #hud-bottle,
+body:not([data-mode='person']) #hud-stamina { display: none; }
 .gauge-nos {
   display: flex;
   align-items: center;
@@ -1698,6 +1700,9 @@ body.touch-enabled .hud-bottom-right { display: none; }
 }
 .touch-actions:has([data-touch-action="boost"]:not([hidden])) [data-touch-action] { order: 1; }
 .touch-action[data-touch-action="boost"] { position: relative; font-size: 15px; }
+.touch-action[data-touch-action="boost"][aria-label="Release"] { font-size: 12px; }
+.touch-action[aria-label="Release"]::after,
+.touch-action[aria-label="Run"]::after,
 .touch-action[aria-label="NOS"]::after {
   content: "";
   position: absolute;
