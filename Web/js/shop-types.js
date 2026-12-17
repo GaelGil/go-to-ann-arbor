@@ -275,7 +275,26 @@ export function shopWallRow(a, b, record = null, polygon = null, front = null) {
   const cols = Math.min(bays, SHOP_BAY_COLS);
   const data = shopBayMap.image.data;
   const ground = record?.ground ?? 0;
-  if (!found.length && !front) {
+  // Lamp: a short wall with no sign of its own, at a building's cut-off corner (the entrance of a corner shop: Big City
+  // Small World Bakery's at Miller and Spring), is the business's whose sign hangs on the wall beside it, so its door
+  // and glass are that shop's, lit as it is, rather than a dark nameless front beside a lit one
+  let borrowed = -1;
+  if (!found.length && !front && record?.storefronts && W < 5) {
+    const mx = (a.x + b.x) / 2, mz = (a.y + b.y) / 2;
+    let best = 7 * 7;
+    for (let cx = Math.floor((mx - 7) / CELL); cx <= Math.floor((mx + 7) / CELL); cx++) {
+      for (let cz = Math.floor((mz - 7) / CELL); cz <= Math.floor((mz + 7) / CELL); cz++) {
+        for (const i of state.grid.get(cx + ',' + cz) || []) {
+          if (!state.types[i]) continue;
+          const rx = list[i * 7] - mx, rz = list[i * 7 + 1] - mz, d2 = rx * rx + rz * rz;
+          // (a sign facing much the way this wall does, on the wall round the corner, not one on the building's back)
+          const deg = (list[i * 7 + 2] * Math.PI) / 180;
+          if (d2 < best && Math.sin(deg) * nx + Math.cos(deg) * nz > 0.2) { best = d2; borrowed = i; }
+        }
+      }
+    }
+  }
+  if (!found.length && !front && borrowed < 0) {
     if (!record?.storefronts || record.frontsOnly || ground - record.minGround < .15) return 0;
     const drops = bayDrops(a, ux, uz, width, cols, ground);
     if (!drops.some(d => d >= 3)) return 0;
@@ -347,6 +366,7 @@ export function shopWallRow(a, b, record = null, polygon = null, front = null) {
     if (i < 0) {
       own = 0;
       if (anchor >= 0) i = anchor;
+      if (borrowed >= 0) i = borrowed;
       // nobody's: the business a bay away (a supermarket's reaches two)
       for (let r = 1; r <= 2 && i < 0; r++) {
         for (const o of [c - r, c + r]) {
