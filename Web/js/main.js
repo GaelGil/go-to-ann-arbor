@@ -560,7 +560,7 @@ async function initApp() {
       && (c.minY ?? 0) - groundHeight((c.minX + c.maxX) * 0.5, (c.minZ + c.maxZ) * 0.5) < 3.5)
   ], details.made.signalIntersections, await closuresReady, await busFeeds)), { inputs: [heights, grid, outskirtsPart, landmarks, blocks, details, seatingPart, polesPart, busFeeds, rackData], from: [CITY_MAP, 'data/city-closures.json', 'js/pedestrian-system.js', 'js/pedestrians.js',
     'js/traffic.js', 'js/car-horn.js', 'js/car-shade.js', 'js/axle-contact.js', 'js/traffic-controls.js', 'js/ped-signals.js', 'js/bus-bays.js', 'js/bus-sites.js', 'js/transit-shelter.js', 'js/shelter-locations.js',
-    'js/shelter-display.js', 'js/transit-prints.js', 'js/shelter-model.js', 'js/shelter-finish.js', 'js/rack-layout.js', 'js/theride.js', 'js/stop-routes.js', 'js/stop-sign.js', 'js/stop-art.js', 'js/metalwork.js', ...busFiles, 'js/bus-people.js', 'js/crowd-props.js', 'js/dog-stride.js', 'js/dog-model.js', 'js/dog-walking.js', 'js/pedestrian-routes.js', 'js/road-network.js', 'js/curb-parking.js'] });
+    'js/shelter-display.js', 'js/transit-prints.js', 'js/shelter-model.js', 'js/shelter-finish.js', 'js/rack-layout.js', 'js/theride.js', 'js/stop-routes.js', 'js/stop-sign.js', 'js/stop-art.js', 'js/metalwork.js', ...busFiles, 'js/bus-people.js', 'js/crowd-props.js', 'js/dog-stride.js', 'js/dog-model.js', 'js/dog-walking.js', 'js/pedestrian-routes.js', 'js/road-network.js', 'js/curb-parking.js', 'js/street-plan.js', 'js/street-sites.js'] });
   const trafficSystem = traffic.made;
   const busBays = trafficSystem.network.busBays;
   const laneWear = createLaneWear(trafficSystem.network);
@@ -595,11 +595,11 @@ async function initApp() {
       o.geometry.boundingSphere.radius += 16;
     });
     return made;
-  }, { cull: setupSceneCulling, still: true }), { inputs: [heights, traffic, humpsPart], from: [CITY_MAP, 'js/road-network.js', 'js/road-paint.js', 'js/reflected-paint.js', 'js/curb-parking.js'] });
+  }, { cull: setupSceneCulling, still: true }), { inputs: [heights, traffic, humpsPart], from: [CITY_MAP, 'js/road-network.js', 'js/road-paint.js', 'js/street-plan.js', 'js/street-sites.js', 'js/reflected-paint.js', 'js/curb-parking.js'] });
   const mirrorPaint = createMirrorPaint(roadPaint.made);
   markInit('roadPaint');
   // the protected bike lanes' flex posts and curbs, the boardwalks and steps, and the BIKE ROUTE signs (bike-routes.js)
-  const bikeRoutesPart = await live.keep('bikeRoutes', () => cityPart((g) => buildBikeRoutes(g, traffic.made.network), { cull: setupSceneCulling, still: true }), { inputs: [heights, traffic], from: [CITY_MAP, 'js/bike-routes.js', 'js/gallup-docks.js', 'js/timber.js'] });
+  const bikeRoutesPart = await live.keep('bikeRoutes', () => cityPart((g) => buildBikeRoutes(g, traffic.made.network), { cull: setupSceneCulling, still: true }), { inputs: [heights, traffic], from: [CITY_MAP, 'js/bike-routes.js', 'js/street-edges.js', 'js/street-plan.js', 'js/street-sites.js', 'js/gallup-docks.js', 'js/timber.js'] });
   // Traffic lights and stop & yield signs where the road network put them (traffic-controls.js)
   const controlsPart = live.keep('trafficControls', () => cityPart((g) => buildTrafficControls(g, traffic.made.network), { cull: setupSceneCulling, still: true }), { inputs: [heights, traffic, details], from: ['js/traffic-controls.js'] });
   // the crosswalks between junctions, with their flashing beacons and hybrid beacons where the map has them
@@ -663,8 +663,8 @@ async function initApp() {
   const snowBanksPart = live.keep('snowBanks', () => cityPart((g) => buildSnowBanks(g)), { inputs: [heights], from: ['js/snow-banks.js'] });
   const snowBanks = snowBanksPart.made;
   // Cars parked in the lots and along the main streets downtown, solid to the player (parked-cars.js)
-  const parkedPart = live.keep('parkedCars', () => cityPart((g) => buildParkedCars(g, railways.nearTrack, [...parkingPart.made.stalls, ...pumpSpots(gasStations), ...ARGUS_STALLS], (x, z) => truckRigs.keepOut(x, z) || specials.keepOut(x, z) || snowBanks.keepOut(x, z) || humpsPart.made.keepOut(x, z), truckRigs.pickupSpots,
-    (x, z) => controllerManager.solidAt(x, groundHeight(x, z) + 1, z), busBays)), { inputs: [heights, traffic, parkingPart, rigsPart, specialsPart, snowBanksPart, humpsPart], from: ['js/parked-cars.js', 'js/car-shade.js', 'js/axle-contact.js', 'js/curb-parking.js', 'js/railways.js', 'js/gas-stations.js', 'js/more-landmarks.js', 'data/curb-cuts.bin.gz'] });
+  const parkedPart = live.keep('parkedCars', () => cityPart((g) => buildParkedCars(g, railways.nearTrack, [...parkingPart.made.stalls, ...pumpSpots(gasStations), ...ARGUS_STALLS], (x, z) => truckRigs.keepOut(x, z) || specials.keepOut(x, z) || snowBanks.keepOut(x, z) || humpsPart.made.keepOut(x, z) || bikeRoutesPart.made.keepOut(x, z), truckRigs.pickupSpots,
+    (x, z) => controllerManager.solidAt(x, groundHeight(x, z) + 1, z), busBays)), { inputs: [heights, traffic, parkingPart, rigsPart, specialsPart, snowBanksPart, humpsPart, bikeRoutesPart], from: ['js/parked-cars.js', 'js/car-shade.js', 'js/axle-contact.js', 'js/curb-parking.js', 'js/railways.js', 'js/gas-stations.js', 'js/more-landmarks.js', 'data/curb-cuts.bin.gz'] });
   const parkedCars = parkedPart.made;
   // Kayaks pulled up on the river's banks at the parks, to get into there (kayak-launches.js)
   const launchesPart = live.keep('kayakLaunches', () => cityPart((g) => buildKayakLaunches(g), { cull: setupSceneCulling }), { inputs: [heights], from: ['js/kayak-launches.js'] });
@@ -855,7 +855,7 @@ async function initApp() {
     ...boarding.placed, ...boarding.sites.map(p => ({ x: p.x, z: p.z, r: 2.45 })),
     ...(details.made.obstacles || []), ...(controlsPart.made.obstacles || []), ...(pedSignalsPart.made.obstacles || []),
     ...(seatingPart.made.obstacles || []), ...(cartsPart.made.obstacles || [])], trees: details.made.streetTrees || [] }), { cull: setupSceneCulling }),
-  { inputs: [heights, grid, details, traffic, cartsPart], from: ['js/parking-meters.js', 'js/scene-culling.js', 'js/curb-parking.js'] });
+  { inputs: [heights, grid, details, traffic, cartsPart], from: ['js/parking-meters.js', 'js/scene-culling.js', 'js/curb-parking.js', 'js/street-plan.js', 'js/street-sites.js'] });
   log(`[meters] ${metersPart.made.kiosks} pay stations and ${metersPart.made.meters} single meters along ${metersPart.made.runs} metered block faces`);
   for (const o of metersPart.made.obstacles || []) allColliders.push(obstacleBox(o));
   // the utility poles: solid, knocked over by a fast car (utility-poles.js), falling the way it was going, or the

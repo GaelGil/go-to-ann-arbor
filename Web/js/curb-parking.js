@@ -1,4 +1,5 @@
 import { GEO } from './city-geodata.js';
+import { streetEdges } from './street-plan.js';
 
 // Lamp: the parking lanes along a street's curbs, as the map has them (OpenStreetMap's parking:both / :left / :right;
 // untagged, only the metered streets downtown: tools' park_spec), each 2.4 m wide inside the curb. One answer for the
@@ -115,7 +116,9 @@ function curbStalls() {
           const lane = side > 0 ? park.right : park.left;
           if (!lane) continue;
           const nx = -tz * side, nz = tx * side, off = w / 2 - lane / 2;
-          stalls.push({ x: x0 + tx * s + nx * off, z: z0 + tz * s + nz * off, tx, tz, nx, nz, side, length: STALL, lane, marked: park.marked });
+          const x = x0 + tx * s + nx * off, z = z0 + tz * s + nz * off;
+          if (streetEdges.keepOut(x, z)) continue;
+          stalls.push({ x, z, tx, tz, nx, nz, side, length: STALL, lane, marked: park.marked });
         }
       }
       run += L;

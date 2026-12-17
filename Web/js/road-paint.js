@@ -8,6 +8,7 @@ import { bridgeDecks, groundHeight, drawOver } from './terrain.js';
 import { TIER, phoneCanvas, uploadOnce } from './device-tier.js';
 import { reflectedPaint } from './reflected-paint.js';
 import { frameAt } from './brick-streets.js';
+import { streetEdges } from './street-plan.js';
 
 // Road markings generated from the drivable road network (js/road-network.js), so the paint matches where traffic
 // actually drives and stops: dashed lane lines, double yellow centre lines on two-way roads (Lamp: not on residential
@@ -781,10 +782,19 @@ function buildRoadPaint(scene, network, sharedBuilder = null, humps = null) {
     }
   }
   const settled = settleCrosswalks(walks, islandsNear);
+  for (const [x, z, bx, bz, w] of streetEdges.outlines) strip(x, z, bx, bz, w, WHITE);
   for (const w of settled) {
     const { e, s, o0, o1 } = w;
-    if (humps?.raisedCrossing(e, s)) continue;
+    if (humps?.raisedCrossing(e, s) || streetEdges.replacesWalk(e, s)) continue;
     across(e, s, o0, o1, CROSSWALK - 0.3, WHITE, 1.2, 0.5);
+  }
+  // Stop the zebra at each edge of the island. The path between them
+  // stays at street level, with its own tactile panels.
+  for (const p of streetEdges.crossings) {
+    if (!p.lo) continue;
+    for (const [a, b] of [[p.lo, -p.width * .5], [p.width * .5, p.hi]]) {
+      strip(p.x - a * p.dz, p.z + a * p.dx, p.x - b * p.dz, p.z + b * p.dx, CROSSWALK - .3, WHITE, 1.2, .5);
+    }
   }
   if (!sharedBuilder) console.info(`[road paint] ${settled.length} crosswalks (${walks.length} before settling them with each other and the roundabouts)`);
 
@@ -912,6 +922,7 @@ function buildRoadPaint(scene, network, sharedBuilder = null, humps = null) {
   function paintLine(line) {
     const [A, B] = line.ends;
     const cuts = line.e.cls === 0 || line.e.freeway ? [] : overFreeway(A[0], A[1], B[0], B[1]);
+    if (!line.e.freeway) streetEdges.clearCrossingPaint(line, cuts);
     if (!cuts.length) {
       strip(...A, ...B, line.w, line.col, line.period, line.duty, line.phase, line.flow);
       return;
