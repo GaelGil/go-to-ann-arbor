@@ -72,8 +72,9 @@ const PARKS = (GEO.parks || []).map((p) => {
   }
   return { ring, x0, x1, z0, z1, quad: /Diag|Ingalls Mall|Law Quad|Liberty Plaza|Hanover Square/.test(p.name) };
 });
-function inPark(x, z) {
-  for (const p of PARKS) {
+export function inPark(x, z) {
+  for (let k = 0; k < PARKS.length; k++) {
+    const p = PARKS[k];
     if (x < p.x0 || x > p.x1 || z < p.z0 || z > p.z1 || p.quad) continue;
     let c = false;
     const r = p.ring;

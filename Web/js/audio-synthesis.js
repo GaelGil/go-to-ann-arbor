@@ -22,6 +22,43 @@ function randomSequence(seed) {
   };
 }
 
+// One short voiced puff through the changing resonances of an opening
+// muzzle. The uneven glottal pulses, growl and air share the same attack.
+// Rendered just twice, on demand. Breed and distance are applied on play.
+export function dogVoice(rate, seed) {
+  const random = randomSequence(seed);
+  const tau = Math.PI*2;
+  let y1 = 0, y2 = 0, y3 = 0, y4 = 0, y5 = 0, y6 = 0;
+  let cycle = 0, rasp = 0, prev = 0, flow = 0, pitch = 1, amplitude = 1;
+  const tune = seed & 1 ? 1.03 : .935;
+  const burst = seed & 1 ? .041 : .033;
+  return t => {
+    const open = (1 - Math.exp(-t*89))*Math.exp(-Math.max(0,t-.046)*9.3);
+    const freq = (128 + 146*open + 7*Math.sin(t*79))*tune*pitch;
+    cycle += freq/rate;
+    if (cycle >= 1) {
+      cycle -= 1;
+      pitch = .913 + .168*random();
+      amplitude = .72 + .28*random();
+    }
+    const hiss = random()*2 - 1;
+    rasp += (hiss-rasp)*.22;
+    const core = cycle < .55 ? amplitude*Math.sin(cycle*5.712)**2 : 0;
+    const puff = (core-flow)*18 + hiss*(.088 + .18*Math.exp(-t*32)) + .42*rasp;
+    flow = core;
+    const air = puff - prev;
+    prev = puff;
+    // Damped, broad peaks at the throat, open jaw and nose.
+    const a = puff + 1.946*Math.cos(tau*(364+292*open)/rate)*y1 - .947*y2;
+    const b = puff + 1.917*Math.cos(tau*(1080+355*open)/rate)*y3 - .919*y4;
+    const c = air + 1.867*Math.cos(tau*2870/rate)*y5 - .872*y6;
+    const pressure = .033*(a-y2) + .024*(b-y4) + .015*(c-y6);
+    y2=y1; y1=a; y4=y3; y3=b; y6=y5; y5=c;
+    const env = (1-Math.exp(-410*t))*Math.exp(-Math.max(0,t-burst)*11.2);
+    return Math.tanh(pressure*1.47)*env;
+  };
+}
+
 function normalizeLoop(buffer, rms, ceiling = 0.9) {
   const data = buffer.getChannelData(0);
   let mean = 0;

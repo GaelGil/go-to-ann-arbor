@@ -45,6 +45,21 @@ function benchGeometry() {
   }
   return mergeGeometries(p.map(flat));
 }
+export function chainLinkMaterial() {
+  // chain link: a diamond weave up close, fading to a grey haze far off as a fence does
+  const linkMat = new THREE.MeshStandardNodeMaterial({ color: 0x9aa0a4, metalness: 0.6, roughness: 0.5, side: THREE.DoubleSide, transparent: true, depthWrite: false });
+  {
+    const p = uv().mul(1 / 0.055);
+    const ua = p.x.add(p.y), ub = p.x.sub(p.y);
+    const wa = min(fract(ua), float(1).sub(fract(ua))), wb = min(fract(ub), float(1).sub(fract(ub)));
+    const wire = float(1).sub(step(0.16, min(wa, wb)));
+    const far = smoothstep(6, 30, positionWorld.distance(cameraPosition));
+    linkMat.opacityNode = mix(wire.mul(0.9), float(0.32), far);
+    linkMat.colorNode = vec3(0.62, 0.64, 0.66);
+  }
+  return linkMat;
+}
+
 function createBallDiamonds(group, data) {
   group.name = 'BallDiamonds';
   const D = data?.diamonds || [];
@@ -190,17 +205,7 @@ function createBallDiamonds(group, data) {
     group.add(field);
   }
 
-  // chain link: a diamond weave up close, fading to a grey haze far off as a fence does
-  const linkMat = new THREE.MeshStandardNodeMaterial({ color: 0x9aa0a4, metalness: 0.6, roughness: 0.5, side: THREE.DoubleSide, transparent: true, depthWrite: false });
-  {
-    const p = uv().mul(1 / 0.055);
-    const ua = p.x.add(p.y), ub = p.x.sub(p.y);
-    const wa = min(fract(ua), float(1).sub(fract(ua))), wb = min(fract(ub), float(1).sub(fract(ub)));
-    const wire = float(1).sub(step(0.16, min(wa, wb)));
-    const far = smoothstep(6, 30, positionWorld.distance(cameraPosition));
-    linkMat.opacityNode = mix(wire.mul(0.9), float(0.32), far);
-    linkMat.colorNode = vec3(0.62, 0.64, 0.66);
-  }
+  const linkMat = chainLinkMaterial();
   const steel = new THREE.MeshStandardNodeMaterial({ color: 0x8c9196, metalness: 0.7, roughness: 0.4 });
   const white = new THREE.MeshStandardNodeMaterial({ color: 0xf2f1ec, roughness: 0.7 });
   const alum = new THREE.MeshStandardNodeMaterial({ color: 0xb9bec2, metalness: 0.75, roughness: 0.35 });

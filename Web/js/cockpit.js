@@ -86,7 +86,7 @@ function cabinMaterial(art, display, drive, parking, press) {
 // The clear surface sits just behind the existing gaskets. Two
 // opposing blades sweep in glass coordinates, so their contact line
 // and the band of newly cleared rain follow even a curved windscreen.
-function glassMaterial(pane, drive) {
+function glassMaterial(pane, drive, passenger) {
   const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide });
   m.forceSinglePass = true;
   // The glass shares the shell vertices. Bias *away* from the eye
@@ -147,7 +147,11 @@ function glassMaterial(pane, drive) {
     .mul(size.reciprocal().mul(.002).min(1)).mul(smoothstep(.024, .01, size)).mul(rear);
   const glass = mix(mirror, color(0x3f291f), heater.mul(.83));
   const wet = mix(glass, vec3(.39, .424, .478).mul(dark.mul(-.84).add(1)), rain.mul(.82));
-  m.opacityNode = mix(mix(inside, outside, outer).add(heater.mul(.34)).add(rain.mul(.526)).clamp(), 1, blade);
+  // A lowered passenger pane cuts only the front right side glass,
+  // including the rain on it. The shell still supplies pillars and seals.
+  const rolled = step(p.x, -.47).mul(step(passenger.x, p.z)).mul(step(p.z, pane.x))
+    .mul(step(passenger.y, p.y)).mul(step(.61, normalGeometry.x.abs()));
+  m.opacityNode = mix(mix(inside, outside, outer).add(heater.mul(.34)).add(rain.mul(.526)).clamp(), 1, blade).mul(rolled.oneMinus());
   m.colorNode = mix(wet, mix(color(0x0f1117), color(0x56616c), metal.mul(dark.mul(-.69).add(1))), blade);
   return m;
 }
@@ -157,10 +161,10 @@ function glassMaterial(pane, drive) {
 export function driverMaterials() {
   const motion = uniform(new THREE.Vector4());
   const parking = uniform(0), press = uniform(0);
-  const pane = uniform(new THREE.Vector3());
+  const pane = uniform(new THREE.Vector3()), passenger = uniform(new THREE.Vector2(0,4));
   const art = dashboardArt(), display = mapDisplay();
   return { motion, pane, art, mirrors: mirrorKit(), parking, press, trim: cabinMaterial(art, display, motion, parking, press),
-    windows: glassMaterial(pane, motion), radar: display.update };
+    passenger, windows: glassMaterial(pane, motion, passenger), radar: display.update };
 }
 
 export function outfitCar(pivot, spec, kit) {
@@ -192,6 +196,7 @@ export function outfitCar(pivot, spec, kit) {
   pivot.add(seat);
   const instrument = instrumentCluster();
   const pose = seatedDriver(layout);
+  kit.passenger.value.set(spec.doors[1],4);
   const steer = steeringMotion();
   const animateBrake = brakeMotion();
   let clock = 0, pull = 0;
@@ -201,6 +206,9 @@ export function outfitCar(pivot, spec, kit) {
     layout, seat, motion: kit.motion, radar: kit.radar, mirrors: kit.mirrors,
     panels: { spec, shape, cabin, windows, mirrors },
     horn: 0,
+    lowerWindow(amount) {
+      kit.passenger.value.y = amount ? layout.top+.04-(layout.top+.18-shape.belt.cowl.y)*amount : 4;
+    },
     driver() { return pose(rim.rotation.z, pull, this.horn); },
     update(car, dt, active, handbrake = false, pedal = 0) {
       rim.rotation.z = steer(active, car.steerAngle, dt);

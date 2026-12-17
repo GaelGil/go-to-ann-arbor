@@ -11,6 +11,15 @@
 // `fine` and `jail` (days) are the most the law allows for each: a civil infraction up to $100 and no jail (MCL
 // 257.907, the city's ordinance alike); reckless driving 93 days and $500 (257.626(2)); leaving the scene 90 days and
 // $100 (257.617a, 257.618); fleeing an officer, fourth degree, a felony of two years and $500 (257.602a(2))
+// A warning for the dog's human. Never accrue fines, police stars or a record.
+export function dogCitation(bark, mark) {
+  let text = 'CITATION · City of Ann Arbor Animal Control\n'
+    + 'Dog not under reasonable control (off-leash) — Ann Arbor City Code 9:47(1) (fine up to $500)';
+  if (bark) text += '\nBarking noise nuisance — Ann Arbor City Code 9:47(2)';
+  if (mark) text += '\nSanitation nuisance — Ann Arbor City Code 9:47(3)';
+  return text + '\nYou get off with a warning this time. Keep a hand on the leash.';
+}
+
 const KINDS = {
   speed: { sev: 1, stars: 'never', fine: 100, law: 'MCL 257.627', what: 'Speeding' },
   red: { sev: 1, stars: 'never', fine: 100, law: 'MCL 257.612', what: 'Disobeying a red signal' },

@@ -1,4 +1,5 @@
-import { Fn, If, floor, fract, mix, texture, vec2, vec4 } from 'three/tsl';
+import * as THREE from 'three/webgpu';
+import { Fn, If, floor, fract, mix, texture, vec2, vec3, vec4 } from 'three/tsl';
 import { hot } from '../lamp-game.js';
 import { localSurface, moveSurface, sampleSurface } from './local-surface.js';
 import { soleField, STRIDE_MAP, SPAN } from './sole-field.js';
@@ -26,7 +27,7 @@ const tread = Fn(([uv, fade]) => {
   });
   // A normal tread can already reach 1. Store impact separately so
   // the deeper grooves survive filtering without clipping the tread.
-  return vec2(out.r.add(out.b.mul(.58)), out.g);
+  return vec3(out.r.add(out.b.mul(.58)), out.g, out.a);
 });
 
 export function printsAt(p) {
@@ -83,4 +84,91 @@ export function createSnowPrints() {
     },
     dispose: clear
   };
+}
+
+// On the smallest tiers there is no local snow texture. Share one
+// feathered disc across all four paws, toe pads and the patch by a
+// hydrant. No new render target, sampler or material per imprint.
+export function simplePawPrints(scene, cover, ground) {
+  const cap = 72, count = cap*5+3;
+  const geo = new THREE.CircleGeometry(1,12).rotateX(-Math.PI/2);
+  const rgba = new Float32Array(geo.attributes.position.count*4).fill(1);
+  for (let i = 7; i < rgba.length; i += 4) rgba[i] = 0;
+  geo.setAttribute('color', new THREE.BufferAttribute(rgba,4));
+  const mat = new THREE.MeshBasicNodeMaterial({ vertexColors: true, transparent: true, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 });
+  const mesh = new THREE.InstancedMesh(geo,mat,count);
+  mesh.frustumCulled = mesh.visible = false;
+  mesh.name = 'Paw prints';
+  mesh.count = 0;
+  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  const gray = new THREE.Color(0x435371), gold = new THREE.Color(0xe3b324);
+  mesh.setColorAt(0,gray);
+  scene.add(mesh);
+  const m = new THREE.Matrix4();
+  const marks = Array.from({length:cap+1}, () => ({until:-1}));
+  let index = 0, next = 0, end = 0;
+  function set(mark,x,y,z,a,s,now) {
+    mark.x = x; mark.y = y+.016; mark.z = z;
+    mark.sn = Math.sin(a); mark.cs = Math.cos(a);
+    mark.s = s; mark.until = now + (mark === marks[cap] ? 42 : 19);
+    end = Math.max(end,mark.until);
+    next = 0;
+  }
+  function disc(mark,x,z,w,h,k,color) {
+    const { sn,cs,s } = mark;
+    w *= s*k; h *= s*k;
+    m.set(cs*w,0,sn*h,mark.x+(cs*x+sn*z)*s, 0,1,0,mark.y, -sn*w,0,cs*h,mark.z+(-sn*x+cs*z)*s, 0,0,0,1);
+    mesh.setColorAt(mesh.count,color);
+    mesh.setMatrixAt(mesh.count++,m);
+  }
+  function update(cm,people,eye,now) {
+    const d = cm.dog, active = cm.activeMode === 'dog';
+    if (cover.value < .15) {
+      if (end) for (let i = 0; i <= cap; i++) marks[i].until = -1;
+      end = 0;
+      if (d) d.stain.pending = false;
+      mesh.visible = false;
+      return;
+    }
+    if (active && !d.airborne && !d.swim) {
+      const r = d.rig;
+      for (let i = 0; i < 4; i++) {
+        const f = r.paws[i], p = f.p;
+        if (!f.plant || Math.abs(ground(p.x,p.z)-p.y) > .31) continue;
+        set(marks[index],p.x,p.y,p.z,r.yaw,r.breed.scale,now);
+        index = (index+1)%cap;
+      }
+      const q = d.stain;
+      if (q.pending) {
+        q.pending = false;
+        set(marks[cap],q.px,q.py,q.pz,q.yaw,1.07+.35*r.breed.scale,now);
+      }
+    }
+    if (now >= end) { mesh.visible = false; return; }
+    if (now < next) return;
+    next = now+.24;
+    mesh.count = 0;
+    for (let i = 0; i <= cap; i++) {
+      const a = marks[i];
+      if (a.until <= now || (eye.x-a.x)**2 + (eye.z-a.z)**2 > 196) continue;
+      const k = Math.min(1,(a.until-now)*.3);
+      if (i === cap) {
+        disc(a,0,0,.18,.235,k,gold);
+        disc(a,-.08,.06,.092,.113,k,gold);
+        disc(a,.048,-.082,.106,.13,k,gold);
+      } else {
+        disc(a,0,.007,.042,.037,k,gray);
+        for (let side = -1; side <= 1; side += 2) {
+          disc(a,.014*side,.067,.016,.026,k,gray);
+          disc(a,.036*side,.045,.016,.023,k,gray);
+        }
+      }
+    }
+    mesh.visible = mesh.count > 0;
+    if (mesh.visible) mesh.instanceMatrix.needsUpdate = mesh.instanceColor.needsUpdate = true;
+  }
+  return { update, marksOnly: true, dispose() {
+    scene.remove(mesh); mesh.dispose(); geo.dispose(); mat.dispose();
+  } };
 }

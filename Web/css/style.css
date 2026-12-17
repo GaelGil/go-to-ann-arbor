@@ -221,6 +221,20 @@ html.flat-glass .panel, html.flat-glass .popover {
 .loader-slide.kb-2 { animation: loader-kb-2 9.5s linear forwards; }
 .loader-slide.kb-3 { animation: loader-kb-3 9.5s linear forwards; }
 
+/* Keep the dog's face and the squirrel together on a phone. Hold the
+   point at 74.6% of the artwork at the centre of the portrait crop. */
+@media (max-aspect-ratio: 3/4) {
+  .loader-slide[src$="dog-walk.jpg"] {
+    object-position: calc(74.6% - 24.6vw) 56% !important;
+    animation-name: loader-walk;
+  }
+}
+
+@keyframes loader-walk {
+  from { transform: scale(1.01) translateY(-.4%); }
+  to { transform: scale(1.027) translateY(.45%); }
+}
+
 @keyframes loader-kb-0 {
   from { transform: scale(1.04) translate3d(-1.4%, -0.5%, 0); }
   to { transform: scale(1.11) translate3d(1.4%, 0.5%, 0); }
@@ -1792,6 +1806,17 @@ body.touch-enabled .pop-item { min-height: 44px; }
   font: 600 24px/1.2 system-ui, sans-serif; pointer-events: none; opacity: 0; transition: opacity 0.25s; z-index: 50;
 }
 @media (max-width: 700px) { .notice { font-size: 17px; padding: 9px 16px; } }
+.notice.animal-citation {
+  box-sizing: border-box; width: min(92vw, 516px); padding: 14px 19px;
+  background: rgba(12, 16, 22, .92); font: 450 14px/1.4 system-ui, sans-serif;
+  color: #e0e3e6; text-align: left; white-space: normal;
+}
+.notice.animal-citation.show { pointer-events: auto; cursor: pointer; }
+.animal-citation > div + div { margin-top: 6px; }
+.animal-citation > div:first-child, .animal-citation > div:last-child { font-weight: 650; color: white; }
+@media (max-height: 500px), (max-width: 460px) {
+  .notice.animal-citation { font-size: 12px; padding: 10px 14px; max-height: 52vh; overflow-y: auto; }
+}
 .notice.show { opacity: 1; }
 
 /* Recording mode: the button turns red with the time running while a video records */

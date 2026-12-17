@@ -30,7 +30,7 @@ export function sampleSurface(local, xz, width, inner, outer, filter, radial = f
   const distance = local.tiled ? length(p) : radial ? length(xz.sub(cameraPosition.xz)) : max(abs(p.x), abs(p.y));
   const fade = smoothstep(inner, outer, distance).oneMinus();
   const mask = filter ? filter(uv, fade) : texture(local.map, uv).level(0);
-  return mask.rg.mul(fade);
+  return (filter ? mask : mask.rg).mul(fade);
 }
 
 export function moveSurface(local, snap, paint) {

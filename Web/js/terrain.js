@@ -1670,15 +1670,17 @@ function groundSlope(x, z, d = 2) {
 
 // The pitch (nose up, radians) and roll (right side up) of something of the given length and width standing at (x, z)
 // facing yaw, from the ground under its ends and sides.
-function groundTilt(x, z, yaw, length = 4, width = 1.8, at = undefined) {
-  if (!grid) return [0, 0];
+function groundTilt(x, z, yaw, length = 4, width = 1.8, at = undefined, out = [0, 0]) {
+  if (!grid) { out[0] = out[1] = 0; return out; }
   const fx = Math.sin(yaw), fz = Math.cos(yaw);
-  const gh = at === undefined ? groundHeight : (px, pz) => groundNear(px, pz, at);
-  const front = gh(x + fx * length * 0.5, z + fz * length * 0.5);
-  const back = gh(x - fx * length * 0.5, z - fz * length * 0.5);
-  const right = gh(x - fz * width * 0.5, z + fx * width * 0.5);
-  const left = gh(x + fz * width * 0.5, z - fx * width * 0.5);
-  return [Math.atan2(front - back, length), Math.atan2(right - left, width)];
+  const gh = at === undefined ? groundHeight : groundNear;
+  const front = gh(x + fx * length * 0.5, z + fz * length * 0.5, at);
+  const back = gh(x - fx * length * 0.5, z - fz * length * 0.5, at);
+  const right = gh(x - fz * width * 0.5, z + fx * width * 0.5, at);
+  const left = gh(x + fz * width * 0.5, z - fx * width * 0.5, at);
+  out[0] = Math.atan2(front - back, length);
+  out[1] = Math.atan2(right - left, width);
+  return out;
 }
 
 // The heights as a texture, for shaders that measure from the ground (a canyon's shade, a signal's lamps, grime).

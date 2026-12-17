@@ -466,6 +466,7 @@ const CAR_CORNERS = [[0, 0], [-0.8, 1.35], [0.8, 1.35], [-0.8, -1.35], [0.8, -1.
 // objects. A per-manager counter could mark a pole seen for another one,
 // or skip it on the first query after rebuilding the cells.
 let colliderQuery = 0;
+const colliderKey = (ix, iz) => (ix + 4096) * 8192 + (iz + 4096);
 
 // Michigan Stadium's collider (landmarks.js), which keeps cars and people outside its wall but not the helicopter
 // (Lamp: not a landmark's own strips (keepsSurvey), whose middles can fall in the bowl's reach: Crisler Center's next
@@ -538,6 +539,22 @@ function buildingContact(c, x, y, z, body, contact) {
 // impulse at the corner or face that touched, from its weight and its spin's lever arm, with a little bounce and the
 // panels' sliding friction, so a glancing hit turns it along the wall and a hit at one corner spins it. Says the
 // closing speed and the change of velocity it gave.
+const dogBody = collisionBody('person', .3, 0), dogHit = { nx: 0, nz: 0, depth: 0 };
+// After a parked car is taken, its parking collider is gone. Retain the
+// actual car as an obstacle for the dog, the owner and their sight lines.
+const dogCar = { obb: {} };
+function dogCarAt(car, p, margin) {
+  if (!car?.cockpit || car.airborne || !car.mesh.visible) return null;
+  const q = car.position, reach = car.boxL + car.boxW;
+  if (Math.abs(q.x-p.x) > reach+margin || Math.abs(q.z-p.z) > reach+margin) return null;
+  const c = dogCar, o = c.obb;
+  c.minX = q.x-reach; c.maxX = q.x+reach;
+  c.minZ = q.z-reach; c.maxZ = q.z+reach;
+  c.minY = q.y; c.maxY = q.y + (car.cockpit.layout.low ? 1.29 : 1.64);
+  o.cx = q.x; o.cz = q.z; o.hx = car.boxW; o.hz = car.boxL;
+  o.cs = Math.cos(car.heading); o.sn = Math.sin(car.heading);
+  return c;
+}
 const wallHit = { closing: 0, dv: 0, x: 0, z: 0 };
 // (`at`: something narrow it met, a pole or a trunk, { x, z }: the contact is where that stands, on the car's skin,
 // not the middle of the face that met it, so a pole caught on a corner swings the car round it)
@@ -770,14 +787,16 @@ class ThirdPersonControllerManager {
   setMode(mode, exit = null) {
     if (!this.entities[mode]) return;
     const person = this.entities.person;
+    if (this.dog?.active && mode !== 'dog' && !(this.dog.riding && mode === 'car')) this.dog.stop();
     if (person.onBus && mode !== 'person') this.getOffBus(this.traffic?.leaveBus());
     // On foot from inside something: out beside it
-    const ridden = mode === 'person' && person.riding ? this.entities[person.riding] : null;
+    const withDog = mode === 'dog' && this.activeMode === 'car' && this.dog?.riding;
+    const ridden = (withDog || mode === 'person') && person.riding ? this.entities[person.riding] : null;
     if (mode !== 'person') {
       // straight into something else (the mode keys, the bumpers): the player is in it, and what they were in is left
       // empty; their figure never stays behind on its own
       if (person.riding && person.riding !== mode && this.entities[person.riding]) this.entities[person.riding].leftEmpty = true;
-      person.riding = mode;
+      person.riding = mode === 'dog' ? null : mode;
       this.entities[mode].leftEmpty = false;
       if (person.chute) this.dropChute();
       // a fall not yet got up from ends here, or the next time on foot would carry on with it where it began
@@ -810,10 +829,12 @@ class ThirdPersonControllerManager {
     if (before !== mode) {
       this.cycleMove = null;
       const previous = this.doorMove;
-      const into = before === 'person' && mode === 'car';
-      const out = before === 'car' && mode === 'person' && !!exit;
+      const into = (before === 'person' || (before === 'dog' && this.dog?.riding)) && mode === 'car';
+      const out = before === 'car' && (mode === 'person' || withDog) && !!exit;
       this.doorMove = (into || out) ? beginTransfer(this, car, person, out, previous) : null;
       if (previous && previous !== this.doorMove) previous.swing(0);
+      if (withDog) this.dog.passenger.leave();
+      else if (into && this.dog?.riding) this.dog.passenger.door();
     }
     // a car left with a bike's ways by an earlier swap loses them
     if (car?.bike && this.carLook && !MOTO_SPECS[this.carLook.kind]) { car.riderMesh?.removeFromParent(); delete car.bike; delete car.quiet; delete car.riderMesh; delete car.riderPose; }
@@ -921,6 +942,7 @@ class ThirdPersonControllerManager {
       ent.tiltPivot.rotation.x = ent.tiltPivot.rotation.z = 0;
       ent.tiltPivot.position.y = HELI_REST;
     }
+    if (this.activeMode === 'dog') this.dog.teleported();
     ent.mesh.position.copy(ent.position);
     ent.mesh.rotation.y = ent.heading;
     return { x: ent.position.x, z: ent.position.z };
@@ -998,7 +1020,7 @@ class ThirdPersonControllerManager {
     root.name = 'PlayerPerson';
 
     // One skinned person, posed in world space every frame by its rig (walk, run, turn, jump)
-    const crowd = new PersonCrowd(1, { farDistance: Infinity });
+    const crowd = new PersonCrowd(2, { farDistance: Infinity });
     crowd.meshes.forEach((m) => this.scene.add(m));
     const rig = new PersonRig({ ...PLAYER_LOOK, armSwing: 1.0 });
     rig.soleFloor = (x, z) => this.personFloor(x, z, true);
@@ -2381,7 +2403,7 @@ class ThirdPersonControllerManager {
     }
     // (and from one in the air or going over, at any speed: out of its door where it is, not set down on the ground)
     // (never off a train: it's stopped first, enterOrExit)
-    if (mode === 'car' && v.train) return null;
+    if (mode === 'car' && (v.train || v.dogPassenger)) return null;
     if (mode === 'car' && (v.airborne || v.tumble || Math.hypot(v.speed, v.vx || 0, v.vz || 0) > EXIT_SPEED)) return 'thrown';
     return null;
   }
@@ -2390,6 +2412,7 @@ class ThirdPersonControllerManager {
   enterOrExit(parked = null, traffic = null, peek = false) {
     const mode = this.activeMode;
     const p = this.entities.person;
+    if (mode === 'dog') return this.dog.passenger.nearest();
     if ((p.fallen || p.chute) && mode === 'person') return null;
     if (mode !== 'person') {
       if (peek) return null;
@@ -2403,6 +2426,7 @@ class ThirdPersonControllerManager {
       const jump = this.exitJump();
       if (jump) { p.riding = mode; return { mode: 'person', jump }; }
       const car = mode === 'car' && !v.train;
+      if (car && v.dogPassenger && (v.airborne || v.tumble)) return null;
       const exit = car ? this.carExit(v) : null;
       if (car && !exit) {
         this.onExitBlocked?.();
@@ -2615,9 +2639,9 @@ class ThirdPersonControllerManager {
   }
 
   // Static colliders within `r` of (x, z), kept in their original order and indexed once into 48 m cells.
-  nearColliders(x, z, r) {
+  nearColliders(x, z, r, ordered = true) {
     const CELL = 48;
-    const key = (ix, iz) => (ix + 4096) * 8192 + (iz + 4096);
+    const key = colliderKey;
     if (!this._colliderCells) {
       this._colliderCells = new Map();
       this.colliders.forEach((c, i) => {
@@ -2647,7 +2671,7 @@ class ThirdPersonControllerManager {
         }
       }
     }
-    if (out.length > 1) out.sort((a, b) => a._order - b._order);
+    if (ordered && out.length > 1) out.sort((a, b) => a._order - b._order);
     return out;
   }
 
@@ -3511,7 +3535,7 @@ class ThirdPersonControllerManager {
         h.updateMatrixWorld(true);
         placeEarbuds(p.earbuds, p.rig, this.earbuds && !h.isMesh); // not under a helmet
         if (p.cap) { p.cap.removeFromParent(); p.cap = null; }
-      } else if (!p.riding && !p.onBus && (this.activeMode === 'person' || dx * dx + dz * dz <= maxDistSq)) {
+      } else if (!p.riding && !p.onBus && (this.activeMode === 'person' || this.activeMode === 'dog' || dx * dx + dz * dz <= maxDistSq)) {
         p._charHidden = false;
         if (p.mesh) p.mesh.visible = true;
         const groundY = this.personFloor(p.position.x, p.position.z);
@@ -3537,6 +3561,7 @@ class ThirdPersonControllerManager {
         }
         p.crowd.begin();
         p.crowd.add(p.rig, 0);
+        if (this.activeMode === 'dog') this.dog.control.submit(p.crowd);
         p.crowd.end();
         placeEarbuds(p.earbuds, p.rig, this.earbuds && !helmet?.visible && this.activeMode === 'person');
         if (p.cap) { p.cap.removeFromParent(); p.cap = null; }
@@ -3664,7 +3689,8 @@ class ThirdPersonControllerManager {
       if (stamina.left < 1 || stamina.running) catchBreath(stamina, dt);
       stamina.empty = false;
     }
-    if (this.activeMode === 'person') {
+    if (this.activeMode === 'dog') this.dog.update(dt);
+    else if (this.activeMode === 'person') {
       this.updatePerson(dt, elapsed);
       const p = this.entities.person;
       if (!p.riding && !p.sitting && !p.swing && !p.sled && !p.golf && !p.fishing && !p.hookGame && !p.onBus) this.trainStrike(p, 0.4);
@@ -3865,6 +3891,7 @@ class ThirdPersonControllerManager {
     }
 
     this.poseCharacters(dt, focusPos);
+    this.dog?.afterPose(dt);
   }
 
   // Knocked off the bike or down by a car: the player's body goes limp, flung by (vx, vy, vz), and gets up where it
@@ -5082,6 +5109,65 @@ class ThirdPersonControllerManager {
 
   // Whether (x, y, z) is inside something solid the follow cameras shouldn't go into (cameras.js): a building's walls,
   // under its roof; not a tree, a post, a parked car, the stadium's bowl or the bleachers
+  // Non-destructive contacts for paws and the people keeping up with them.
+  // Same OBBs and polygon walls as the car. No damage or knock-down path.
+  dogContact(pos, radius, height, test = false, skip = null) {
+    const body = dogBody;
+    body.radius = body.extX = body.extZ = radius;
+    body.top = height;
+    const list = this.nearColliders(pos.x, pos.z, radius + .32, false);
+    let obstacle = null;
+    const car = this.entities.car;
+    const own = skip === car ? null : dogCarAt(car,pos,radius);
+    for (let i = own ? -1 : 0; i < list.length; i++) {
+      const c = i < 0 ? own : list[i];
+      if (c === skip || c.dogGate || c.knock?.down || pos.x+radius <= c.minX || pos.x-radius >= c.maxX ||
+          pos.z+radius <= c.minZ || pos.z-radius >= c.maxZ) continue;
+      if (c.stepOn && c.stepOn(pos.x, pos.z, pos.y, 'person', .3)) continue;
+      if (!buildingContact(c, pos.x, pos.y, pos.z, body, dogHit)) continue;
+      if (test) return c;
+      pos.x += dogHit.nx * dogHit.depth;
+      pos.z += dogHit.nz * dogHit.depth;
+      obstacle = c;
+    }
+    return obstacle;
+  }
+
+  // A nose-height camera gets lost behind parked cars and fences that
+  // the normal walking camera looks right over. Sweep one local list for
+  // the lens rather than doing a sorted grid query for every sample.
+  dogSight(p, eye) {
+    const dx = eye.x-p.x, dz = eye.z-p.z, dy = eye.y-p.y-.39;
+    const len = Math.hypot(dx,dz);
+    const list = this.nearColliders(p.x,p.z,len+.16,false);
+    const body = dogBody;
+    body.radius = body.extX = body.extZ = body.top = .116;
+    const count = Math.ceil(len*6);
+    let clear = count;
+    const own = dogCarAt(this.entities.car,p,len+.16);
+    for (let j = own ? -1 : 0; j < list.length; j++) {
+      const b = j < 0 ? own : list[j];
+      if (b.knock?.down || b.dogGate || b.stepOn || b.dogLog ||
+          b.minX > Math.max(eye.x,p.x)+.13 || b.maxX < Math.min(eye.x,p.x)-.13 ||
+          b.minZ > Math.max(eye.z,p.z)+.13 || b.maxZ < Math.min(eye.z,p.z)-.13) continue;
+      for (let i = 1; i <= clear; i++) {
+        const t = i/count;
+        if (buildingContact(b,p.x+dx*t,p.y+.39+dy*t,p.z+dz*t,body,null)) {
+          clear = i-1;
+          break;
+        }
+      }
+    }
+    let reach = count ? clear/count : 1;
+    const human = this.entities.person.position;
+    const hx = human.x-p.x, hz = human.z-p.z;
+    const t = (hx*dx+hz*dz)/Math.max(.01,len*len);
+    if (!this.dog.passenger.exiting && t > .05 && t < reach+.1 && p.y+.39+t*dy < human.y+1.77 && (hx-t*dx)**2+(hz-t*dz)**2 < .35**2) {
+      reach = Math.min(reach,t-.42/len);
+    }
+    return Math.max(.106,reach);
+  }
+
   solidAt(x, y, z) {
     for (const k of this.nearColliders(x, z, 0.5)) {
       if (isBuildingSolid(k) && y > (k.minY ?? -Infinity) && y < roofHeightAt(k, x, z)) return true;

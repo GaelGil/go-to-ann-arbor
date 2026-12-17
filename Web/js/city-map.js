@@ -119,7 +119,7 @@ const MAP = {
 const MODELLED_LANDMARKS = ['Michigan Stadium'];
 // the murals' and sculptures' pins (art-places.js), smaller than the big landmarks' white ones
 // and the champion trees' (champion-trees.js) in leaf green
-const ART_PIN = { mural: '#ff8fc7', sculpture: '#ffcb05', tree: '#6fdc6a' };
+const ART_PIN = { dogpark: '#55dfbd', mural: '#ff8fc7', sculpture: '#ffcb05', tree: '#6fdc6a' };
 
 // Town (0), waterway (1) & neighborhood (2) names at their real places (world metres)
 const AREA_LABELS = [
@@ -586,6 +586,28 @@ function drawSledSign(ctx, x, y, r) {
   ctx.moveTo(-.32, .19); ctx.lineTo(-.32, -.2);
   ctx.moveTo(.16, .19); ctx.lineTo(.16, -.2);
   ctx.stroke();
+  ctx.restore();
+}
+
+function drawDogPark(ctx, x, y, r) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(r, r);
+  ctx.fillStyle = MAP.halo;
+  ctx.beginPath(); ctx.arc(0, 0, 1 + 1.5 / r, 0, 2 * Math.PI); ctx.fill();
+  ctx.fillStyle = '#106861';
+  ctx.beginPath(); ctx.arc(0, 0, 1, 0, 2 * Math.PI); ctx.fill();
+  ctx.fillStyle = '#fff';
+  for (let i = -1; i <= 1; i += 2) {
+    ctx.beginPath(); ctx.ellipse(i * .54, -.09, .135, .185, i * .44, 0, 2 * Math.PI); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(i * .2, -.41, .147, .211, i * .18, 0, 2 * Math.PI); ctx.fill();
+  }
+  ctx.beginPath(); ctx.moveTo(0, -.08);
+  ctx.bezierCurveTo(-.23, -.08, -.55, .33, -.44, .51);
+  ctx.bezierCurveTo(-.36, .66, -.14, .53, 0, .53);
+  ctx.bezierCurveTo(.14, .53, .36, .66, .44, .51);
+  ctx.bezierCurveTo(.55, .33, .23, -.08, 0, -.08);
+  ctx.fill();
   ctx.restore();
 }
 
@@ -1156,12 +1178,12 @@ class CityMapSystem {
     const mxW = this.viewCenterX + (mx - w * .5) / this.viewZoom, mzW = this.viewCenterZ + (my - h * .5) / this.viewZoom;
     let spot = null, best = 12 / this.viewZoom;
     for (const l of LANDMARKS) {
-      if (l.art !== 'fish' && l.art !== 'hook' && l.art !== 'hike' && l.art !== 'sled') continue;
+      if (l.art !== 'fish' && l.art !== 'hook' && l.art !== 'hike' && l.art !== 'sled' && l.art !== 'dogpark') continue;
       const d = Math.hypot(l.x - mxW, l.z - mzW);
       if (d < best) { best = d; spot = l; }
     }
     if (spot) wPos = { x: spot.x, z: spot.z };
-    const launch = (spot?.art === 'hike' || spot?.art === 'sled') && document.querySelector(`[data-teleport="${spot.id}"]`);
+    const launch = (spot?.art === 'hike' || spot?.art === 'sled' || spot?.art === 'dogpark') && document.querySelector(`[data-teleport="${spot.id}"]`);
     if (launch) {
       this.waypoint = null;
       launch.click();
@@ -1788,6 +1810,7 @@ class CityMapSystem {
         if (lm.art === 'fish') { drawFishSign(ctx, lx, ly, 5); continue; }
         if (lm.art === 'hook') { drawHookSign(ctx, lx, ly, 5); continue; }
         if (lm.art === 'sled') { drawSledSign(ctx, lx, ly, 6); continue; }
+        if (lm.art === 'dogpark') { drawDogPark(ctx, lx, ly, 6); continue; }
         if (lm.art === 'hike') { drawHikeSign(ctx, lx, ly, 6); continue; }
         const r = lm.art ? 0.7 : 1;
         ctx.fillStyle = MAP.halo;
@@ -2080,16 +2103,16 @@ class CityMapSystem {
     const pins = [];
     // the big landmarks first, then the murals and sculptures, whose names show only once zoomed in
     // (the champion trees' badges show at every zoom, their names only zoomed in)
-    const ordered = [...LANDMARKS.filter((l) => !l.art), ...LANDMARKS.filter((l) => l.art && (s >= 0.6 || l.art === 'tree' || l.art === 'golf' || l.art === 'fish' || l.art === 'hook' || l.art === 'hike' || l.art === 'sled'))];
+    const ordered = [...LANDMARKS.filter((l) => !l.art), ...LANDMARKS.filter((l) => l.art && (s >= 0.6 || l.art === 'tree' || l.art === 'golf' || l.art === 'fish' || l.art === 'hook' || l.art === 'hike' || l.art === 'sled' || l.art === 'dogpark'))];
     for (const lm of ordered) {
       const lx = toX(lm.x);
       const ly = toY(lm.z);
       if (Math.abs(lx) > w * 0.48 || Math.abs(ly) > h * 0.48) continue;
       const labelW = this.textWidth(ctx, lm.short) + 6;
-      const pad = lm.art === 'sled' || lm.art === 'hike' ? 10 : 6;
+      const pad = lm.art === 'sled' || lm.art === 'hike' || lm.art === 'dogpark' ? 10 : 6;
       const box = [lx + pad, ly - 8, lx + pad + 2 + labelW, ly + 7];
       // Name the outdoor activities as the player zooms in.
-      const showLabel = (s >= 0.6 || !lm.art || lm.art === 'golf' || ((lm.art === 'hike' || lm.art === 'sled') && s >= DOTS_UNDER)) && !overlaps(placed, box);
+      const showLabel = (s >= 0.6 || !lm.art || lm.art === 'golf' || ((lm.art === 'hike' || lm.art === 'sled' || lm.art === 'dogpark') && s >= DOTS_UNDER)) && !overlaps(placed, box);
       placed.push([lx - pad, ly - pad, lx + pad, ly + pad]);
       if (showLabel) placed.push(box);
       pins.push({ lm, lx, ly, showLabel });
@@ -2207,6 +2230,7 @@ class CityMapSystem {
       else if (lm.art === 'sled') drawSledSign(ctx, lx, ly, Math.max(7.5, 9 * ik));
       else if (lm.art === 'hike') drawHikeSign(ctx, lx, ly, Math.max(7.5, 9 * ik));
       else if (s < DOTS_UNDER) drawDot(ctx, lx, ly, lm.art === 'tree' ? '#43d17f' : ART_PIN[lm.art] || '#ffffff', lm.art ? 2.2 : 3);
+      else if (lm.art === 'dogpark') drawDogPark(ctx, lx, ly, Math.max(8, 9.5 * ik));
       else if (lm.art === 'tree') drawTreeSign(ctx, lx, ly, 7 * ik);
       else {
         ctx.fillStyle = MAP.halo;
@@ -2219,7 +2243,7 @@ class CityMapSystem {
         ctx.fill();
       }
       if (showLabel) {
-        const tx = lx + (lm.art === 'hike' || lm.art === 'sled' ? 12 : 3 + 6 * ik);
+        const tx = lx + (lm.art === 'hike' || lm.art === 'sled' || lm.art === 'dogpark' ? 12 : 3 + 6 * ik);
         ctx.lineWidth = 3;
         ctx.strokeStyle = MAP.halo;
         ctx.strokeText(lm.short, tx, ly + 4);

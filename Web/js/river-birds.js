@@ -243,7 +243,10 @@ function createRiverBirds(group, { parkAt, waterfowlOnly = false }) {
       let k = 0;
       // a person on foot walking up: the heron goes early, ducks let them come closer, geese stand their ground first
       const reach = t.foot || t.bike ? K.foot : K.wary;
-      if (closing > 0.5 && d < reach + closing * 1.8) k = 1 + closing / Math.max(0.5, d);
+      if (t.dog) {
+        if (t.calling && d < 18) k = 2.6;
+        else if (d < 2.8 || (closing > .48 && d < Math.min(13, 5.5+closing*1.34))) k = 1.5;
+      } else if (closing > 0.5 && d < reach + closing * 1.8) k = 1 + closing / Math.max(0.5, d);
       else if (d < reach * (t.foot ? 0.6 : 0.45)) k = 0.8; // too close, even standing
       else if (t.loud && d < reach * 0.8) k = 0.6;
       if (k > worst) { worst = k; hit.t = t; hit.d = d; hit.closing = closing; }
@@ -321,8 +324,8 @@ function createRiverBirds(group, { parkAt, waterfowlOnly = false }) {
     b.home = { x: dest[0], z: dest[1], r: b.kind === 'heron' ? 6 : Math.min(30, b.home?.r || 25) };
     if (b.mode === 'air' && look !== 'midnight') {
       sound('wingbeat', b, b.kind === 'heron' ? 0.6 : 1);
-      if (b.kind === 'mallard' && b.plumage === 'B') sound('quack', b, 1);
-      if (b.kind === 'goose' && r() < 0.8) sound('honk', b, 1);
+      if (b.kind === 'mallard' && (from?.dog || b.plumage === 'B')) sound('quack', b, 1);
+      if (b.kind === 'goose' && (from?.dog || r() < 0.8)) sound('honk', b, 1);
     }
   }
 
@@ -345,6 +348,11 @@ function createRiverBirds(group, { parkAt, waterfowlOnly = false }) {
     if (reached) { hopUp(b, reached, now); return; }
     const threat = danger(b, threats);
     const t = hit.t;
+    if (t?.dog && threat && (b.kind === 'goose' || b.kind === 'mallard')) {
+      takeOff(b, t, now, 'water');
+      if (b.mode === 'air') t.dog.scattered(b.kind);
+      return;
+    }
 
     // Lamp: geese on the grass by the trail, a bike coming: they step off its line, out the side they're on, with a
     // honk now and then (only one right on them goes up)
@@ -644,6 +652,16 @@ function createRiverBirds(group, { parkAt, waterfowlOnly = false }) {
   return {
     update,
     birds,
+    nearestWaterfowl(x, z, fx, fz, r = 18) {
+      let best = null, score = r*r;
+      for (let i = 0; i < birds.length; i++) {
+        const a = birds[i];
+        if ((a.kind !== 'mallard' && a.kind !== 'goose') || (a.mode !== 'land' && a.mode !== 'water')) continue;
+        const dx = a.x-x, dz = a.z-z, d2 = dx*dx+dz*dz;
+        if (d2 < score && dx*fx + dz*fz > .34*Math.sqrt(d2)) { score = d2; best = a; }
+      }
+      return best;
+    },
     get count() { return birds.length; },
     dispose() { for (const k of Object.values(kits)) k.dispose(); }
   };

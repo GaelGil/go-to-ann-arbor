@@ -81,7 +81,7 @@ function fitResources(context, resources) {
 const STEEL_REACH = { clang: [5, 140], creak: [1.5, 30], backup: [14, 160], scrape: [5, 110], arc: [8, 220], vent: [3, 50], fence: [3, 70], meter: [3, 80] };
 // the player's own car's pops on the overrun: a crack heard down the street, not only beside the pipes
 const OWN_REACH = { pop: [3, 60] };
-const ANIMAL_REACH = { chatter: [1.5, 30], quack: [3, 70], honk: [6, 150], hiss: [1.2, 18], wingbeat: [2, 40], hawk: [40, 420], snort: [4, 90], coo: [1.2, 22], caw: [6, 160], chirp: [1, 28] };
+const ANIMAL_REACH = { bark: [5, 65], whistle: [6, 78], praise: [3, 35], chatter: [1.5, 30], quack: [3, 70], honk: [6, 150], hiss: [1.2, 18], wingbeat: [2, 40], hawk: [40, 420], snort: [4, 90], coo: [1.2, 22], caw: [6, 160], chirp: [1, 28] };
 
 // Direct sound is muffled behind buildings; the shared reflection path keeps some diffuse sound around corners.
 // All voices share one short convolution and the existing collision grid, with no mesh traversal or per-voice reverb.
@@ -179,6 +179,8 @@ class CityAudioSystem {
     this.driverHorn = null;
     this.collisionPairs = new WeakMap();
     this.collisionSequence = 0;
+    this.petSource = { id: '', x: 0, y: 0, z: 0, seed: 0 };
+    this.petOptions = { intensity: 1, size: 1, priority: true };
     this.collisionSystems = [simulation.controllerManager, simulation.trafficSystem];
     this.onCollision = (impact) => this.crash(impact);
     for (const system of this.collisionSystems) system.setCollisionListener?.(this.onCollision);
@@ -548,6 +550,17 @@ class CityAudioSystem {
   }
 
   // One sound where the player is: a paddle's splash or a car door (main.js)
+  dog(kind, at, strength = 1) {
+    if (!this.ready || !this.enabled || this.context?.state !== 'running' || document.hidden) return;
+    const source = this.petSource, options = this.petOptions;
+    source.id = kind;
+    source.x = at.x; source.y = at.y + (kind === 'whistle' ? 1.53 : kind === 'bark' ? .63*strength : 0); source.z = at.z;
+    source.seed = ++this.collisionSequence;
+    options.size = kind === 'bark' ? strength : 1;
+    options.intensity = kind === 'bark' ? 1 : strength;
+    this.emit(kind, source, options);
+  }
+
   cue(kind, at, intensity = 1) {
     if (!this.ready || !this.enabled || this.context?.state !== 'running' || document.hidden) return;
     this.emit(kind, { id: kind, x: at.x, y: at.y + 0.3, z: at.z, seed: ++this.collisionSequence }, { intensity, priority: true });

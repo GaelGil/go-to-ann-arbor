@@ -2530,7 +2530,8 @@ function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, styl
 
       // Side doors, handles & liveries (evaluated only on side-facing body fragments)
       If(abs(n.x).greaterThan(0.2), () => { // (wider than isSide: the ambulance band runs on round the curved panels)
-        const hasLivery = max(max(max(isPolice, isPoliceEV), isAmbulance), max(isBoro, float(spec.sign ? 1.0 : 0.0)));
+        const service = spec.cargo ? isLivery(7.0) : null;
+        const hasLivery = max(max(max(isPolice, isPoliceEV), service ? max(service, isAmbulance) : isAmbulance), max(isBoro, float(spec.sign ? 1.0 : 0.0)));
         If(hasLivery.greaterThan(0.5), () => {
           const along = smoothstep(spec.zRear + 0.22, spec.zRear + 0.3, p.z).mul(smoothstep(spec.zFront - 0.28, spec.zFront - 0.36, p.z));
           const stripe = band(p.y.sub(0.57), 0.072, fwY).mul(along);
@@ -2560,6 +2561,11 @@ function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, styl
           const ambBand = band(p.y.sub(spec.cargo ? 1.12 : 0.72), 0.11, fwY).mul(along);
           bCol.assign(mix(mix(bCol, color(0xc41e24), max(stripe, ambBand).mul(ambMask)), color(0xc41e24), pin.mul(ambMask)));
           if (ambDecal) bCol.assign(mix(bCol, ambDecal.rgb, ambDecal.a.mul(ambMask)));
+          if (service) {
+            const panel = service.mul(smoothstep(.2, .3, abs(n.x)));
+            const pin = band(p.y.sub(.975), .022, fwY).mul(along);
+            bCol.assign(mix(mix(bCol, color(0x147477), ambBand.mul(panel)), color(0x132e4b), pin.mul(panel)));
+          }
 
           const hasTaxiBadge = max(float(spec.sign ? 1.0 : 0.0), isBoro).mul(isSide);
           const badge = rrect(vec2(p.z.sub(doorMid), p.y.sub(0.66)), vec2(0.21, 0.052), 0.012, fwZY).mul(hasTaxiBadge);

@@ -1,0 +1,344 @@
+// F selects a dog in a run. The owner is still the player's PersonRig;
+// this entity supplies the moving root, camera and choices while on paws.
+import * as THREE from 'three/webgpu';
+import { waterLevel, riverDepth } from './terrain.js';
+import { TOWN_BOUNDS } from './city-config.js';
+import { dogRig, freeStride, stepDog } from './dog-stride.js';
+import { dressAs } from './dog-walking.js';
+import { dogParkAt } from './dog-park-sites.js';
+import { ParkDogs } from './dog-friends.js';
+import { DogPassenger } from './dog-passenger.js';
+import { DogControl } from './dog-control.js';
+import { DogNose } from './dog-instincts.js';
+import { Fetch } from './dog-fetch.js';
+import { DogOwner, ScentTrail } from './dog-owner.js';
+
+const clamp = (x, a, b) => Math.max(a, Math.min(b,x));
+const smooth = (x, y, rate, dt) => x + (y-x)*(1-Math.exp(-dt*rate));
+
+export class PlayerDog {
+  constructor({ scene, cm, traffic, camera, select, notice, sound, animals, findScent }) {
+    this.type = 'dog';
+    this.label = 'Dog';
+    this.position = new THREE.Vector3();
+    this.cameraTargetOffset = new THREE.Vector3(0,.48,0);
+    this.chaseDistance = 2.5; this.chaseHeight = .91;
+    this.heading = this.speed = this.desired = this.vy = 0;
+    this.age = this.idle = this.turn = this.barkTime = this.shake = this.cool = 0;
+    this.airborne = this.held = this.swim = this.active = this.riding = false;
+    this.park = null;
+    this.radius = .31;
+    this.stain = { pending: false, yellow: true, side: 1, contact: 1, px: 0, py: 0, pz: 0, yaw: 0 };
+    this.overShoulder = 0;
+    this.shoulder = -1;
+    this.cm = cm; this.traffic = traffic; this.camera = camera;
+    this.select = select; this.notice = notice; this.sound = sound;
+    this.rig = freeStride(dressAs(dogRig(20),3));
+    this.friends = new ParkDogs(cm);
+    this.trail = new ScentTrail(cm);
+    this.ground = (x,z) => cm.getGroundHeight(x,z,'person',this.position.y,true);
+    this.owner = new DogOwner(this);
+    this.fetch = new Fetch(this, scene);
+    this.animals = animals; this.findScent = findScent;
+    this.nose = new DogNose(this);
+    this.control = new DogControl(this, scene);
+    this.passenger = new DogPassenger(this);
+    this.wet = false;
+    // Share the foot-shadow material, including its phone fallback.
+    this.mesh = new THREE.Group();
+    this.mesh.name = 'PlayerDog';
+    this.shadow = new THREE.Mesh(cm.entities.person.shadow.geometry, cm.entities.person.shadow.material);
+    this.shadow.renderOrder = 998;
+    this.mesh.add(this.shadow);
+    this.mesh.visible = false;
+    scene.add(this.mesh);
+    // A transient viewpoint. Do not save it as an extra parked vehicle,
+    // add it to vehicle collisions, or restore it without a park dog.
+    Object.defineProperty(cm.entities, 'dog', { value: this, configurable: true });
+    cm.dog = this;
+    traffic.dogs.play = this;
+  }
+
+  breedChanged() {
+    this.radius = .14 + .18*this.rig.breed.scale;
+    this.label = this.rig.breed.name;
+    this.rig.active = false;
+  }
+
+  get action() {
+    if (this.passenger.exiting) return '';
+    if (this.park) return this.fetch.cue;
+    return this.owner.action;
+  }
+
+  get interaction() {
+    if (this.passenger.exiting) return '';
+    if (this.friends.near) return this.friends.cue;
+    if (this.passenger.nearest()) return 'Ride shotgun';
+    if (this.park && Math.hypot(this.position.x-this.park.x,this.position.z-this.park.z) < 3) return 'Walk as human';
+    return this.nose.cue;
+  }
+
+  enter() {
+    const friend = this.friends.near;
+    if (!friend || this.active) return false;
+    const p = this.cm.entities.person;
+    this.active = true;
+    this.position.set(friend.x,friend.y,friend.z);
+    this.heading = p.heading;
+    this.friends.choose(friend,null);
+    dressAs(this.rig, friend.breed.index);
+    this.breedChanged();
+    this.teleported();
+    this.select('dog');
+    this.camera.resetForTeleport();
+    this.notice(this.label + ' · Off leash', 1.7);
+    return true;
+  }
+
+  teleported() {
+    this.control.reset();
+    const p = this.position, human = this.owner.human;
+    if (this.passenger.exiting) this.passenger.stop();
+    this.park = dogParkAt(p.x,p.z);
+    const floor = this.cm.getGroundHeight(p.x,p.z,'person',Infinity,true);
+    p.y = floor;
+    if (p.distanceToSquared(human.position) > 25) {
+      const x = p.x - Math.sin(this.heading)*1.24 + Math.cos(this.heading)*.91;
+      const z = p.z - Math.cos(this.heading)*1.24 - Math.sin(this.heading)*.91;
+      human.position.set(x,this.ground(x,z),z);
+      this.cm.dogContact(human.position,.27,1.6);
+      human.heading = this.heading;
+    }
+    this.airborne = this.held = this.swim = false;
+    this.stain.pending = false;
+    this.nose.clear();
+    this.wet = false;
+    this.speed = this.vy = this.desired = this.turn = this.age = this.shake = this.barkTime = 0;
+    this.rig.active = false;
+    const r = this.rig.play;
+    r.base = floor; r.swim = r.land = r.scramble = r.sniff = r.raise = r.kick = r.tension = 0;
+    r.pitch = r.lean = r.sit = r.wind = r.air = r.slip = r.shake = r.grab = r.gallop = 0; r.size = 1; r.ride = null;
+    this.trail.end = 0;
+    this.trail.record(p);
+    this.owner.start();
+    this.shoulder = -1;
+    this.overShoulder = this.park ? 0 : 1;
+    if (!this.park) this.owner.change('led');
+    this.fetch.clear();
+  }
+
+  stop() {
+    if (!this.active) return;
+    this.fetch.clear();
+    this.control.reset();
+    this.passenger.stop();
+    this.friends.leave();
+    this.owner.stop();
+    this.mesh.visible = false;
+    this.active = this.riding = false;
+    this.park = null;
+  }
+
+  interact() {
+    const b = this.friends.near;
+    if (b && this.park) {
+      this.friends.choose(b,this.rig);
+      this.breedChanged();
+      this.notice(this.label,1.2);
+    } else if (this.interaction === 'Walk as human') this.select('person');
+    else this.nose.sniff();
+  }
+
+  actionKey() {
+    if (this.passenger.exiting) return;
+    if (this.park) this.fetch.startThrow();
+    else this.owner.slip();
+  }
+
+  bark() {
+    if (!this.active || this.barkTime > 0) return;
+    this.barkTime = .33;
+    if (!this.riding) this.control.nuisance('bark');
+    this.sound('bark',this.position,this.rig.breed.scale);
+    this.friends.reply(this.position.x,this.position.z);
+    const crowd = this.traffic.peds, pos = this.position;
+    let replies = 0;
+    for (let i = 0; i < crowd.length; i++) {
+      const p = crowd[i];
+      if (!p.placed || p.ragdoll || (p.x-pos.x)**2+(p.z-pos.z)**2 > 15*15) continue;
+      p.rig.lookAtDog(pos.x, pos.z);
+      if (p.dog && p.dog.answerIn <= 0 && replies < 2) p.dog.answerIn = .23 + .18*++replies;
+    }
+  }
+
+  tipChair(hit,vx,vz) {
+    // An empty café chair can tip. Keep clear of seated customers,
+    // people walking past, and the handler. No vehicle damage events.
+    const a = hit.knock, list = this.traffic.peds;
+    for (let i = 0; i < list.length; i++) {
+      const h = list[i];
+      if (h.placed && ((h.x-a.x)**2+(h.z-a.z)**2 < 2.7**2 || h.seat?.box === hit)) return;
+    }
+    if (this.owner.distance < 2) return;
+    const m = 35*this.rig.breed.scale**2;
+    if (!this.cm.knockdowns?.hit(hit, this.speed, m, vx,vz) || !a.fly) return;
+    const f = a.fly;
+    f.vx = vx*.075; f.vz = vz*.075; f.vy = .6; f.w = 4.3;
+    this.control.nuisance('chair');
+  }
+
+  scattered(kind) {
+    if (kind === 'goose') this.control.nuisance('geese');
+  }
+
+  onClip() {
+    this.notice('Back on leash', 1.34);
+  }
+
+  // Bound horizontal substeps as well as frame dt: even a tiny dog at
+  // full tilt can't tunnel through a chain-link panel on a slow frame.
+  move(dt) {
+    const p = this.position, d = this.rig, r = d.play, scale = d.breed.scale;
+    const keys = this.cm.keys, owner = this.owner;
+    const step = +keys.forward - .58*keys.backward;
+    const steer = this.nose.mark ? 0 : +keys.left - keys.right;
+    const sprint = !!keys.boost && step > 0;
+    let speed = this.swim ? 3.42+1.66*scale : sprint ? 7.2 + 4.65*scale : 2.27 + 1.47*scale;
+    this.desired = speed * step;
+    if (owner.state === 'approach') speed = Math.min(speed,1.58);
+    if (owner.state === 'clip' || this.shake > 0) speed = 0;
+    const rate = (4.61 - scale*1.07) / (1+.077*Math.abs(this.speed));
+    this.turn = smooth(this.turn, steer * rate + this.nose.tug + (this.nose.mark ? 0 : this.control.pull), this.nose.mark ? 25 : 15, dt);
+    this.heading += this.turn * dt * (this.airborne ? .65 : 1);
+    const jump = keys.up > .3;
+    if (jump && !this.nose.mark && !this.held && !this.airborne && !this.swim && this.shake <= 0 && owner.state !== 'clip') {
+      this.airborne = true;
+      this.vy = (5.05 + 1.64*scale) * (this.owner.led ? .92 : 1);
+    }
+    this.held = jump;
+    const drive = !speed ? 0 : this.nose.mark || this.nose.step ? this.nose.step : step*speed;
+    if (this.nose.mark) this.desired = drive;
+    this.speed = smooth(this.speed, drive, this.airborne ? 1.25 : (sprint ? 7.62 : 11.53), dt);
+    if (Math.abs(this.speed) < .018) this.speed = 0;
+    const vx = Math.sin(this.heading)*this.speed, vz = Math.cos(this.heading)*this.speed;
+    const n = Math.max(1, Math.ceil(Math.abs(this.speed)*dt/.18)), t = dt/n;
+    let floor = p.y;
+    for (let i = 0; i < n; i++) {
+      p.x = clamp(p.x+vx*t,TOWN_BOUNDS.minX+4,TOWN_BOUNDS.maxX-4);
+      p.z = clamp(p.z+vz*t,TOWN_BOUNDS.minZ+4,TOWN_BOUNDS.maxZ+760);
+      if (!this.park) this.control.clearTraffic(p,this.radius);
+      const hit = this.cm.dogContact(p,this.radius,.79*scale);
+      if (hit?.knock?.kind === 'chair' && this.speed > 7.3) this.tipChair(hit,vx,vz);
+      floor = this.ground(p.x,p.z);
+      const level = waterLevel(p.x,p.z);
+      const water = level != null && riverDepth(p.x,p.z) > .34*scale && floor < level-.32*scale;
+      const surface = water ? level : floor;
+      if (this.airborne) {
+        p.y += this.vy * t - 8.5*t*t;
+        this.vy -= 17*t;
+      }
+      if (!this.airborne || p.y <= surface) {
+        if (this.airborne && !water) r.land = 1;
+        this.airborne = false;
+        this.vy = 0;
+        p.y = surface;
+        if (water) this.wet = true;
+        else if (this.wet && (level == null || floor >= level+.012 || riverDepth(p.x,p.z) < .015)) {
+          this.shake = 1; this.wet = false; this.sound('splash',p,.37);
+        }
+        if (!this.swim && water) this.sound('splash',p,.64);
+        this.swim = water;
+        if (water) this.shake = 0;
+      }
+    }
+    r.land *= Math.exp(-dt*12);
+    r.air = this.airborne ? clamp((p.y-floor)*4,0,1) : 0;
+    r.pitch = this.airborne ? -this.vy*.051 : 0;
+    r.lean = -.059*this.turn*Math.min(1,Math.abs(this.speed)*.28);
+    this.park = dogParkAt(p.x,p.z);
+  }
+
+  update(dt) {
+    if (this.passenger.exiting) return;
+    dt = Math.min(.085, dt);
+    const p = this.position, d = this.rig, r = d.play;
+    const x = p.x, z = p.z;
+    this.age += dt;
+    this.barkTime = Math.max(0,this.barkTime-dt);
+    this.shake = Math.max(0,this.shake-dt);
+    r.sniff = 0; r.interest = 0; r.look = r.up = 0;
+    if (this.fetch.busy && !this.fetch.carrying) {
+      const ball = this.fetch.pos;
+      const dx = ball.x - p.x, dz = ball.z - p.z;
+      r.interest = .88;
+      r.look = clamp(Math.atan2(dx*Math.cos(this.heading)-dz*Math.sin(this.heading),
+        dx*Math.sin(this.heading)+dz*Math.cos(this.heading)), -.62,.62);
+      r.up = clamp(Math.atan2(ball.y-p.y-.58, Math.hypot(dx,dz)), -.37, .52);
+    }
+    this.nose.update(dt);
+    this.move(dt);
+    this.trail.record(p);
+    this.owner.update(dt);
+    const reset = this.control.update(dt);
+    this.overShoulder = smooth(this.overShoulder, this.park || this.owner.loose ? 0 : 1, 6, dt);
+    this.fetch.prepare(dt);
+    d.x = p.x; d.z = p.z; d.yaw = this.heading;
+    d.turn = this.turn*.29;
+    d.vx = reset ? 0 : (p.x-x)/Math.max(.001,dt); d.vz = reset ? 0 : (p.z-z)/Math.max(.001,dt);
+    const speed = Math.hypot(d.vx,d.vz);
+    if (this.owner.led && Math.abs(this.speed) > speed) this.speed = Math.sign(this.speed)*speed;
+    d.speed = smooth(d.speed,speed,19,dt);
+    r.base = p.y;
+    r.wag = this.fetch.busy || this.barkTime > 0 ? 1 : .5;
+    r.bark = Math.sin(Math.PI*this.barkTime/.33);
+    r.shake = Math.sin(Math.PI*this.shake);
+    r.swim = smooth(r.swim, this.swim ? 1 : 0, 16, dt);
+    if (!this.swim && r.swim < .02) r.swim = 0;
+    stepDog(d,dt,0,0,0,1,this.ground,true,1,true);
+    const y = this.ground(p.x,p.z);
+    this.mesh.visible = !this.swim && (this.airborne || !this.hasContacts);
+    this.mesh.position.set(p.x,y+.016,p.z);
+    this.mesh.rotation.y = this.heading;
+    const size = d.breed.scale;
+    this.shadow.scale.set(.85*size,1,size*1.48);
+  }
+
+  // Right-hand targets are ready after poseCharacters. Submit together
+  // with the crowd a little later in the frame (also in both mirrors).
+  afterPose(dt) {
+    if (this.riding || this.passenger.exiting) this.passenger.update(Math.min(dt,.085));
+    else if (this.active) this.fetch.update(dt);
+    this.friends.update(dt,this.cm.getActiveEntity().position,this.active ? this.rig : null,this.sound);
+  }
+
+  drawDogs(batch) {
+    this.friends.drawDogs(batch);
+    if (this.active && !this.cm.viewInside) batch.submit(this.rig,this.riding || this.passenger.exiting ? null : this.owner.grip());
+  }
+
+  view(out, look, yaw, pitch, zoom, pov) {
+    if (!pov) yaw += this.nose.orbit;
+    const p = this.position, size = this.rig.breed.scale, sx = Math.sin(yaw), sz = Math.cos(yaw);
+    const h = this.swim ? .29 : (.73+.389*(this.rig.breed.leg-1))*size;
+    if (pov) {
+      const height = this.swim ? .28 : h - this.rig.play.sniff*.4*size;
+      out.set(p.x+.32*size*sx,p.y+height,p.z+.32*size*sz);
+      look.set(out.x + 6*sx, out.y - 6*Math.sin(pitch) - .31, out.z + 6*sz);
+      return;
+    }
+    const line = this.overShoulder;
+    // Float over the swinging gate while the owner catches up, keeping
+    // the camera out of the mesh even when the second leaf shuts behind us.
+    const site = this.friends.area;
+    const pass = site ? clamp((8-Math.hypot(p.x-site.gateX,p.z-site.gateZ))*.28,0,1) : 0;
+    const lift = pass*pass*(3-2*pass);
+    const dist = (2.1 + .48*size + 1.92*line + Math.min(1.13,Math.abs(this.speed)*.102))*zoom;
+    const along = Math.cos(pitch)*dist, side = this.shoulder*line*1.75 + lift*.47;
+    const x = p.x - sx*along + sz*side, z = p.z - sz*along - sx*side;
+    const y = this.swim ? .66 : .646 + .292*size;
+    out.set(x, Math.max(this.ground(x,z)+.29, p.y + y*zoom + dist*Math.sin(pitch) + 1.94*lift), z);
+    const ahead = 1.9 - 1.46*lift - (this.nose.mark ? .7 : 0);
+    look.set(p.x+sx*ahead, p.y + h*.68, p.z+sz*ahead);
+  }
+}

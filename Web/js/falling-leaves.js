@@ -2,7 +2,7 @@
 // season) a few hundred leaves come down round the camera, as many as the leaf-dropping crowns over it (trees.js
 // `litterAt`) and the day's share falling call for: none downtown away from trees, none up in the helicopter, none in
 // winter, spring or summer. One draw, every leaf placed, turned and moved in the shader in a box that follows the
-// camera (as weather.js's rain); none on the phone and Xbox tier.
+// camera (as weather.js's rain). A running dog can lift a few from the ground even on lighter devices.
 //
 // Each leaf is one of the town's kinds, cut out in the shader with its stem: a five-lobed maple, a round-lobed oak, or
 // a toothed oval (elm, linden, locust, plane, cherry), 6 to 18 cm long and cupped or curled as a drying leaf is. Their
@@ -12,7 +12,8 @@
 // swing and dropping fastest through the middle of it; a third tumble end over end and slide off to one side. They
 // come down at under a metre a second, slower than snow, and the wind carries them, in gusts.
 import * as THREE from 'three/webgpu';
-import { Fn, float, vec2, vec3, uniform, instanceIndex, positionLocal, positionWorld, cameraPosition, uv, sin, cos, abs, pow, max, min, clamp, floor, fract, mix, step, smoothstep, length, normalize, dot, atan, varying } from 'three/tsl';
+import { Fn, float, vec2, vec3, uniform, uniformArray, instanceIndex, positionLocal, positionWorld, cameraPosition, uv, sin, cos, abs, pow, max, min, clamp, floor, fract, mix, step, smoothstep, length, normalize, dot, atan, varying } from 'three/tsl';
+import { random } from '../lamp-game.js';
 import { cityUniforms } from './tsl-materials.js';
 import { litterAt, leavesFalling } from './trees.js';
 import { groundHeight } from './terrain.js';
@@ -37,6 +38,71 @@ const rotZ = (v, a) => vec3(v.x.mul(cos(a)).sub(v.y.mul(sin(a))), v.x.mul(sin(a)
 const rotX = (v, a) => vec3(v.x, v.y.mul(cos(a)).sub(v.z.mul(sin(a))), v.y.mul(sin(a)).add(v.z.mul(cos(a))));
 const rotY = (v, a) => vec3(v.x.mul(cos(a)).add(v.z.mul(sin(a))), v.y, v.z.mul(cos(a)).sub(v.x.mul(sin(a))));
 
+// Borrow the first few instances for leaves lifted by paws. The last
+// vector is zero so all other instances use the normal falling motion.
+// xyz is the leaf centre, w runs from lift to touchdown.
+const PAW_LEAVES = 32;
+function pawLeaves(points) {
+  const leaves = Array.from({ length: PAW_LEAVES }, () => ({
+    start: -1, span: 0, x: 0, y: 0, z: 0, dx: 0, dy: 0, dz: 0, height: 0, curl: 0
+  }));
+  let next = 0, end = -1, last = 0, lastStep = -1;
+  function lift(dog, foot, time, digging) {
+    const { x, z } = foot.p;
+    const cover = cityUniforms.uLitter.value * litterAt(x, z);
+    if (cover < .055) return;
+    const ground = groundHeight(x,z);
+    if (Math.abs(foot.ground - ground) > .37) return;
+    const scale = dog.rig.breed.scale;
+    const count = digging ? 5 + Math.round(7*cover) : 1 + Math.round(2*cover);
+    const power = (digging ? 1 : .35 + Math.min(.4, Math.abs(dog.speed)*.035)) * (.5+.55*scale);
+    for (let i = 0; i < count; i++) {
+      const leaf = leaves[next];
+      next = (next+1) % PAW_LEAVES;
+      const angle = dog.heading + (random()-.5)*1.66;
+      const length = (.45+random()*1.13) * power;
+      leaf.x = x; leaf.y = foot.ground+.027; leaf.z = z;
+      leaf.dx = -Math.sin(angle)*length; leaf.dz = -Math.cos(angle)*length;
+      const drop = groundHeight(x+leaf.dx,z+leaf.dz) - ground;
+      leaf.dy = Math.max(-.39,Math.min(.39,drop));
+      leaf.height = (.19+.53*random())*power;
+      leaf.curl = random() < .5 ? -.13 : .13;
+      leaf.start = time;
+      leaf.span = .36 + .68*leaf.height + random()*.21;
+      end = Math.max(end,time+leaf.span);
+    }
+  }
+
+  return (dog, time) => {
+    if (dog && cityUniforms.uLitter.value > .055 && cityUniforms.uSnow.value < .13 &&
+        !dog.airborne && !dog.swim && !dog.passenger.exiting) {
+      const d = dog.rig, kick = d.play.kick;
+      const side = kick > .08 ? 1 : kick < -.08 ? -1 : 0;
+      if (side && side !== last) lift(dog, d.paws[side > 0 ? 2 : 3], time, true);
+      else if (!dog.nose.mark && dog.speed > 2.7 && time-lastStep > .09) {
+        const foot = d.paws[2].plant ? d.paws[2] : d.paws[3];
+        if (foot.plant) { lift(dog,foot,time,false); lastStep = time; }
+      }
+      last = side;
+    } else last = 0;
+    if (end < 0) return 0;
+    let count = 0;
+    for (let i = 0; i < PAW_LEAVES; i++) {
+      const p = points[i], leaf = leaves[i];
+      if (time >= leaf.start+leaf.span) { p.w = 0; continue; }
+      const t = (time-leaf.start)/leaf.span;
+      const drift = 1-(1-t)**3, wobble = leaf.curl*Math.sin(t*TAU)*t;
+      // Fast initial flick followed by a light, fluttering descent.
+      const arc = 6.75*t*(1-t)**2;
+      p.set(leaf.x+leaf.dx*drift-leaf.dz*wobble, leaf.y+leaf.height*arc+leaf.dy*drift,
+        leaf.z+leaf.dz*drift+leaf.dx*wobble, .001+t);
+      count = i+1;
+    }
+    if (time >= end) end = -1;
+    return count;
+  };
+}
+
 function createFallingLeaves() {
   const uCam = uniform(new THREE.Vector3());
   const uTime = uniform(0);
@@ -48,6 +114,12 @@ function createFallingLeaves() {
   geometry.instanceCount = 0;
   const material = new THREE.MeshBasicNodeMaterial({ side: THREE.DoubleSide });
   const i = float(instanceIndex);
+
+  const points = Array.from({ length: PAW_LEAVES+1 }, () => new THREE.Vector4(0,0,0,0));
+  const scatter = pawLeaves(points);
+  const flight = uniformArray(points, 'vec4').element(i.min(PAW_LEAVES).toInt());
+  const flutter = flight.w, kicked = step(.0001, flutter);
+  const shower = uniform(0);
 
   // which kind: 0 maple, 1 oak, 2 oval
   const kindPick = hash(i.add(23.7));
@@ -93,10 +165,14 @@ function createFallingLeaves() {
   // the leaf flat (x across, z along it, y up), cupped across and bent along, then turned
   const lx = positionLocal.x, lz = positionLocal.y;
   const cup = curl.mul(lx.mul(lx).mul(1.6).add(lz.mul(lz).mul(0.5)));
-  const orient = (v) => rotY(rotX(rotZ(v, roll), pitch), yaw);
+  const tumble = flutter.mul(phase.add(6)).mul(smoothstep(.71, 1, flutter).oneMinus());
+  const orient = (v) => rotY(rotX(rotZ(v, mix(roll,tumble,kicked)),
+    mix(pitch,sin(tumble).mul(.82),kicked)), yaw);
+  const scale = mix(near.mul(step(i.add(.5), shower)),
+    smoothstep(0, .065, flutter).mul(smoothstep(.77, 1, flutter).oneMinus()), kicked);
   material.positionNode = Fn(() => {
-    const local = vec3(lx.mul(aspect), cup, lz).mul(len).mul(near);
-    return uCam.add(rel).add(orient(local));
+    const local = vec3(lx.mul(aspect), cup, lz).mul(len).mul(scale);
+    return mix(uCam.add(rel), flight.xyz, kicked).add(orient(local));
   })();
   const normal = varying(orient(normalize(vec3(curl.mul(lx).mul(-3.2).mul(aspect.reciprocal()), 1, curl.mul(lz).negate()))));
 
@@ -159,10 +235,9 @@ function createFallingLeaves() {
   const set = (w) => { wind = (w && w.wind) || [0, 0]; uWind.value.set(wind[0] * 0.8, wind[1] * 0.8); };
   // how many leaves are in the air, looked at again every half second or so (and as the camera moves on)
   let nextLook = 0, want = 0, have = 0;
-  const update = (camera, time) => {
-    if (!MAX_LEAVES) return;
+  const update = (camera, time, dog) => {
     const { x, y, z } = camera.position;
-    if (time >= nextLook) {
+    if (MAX_LEAVES && time >= nextLook) {
       nextLook = time + 0.5;
       const share = leavesFalling();
       let over = 0;
@@ -174,8 +249,9 @@ function createFallingLeaves() {
     }
     // eased in and out, so leaves don't blink in by the hundred
     if (have !== want) have += Math.sign(want - have) * Math.min(Math.abs(want - have), 8);
-    geometry.instanceCount = have;
-    mesh.visible = have > 0;
+    shower.value = have;
+    geometry.instanceCount = Math.max(have, scatter(dog,time));
+    mesh.visible = geometry.instanceCount > 0;
     if (!mesh.visible) return;
     uCam.value.copy(camera.position);
     uTime.value = time;

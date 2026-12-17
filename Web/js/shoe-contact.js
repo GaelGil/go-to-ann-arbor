@@ -7,14 +7,14 @@ import { attribute } from 'three/tsl';
 import { TIER } from './device-tier.js';
 import { groundHeight } from './terrain.js';
 import { b2bTop } from './b2b-trail.js';
-import { createSnowPrints } from './snow-prints.js';
+import { createSnowPrints, simplePawPrints } from './snow-prints.js';
 import { cityUniforms, createContactShadowMaterial } from './tsl-materials.js';
 import { seatContacts } from './park-ground.js';
 
 const CAP = 224;
 const REACH = 22;
 export function createShoeContacts(scene) {
-  if (TIER.name !== 'full' && TIER.name !== 'light') return null;
+  if (TIER.name !== 'full' && TIER.name !== 'light') return simplePawPrints(scene, cityUniforms.uSnow, groundHeight);
   const snow = createSnowPrints();
   const geo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
   const weights = new THREE.InstancedBufferAttribute(new Float32Array(CAP), 1);
@@ -78,13 +78,14 @@ export function createShoeContacts(scene) {
       stamp(d.x, d.y + .014, d.z, c, s, .61 * scale, 1.12 * scale,
         (a + e - b - f) / (.34 * scale), (a + b - e - f) / (.87 * scale), .44 * fade);
     }
-    for (const foot of p) {
+    for (let i = 0; i < p.length; i++) {
+      const foot = p[i];
       if (foot.load < .07) continue;
       const { x, y, z } = foot.p;
       stamp(x + .029 * scale * s, foot.ground + .011, z + .029 * scale * c, c, s,
         .194 * scale, .262 * scale, 0, 0, fade * foot.load);
-      if (cityUniforms.uSnow.value > .06 && !foot.swing) {
-        const mark = foot.print ??= { paw: true, side: 1, contact: 1 };
+      if (cityUniforms.uSnow.value > .06 && !foot.swing && (!d.play || foot.plant)) {
+        const mark = foot.print;
         if (mark.px !== x || mark.pz !== z) mark.floor = groundHeight(x, z);
         mark.px = x; mark.py = y; mark.pz = z; mark.yaw = d.yaw;
         snow.stamp(mark, scale, mark.floor);
@@ -103,6 +104,7 @@ export function createShoeContacts(scene) {
   const focus = new THREE.Vector3();
   function center(cm, eye, out) {
     const p = cm.entities.person.position;
+    if (cm.activeMode === 'dog') return out.copy(cm.dog.position).lerp(eye, .21);
     return cm.activeMode === 'person' && near(p, eye) < 256 ? out.copy(eye).lerp(p, .68) : eye;
   }
   // Reuse the collider grid only when the camera passes into new
@@ -119,6 +121,20 @@ export function createShoeContacts(scene) {
     snow.begin(now, cityUniforms.uSnow.value, center(cm, eye, focus));
     mesh.count = 0;
     player(cm);
+    const dog = cm.dog;
+    if (dog) {
+      if (cm.activeMode === 'dog' && !dog.airborne && !dog.swim) paws(dog.rig, 1);
+      const patch = dog.stain;
+      if (patch.pending) {
+        patch.pending = false;
+        snow.stamp(patch, 1.07+.35*dog.rig.breed.scale, groundHeight(patch.px,patch.pz));
+      }
+      const pack = dog.friends.pack;
+      if (pack) for (let i = 0; i < pack.length; i++) {
+        const d = pack[i];
+        if (d !== dog.friends.away && d.show && d.range < REACH) paws(d, Math.min(1, (REACH-d.range)/5));
+      }
+    }
     for (const p of people) {
       if (!p.placed || p.ragdoll || (p.seat && (!p.posed || p.seat.baseY == null))) continue;
       const r = near(p, eye);

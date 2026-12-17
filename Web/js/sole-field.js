@@ -1,7 +1,7 @@
 // A short history of planted feet, independent of frame rate. Bake the
 // impressions in world space so a step can span several paving triangles
 // or cross a grass edge. R is pressure, G is the displaced rim, and B
-// records the extra force of a landing. Mirror the inner arch for each shoe.
+// records the extra force of a landing. A carries scent marks. Mirror the inner arch for each shoe.
 export const STRIDE_MAP = 768;
 export const SPAN = 9.6; // 80 texels per metre, including across patch moves
 const SCALE = STRIDE_MAP / SPAN;
@@ -18,6 +18,22 @@ function impress(data, channel, cx, cz, step, age) {
   const x0 = Math.max(0, Math.ceil(u - r)), x1 = Math.min(STRIDE_MAP - 1, u + r);
   const z0 = Math.max(0, Math.ceil(v - r)), z1 = Math.min(STRIDE_MAP - 1, v + r);
   const force = Math.round(255 * clamp((LIFE - age) / 34));
+  if (step.yellow) {
+    // Several overlapping lobes wick into the powder. Keep the ordinary
+    // pressure, rim and landing underneath, sharing the same fade.
+    for (let j = z0; j <= z1; j++) for (let i = x0; i <= x1; i++) {
+      const dx = (i-u)/size, dz = (j-v)/size;
+      const a = cs*dx - sn*dz, b = sn*dx + cs*dz;
+      const ink = Math.max(1-a*a*47-b*b*35,
+        .74-(a-.091)**2*121-(b-.08)**2*113,
+        .65-(a+.1)**2*152-(b+.028)**2*114,
+        .48-(a+.019)**2*225-(b-.17)**2*395);
+      if (ink <= 0) continue;
+      const k = (j*STRIDE_MAP+i)*4+channel+3;
+      data[k] = Math.max(data[k], Math.round(force*ink));
+    }
+    return;
+  }
   // A hard landing compresses more powder and pushes up a wider lip.
   const lip = 68 - 17 * step.impact;
   for (let j = z0; j <= z1; j++) for (let i = x0; i <= x1; i++) {
@@ -59,7 +75,9 @@ function impress(data, channel, cx, cz, step, age) {
 }
 
 export function soleField() {
-  const planted = new WeakMap(), steps = [];
+  // Separate slots keep a romp by six dogs from erasing a scent patch.
+  const planted = new WeakMap(), steps = Array.from({ length: MAX+6 }, () => ({ at: -Infinity }));
+  let scent = 0;
   let next = 0, time = 0, tick = 0, paintedAt = -1;
   return {
     add(foot, scale, impact = 0) {
@@ -68,20 +86,26 @@ export function soleField() {
       let prev = planted.get(foot);
       if (!prev) planted.set(foot, (prev = {}));
       // A jump in place can land directly in the takeoff tracks.
-      if (!impact && (x - prev.x) ** 2 + (z - prev.z) ** 2 < .045 ** 2) return false;
+      if (!impact && !foot.yellow && (x - prev.x) ** 2 + (z - prev.z) ** 2 < .045 ** 2) return false;
       prev.x = x; prev.z = z;
-      const mark = steps[next] ??= {};
+      const mark = steps[foot.yellow ? MAX+scent : next];
+      mark.yellow = foot.yellow;
       mark.x = x; mark.z = z; mark.sn = Math.sin(yaw); mark.cs = Math.cos(yaw);
       mark.s = scale; mark.side = side; mark.at = time; mark.paw = foot.paw;
       mark.impact = impact;
-      next = (next + 1) % MAX;
+      if (foot.yellow) scent = (scent+1)%6;
+      else next = (next + 1) % MAX;
       return true;
     },
     // The marks only need to be redrawn when a new one lands, the
     // patch moves or the oldest ones start filling back in.
     advance(now) {
       const fade = Math.floor(now * 2);
-      const changed = fade !== tick && steps.some(s => now - s.at > LIFE - 34 && paintedAt - s.at < LIFE);
+      let changed = false;
+      if (fade !== tick) for (let i = 0; i < steps.length; i++) {
+        const at = steps[i].at;
+        if (now-at > LIFE-34 && paintedAt-at < LIFE) { changed = true; break; }
+      }
       time = now;
       tick = fade;
       return changed;

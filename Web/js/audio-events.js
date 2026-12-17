@@ -1,4 +1,4 @@
-import { setControlRate } from './audio-synthesis.js';
+import { dogVoice, setControlRate } from './audio-synthesis.js';
 import { XBOX, TIER } from './device-tier.js';
 
 const TAU = Math.PI * 2;
@@ -418,6 +418,32 @@ function busChime(ctx) {
 const ANIMAL_RATE = 24000;
 
 // A voiced call: harmonics of f0 shaped by two formants, so it sounds like a throat and a bill rather than a whistle
+// Two rising/falling notes for "come here", a single softer one for
+// bringing the ball back. Share the little felt/rubber impulse across
+// throw, ground contact and catch instead of a separate bank of samples.
+function dogCall(ctx, good) {
+  const rate = 24000, random = randomSource(831);
+  let phase = 0;
+  return makeBuffer(ctx, good ? .29 : .71, t => {
+    const next = !good && t >= .28;
+    const x = next ? t - .28 : t, duration = good ? .24 : next ? .37 : .177;
+    if (x > duration) return 0;
+    const u = x / duration, arc = Math.sin(Math.PI*u);
+    const f = (good ? 1395 + u*230 : next ? 1630 - 410*u : 1390 + 343*u) + 154*arc + 19*Math.sin(58*t);
+    phase += TAU*f/rate;
+    return arc**.65*(Math.sin(phase) + .06*Math.sin(phase*2) + .048*(random()-.5));
+  }, .48, rate);
+}
+
+function tennisImpulse(ctx) {
+  const random = randomSource(872);
+  let dull = 0;
+  return makeBuffer(ctx, .138, t => {
+    dull += (2*random()-1-dull)*.48;
+    return Math.sin(TAU*t*(253 - 507*t))*Math.exp(-t*43) + 2*dull*Math.exp(-t*85);
+  }, .69, 24000);
+}
+
 function voiced(phase, f0, f1, f2, width, harmonics = 18) {
   let v = 0;
   for (let n = 1; n <= harmonics; n++) {
@@ -894,6 +920,11 @@ export function createEventResources(ctx, resources) {
   lazy(out, 'fence', () => [fenceCrack(ctx, 2701), fenceCrack(ctx, 2702)]);
   lazy(out, 'meter', () => ({ full: [meterClang(ctx, 2801, true), meterClang(ctx, 2802, true)], empty: [meterClang(ctx, 2811, false), meterClang(ctx, 2812, false)] }));
   const animals = {
+    bark: () => [makeBuffer(ctx, .355, dogVoice(24000, 3801), .81, 24000),
+                 makeBuffer(ctx, .32, dogVoice(24000, 3802), .82, 24000)],
+    whistle: () => dogCall(ctx, false),
+    praise: () => dogCall(ctx, true),
+    tennis: () => tennisImpulse(ctx),
     chatter: () => [chatter(ctx, 1301), chatter(ctx, 1302)],
     quack: () => [quack(ctx, 1401), quack(ctx, 1402)],
     honk: () => [honk(ctx, 1501), honk(ctx, 1502)],
@@ -921,7 +952,8 @@ export function playEvent(ctx, resources, kind, output, options = {}) {
   const intensity = clamp(finite(options.intensity, 1));
   const levels = { pop: 0.5, footstep: 0.22, talk: 0.065, shout: 0.2, horn: 0.23, trainhorn: 0.5, signal: 0.13, crash: 0.35, splash: 0.5, paddle: 0.42, plunge: 0.9, door: 0.45, buschime: 0.22, thud: 0.5,
     chatter: 0.22, quack: 0.3, honk: 0.4, hiss: 0.22, wingbeat: 0.3, hawk: 0.32, clang: 0.55, creak: 0.3, whup: 0.6, flick: 0.42, backup: 0.5, snort: 0.4,
-    coo: 0.22, caw: 0.36, chirp: 0.16, scrape: 0.42, arc: 0.6, vent: 0.38, fence: 0.5, meter: 0.5, bikeLock: .41 };
+    coo: 0.22, caw: 0.36, chirp: 0.16, scrape: 0.42, arc: 0.6, vent: 0.38, fence: 0.5, meter: 0.5, bikeLock: .41,
+    bark: .46, whistle: .18, praise: .13, bounce: .26, toss: .12, catch: .18 };
   if (!Object.hasOwn(levels, kind) || intensity === 0) return { endTime: start, dispose() {} };
   const gain = ctx.createGain();
   gain.gain.value = intensity * levels[kind];
@@ -1039,6 +1071,14 @@ export function playEvent(ctx, resources, kind, output, options = {}) {
     play(resources.bikeLock, start, .96 + random() * .08);
   } else if (kind === 'buschime') {
     play(resources.busChime, start, 1);
+  } else if (kind === 'bark') {
+    const set = resources.animals.bark;
+    const size = clamp(finite(options.size, .91), .5, 1);
+    play(set[random() < .5 ? 0 : 1], start, (.89 + random()*.105)*Math.pow(1/size, .91));
+  } else if (kind === 'whistle' || kind === 'praise') {
+    play(resources.animals[kind], start, .97 + .06*random());
+  } else if (kind === 'bounce' || kind === 'catch' || kind === 'toss') {
+    play(resources.animals.tennis, start, (kind === 'catch' ? .66 : kind === 'toss' ? 1.65 : .96) + .082*random());
   } else if (kind === 'chatter' || kind === 'quack' || kind === 'honk') {
     const set = resources.animals[kind], buffer = set[Math.floor(random() * set.length)];
     const pitch = 0.92 + random() * 0.16;

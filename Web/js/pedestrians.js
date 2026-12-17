@@ -942,7 +942,9 @@ function createPersonMaterial(pose, detail = 1, driver = uniform(new THREE.Vecto
 
   const female = femaleOf;
   const maizeBlue = fract(info.y.mul(0.5).floor().mul(0.5)).mul(2.0);
-  const casual = step(3.5, info.y);
+  // Upper bits carry a short smile. No extra pose rows, material or atlas.
+  const smile = info.y.mul(.125).floor().mul(.0625);
+  const casual = step(3.5, fract(info.y.mul(.125)).mul(8));
   const lane = (salt) => fract(sin(info.x.add(salt).mul(12.9898)).mul(43758.5453));
   const skinCol = vertexStage(pickColorFromPalette(SKIN_COLORS, lane(17.0))).toVar();
   const hairCol = vertexStage(pickColorFromPalette(HAIR_COLORS, lane(3.0))).toVar();
@@ -1035,7 +1037,7 @@ function createPersonMaterial(pose, detail = 1, driver = uniform(new THREE.Vecto
   );
   const vPartB = varying(
     vertexStage(
-      vec4(mix(mix(mix(mix(shirtCol, soleCol, isShoe), cuffCol, isArm), hairCol, isHead), skinCol, isHairPart), hemY)
+      vec4(mix(mix(mix(mix(shirtCol, soleCol, isShoe), cuffCol, isArm), hairCol, isHead), skinCol, isHairPart), mix(hemY, smile, isHead))
     ),
     'vPersonPartB'
   );
@@ -1108,7 +1110,7 @@ function createPersonMaterial(pose, detail = 1, driver = uniform(new THREE.Vecto
         outCol.assign(hairSurface(q, colA, colB, vPartC.xyz, step(6.5, pId), dx, dy, height));
       })
       .ElseIf(pId.greaterThan(4.5), () => {
-        outCol.assign(portrait(q, colA, colB, vPartC.xyz, dx.xy, dy.xy));
+        outCol.assign(portrait(q, colA, colB, vPartC.xyz, dx.xy, dy.xy, vPartB.w));
       });
     return vec4(outCol, height);
   })();
@@ -1466,12 +1468,15 @@ class PersonRig {
     this.pose = new Float32Array(STRIDE * 4);
     this.pose.set([seed, this.female, girth, hair], (STRIDE - 1) * 4);
     this.leash = 0;
+    this.glanceTime = this.glanceYaw = this.smile = 0;
+    this.pet = null; // arm + posture channels shared by the leash holder and Animal Control
     this.hold = 0; // Lamp: 1 holds an umbrella up in the right hand (solve)
   }
 
   // Lamp: dressed by the PERSON_STYLE flags (maize and blue, casual), kept beside the female bit in the pose's info
   setStyle(flags) {
     this.pose[(STRIDE - 1) * 4 + 1] = this.female + flags;
+    this.glanceTime = this.glanceYaw = this.smile = 0;
   }
 
   // Lamp: where hand i (0 left, 1 right) is in the world as last posed: the wrist's bind point through its forearm's
@@ -1496,6 +1501,14 @@ class PersonRig {
   }
 
   // Standing still at (x, z) facing yaw, feet side by side on the ground
+  lookAtDog(x, z) {
+    const dx = x-this.x, dz = z-this.z;
+    const dot = dx*Math.sin(this.yaw) + dz*Math.cos(this.yaw);
+    if (dot < -.58*Math.hypot(dx,dz)) return;
+    this.glanceYaw = clampAbs(Math.atan2(dx*Math.cos(this.yaw) - dz*Math.sin(this.yaw), dot), 1.03);
+    this.glanceTime = 1.48;
+  }
+
   reset(x, z, yaw, ground, owner = null) {
     this.perched = false;
     this.x = x;
@@ -1571,6 +1584,12 @@ class PersonRig {
     dt = Math.min(Math.max(dt, 1e-4), 0.1);
     this.time += dt;
 
+    if (this.glanceTime > 0) {
+      this.glanceTime = Math.max(0,this.glanceTime-dt);
+      this.smile = Math.min(1, (1.48-this.glanceTime)*4, this.glanceTime*2.5);
+      const i = (STRIDE-1)*4+1;
+      this.pose[i] = (this.pose[i] & 7) + 8*Math.round(16*this.smile);
+    }
     if (diveTime >= 0) {
       if (!this.diving) this.diveGround = ground(owner, this.x, this.z);
       // Crossing a curb in flight changes the landing surface, without stepping the whole airborne body.
@@ -2659,7 +2678,10 @@ class PersonRig {
     const idle = (1 - g) * (1 - airB);
     const fwdLean = 1 - 1.15 * this.back;
     this.setPelvisRotation();
-    _pelvis.set(this.x + cosY * this.sway, this.pelvisY, this.z - sinY * this.sway);
+    const pet = this.pet;
+    const squat = pet ? (.385*pet.kneel + .045*pet.brace) * s : 0;
+    _pelvis.set(this.x + cosY*this.sway - sinY*squat*.41, this.pelvisY - squat,
+      this.z - sinY*this.sway - cosY*squat*.41);
     this.writeBone(BONE.PELVIS, _qPelvis, _pelvis);
 
     // Solve legs first so actual world knee & ankle separation drives zero-lag contralateral arm & chest motion
@@ -2724,12 +2746,13 @@ class PersonRig {
       + 0.2 * prepSquat * (1 - 0.5 * run) - 0.07 * airB * clamp01(vyNorm) + 1.15 * landNorm;
     _qChest.copy(_qPelvis)
       .multiply(qY(_q, -1.75 * this.pelvisYaw))
-      .multiply(qX(_q, chestLean + breathe))
+      .multiply(qX(_q, chestLean + breathe + (pet ? .75*pet.kneel - .38*pet.brace : 0)))
       .multiply(qZ(_q, -0.8 * this.pelvisRoll));
     this.writeBone(BONE.CHEST, _qChest, this.jointFrom(BONE.PELVIS, BONE.CHEST, _qPelvis, _pelvis, _chest));
     const look = Math.sin(this.time * 0.37 + this.seed) * 0.22 * idle * idle;
     const headPitch = 0.015 * idle - 0.02 * run * (1 - this.back) - 0.16 * prepSquat - 0.04 * airB * clamp01(vyNorm) - 0.38 * landNorm;
-    qY(_qa, yaw + this.headTurn + look).multiply(qX(_q, headPitch));
+    qY(_qa, yaw + this.headTurn + look + this.smile*this.glanceYaw)
+      .multiply(qX(_q, headPitch + this.smile*.24 + (pet ? .22 + .17*pet.brace : 0)));
     this.writeBone(BONE.HEAD, _qa, this.jointFrom(BONE.CHEST, BONE.HEAD, _qChest, _chest, _v));
 
     // Arms: relaxed symmetric pendulum in walk; energetic "cheek-to-hip-pocket" pump in run; backswing -> upward punch
@@ -2765,12 +2788,20 @@ class PersonRig {
       // in, the forearm bent up before the chest, steady through the stride
       const hold = i === 1 ? this.hold : 0;
       const lead = this.leash === side ? .83 : 0;
-      const flex = lerp(lerp(lerp(groundFlex, airFlex, airB), 0.42, hold), .025, lead);
+      const gesture = i === 1 && pet;
+      let flex = lerp(lerp(lerp(groundFlex, airFlex, airB), 0.42, hold), .025, lead);
+      if (gesture) {
+        flex += .89*pet.brace + 1.79*pet.wave + .29*pet.hold + .29*pet.pat;
+        // A low backswing and an underarm throw. The ball follows handAt
+        // until the release point, also on a slope.
+        flex += pet.toss;
+      }
 
       const jumpAbd = 0.14 + 0.2 * Math.sin(Math.PI * jumpProg) + (oppLead < 0 ? 0.08 * moveJump : 0);
       const abduction0 = 0.095 + (this.girth - 1) * 0.35 + run * (0.06 + 0.03 * sprint) + this.back * run * 0.05
         + 0.1 * prepSquat + airB * jumpAbd + landNorm * 1.65;
-      const abduction = lerp(lerp(abduction0, 0.16, hold), .244, lead);
+      const abduction = lerp(lerp(abduction0, 0.16, hold), .244, lead)
+        + (gesture ? (.66 + .34*Math.sin(this.time*14))*pet.wave - .12*pet.pat : 0);
       const crossIn0 = -side * ((0.05 * g + (0.16 + 0.08 * sprint) * fwdRun) * Math.min(1.1, posD) * (1 - airB)
         + (0.1 * (1 - moveJump) + 0.18 * moveJump) * airB * Math.max(0, airFlex));
       const crossIn = lerp(crossIn0, -side * 0.32, hold);
@@ -2787,7 +2818,12 @@ class PersonRig {
       const standAirElbow = (1.28 * launchUp + 0.48 * ascentArc) * (1 - 0.8 * descendReach) + 0.2 * descendReach;
       const runAirElbow = oppLead > 0 ? lerp(1.38, 1.1, descendReach) : lerp(0.95, 1.08, descendReach);
       const airElbow = lerp(standAirElbow, runAirElbow, moveJump);
-      const elbow = lerp(lerp(lerp(groundElbow, airElbow, airB), 1.85, hold), .918, lead);
+      let elbow = lerp(lerp(lerp(groundElbow, airElbow, airB), 1.85, hold), .918, lead);
+      if (gesture) {
+        elbow += 1.08*pet.wave + .91*pet.hold;
+        elbow = lerp(elbow, .27, pet.brace);
+        elbow = lerp(elbow, .33 + .14*Math.sin(this.time*19), pet.pat);
+      }
       this.jointFrom(LIMB.upperArm[i], LIMB.forearm[i], _qUpper, _shoulder, _v);
       this.writeBone(LIMB.forearm[i], _q2.copy(_qUpper).multiply(qX(_q, -elbow)), _v);
       if (lead || hold > .6) {

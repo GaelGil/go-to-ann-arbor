@@ -5,6 +5,7 @@ import { fitBakerLot } from './baker-commons.js';
 import { ACCESS_LANES } from './airport-district-data.js';
 import { CHAMPION_TREES } from './champion-trees.js';
 import { GOLF_HOLES } from './golf-holes.js';
+import { DOG_PARKS } from './dog-park-sites.js';
 import { SLED_HILLS } from './sled-run.js';
 import { GOLF_COURSES } from './golf-courses.js';
 import { B2B_NAME, onB2B } from './b2b-route.js';
@@ -499,6 +500,11 @@ const HIKES = [
   const p = alongPath(h.path, h.at);
   return { ...h, x: p.x, z: p.z, heading: Math.atan2(p.tx, p.tz) };
 });
+const DOG_ARRIVALS = {};
+for (const { id, name, short, x, z, aim } of DOG_PARKS) {
+  LANDMARKS.push({ id, name, short, x, z, art: 'dogpark', district: districtLabel(districtAt(x, z)) });
+  DOG_ARRIVALS[id] = { x, z, heading: aim, lookUp: 0, foot: true };
+}
 const HIKE_ARRIVALS = {};
 for (const h of HIKES) {
   LANDMARKS.push({ id: h.id, name: h.name, short: h.short, x: h.x, z: h.z, art: 'hike', district: districtLabel(districtAt(h.x, h.z)) });
@@ -567,6 +573,7 @@ const TELEPORT_LOCATIONS = {
   bandshell: { ...view(-737, -528, -737, -490, 1), foot: true }, // on West Park's lawn, facing the band shell
   airport: view(130, 6052, 130, 6075, 0), // Ann Arbor Municipal's apron by the FBO, facing the parked helicopters (airport.js)
   ...GOLF_TEES, // each golf course's first tee, on foot
+  ...DOG_ARRIVALS,
   ...HIKE_ARRIVALS // each hike's trailhead, on foot, facing along the trail
 };
 
@@ -619,7 +626,7 @@ function getLocationLabel(x, z, prefer = null) {
   return `${near} · ${B2B_NAME}`;
 }
 function placeLabel(x, z, prefer = null) {
-  const chosen = prefer && LANDMARKS.find((l) => l.id === prefer && (!l.art || l.art === 'hike'));
+  const chosen = prefer && LANDMARKS.find((l) => l.id === prefer && (!l.art || l.art === 'hike' || l.art === 'dogpark'));
   if (chosen && Math.hypot(x - chosen.x, z - chosen.z) < 200) {
     const near = nearestRoads(x, z, 120);
     return `${chosen.name}${near.length ? ` · ${near[0].road.name}` : ''}`;

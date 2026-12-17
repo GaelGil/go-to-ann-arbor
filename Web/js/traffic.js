@@ -292,7 +292,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // Every body kind shares one 3D wheel model, instanced separately and scaled to the kind's wheel radius
   const carWheelLeftGeo = buildSteerableWheelGeo(BODY_SPECS.sedan, -1);
   const carWheelRightGeo = buildSteerableWheelGeo(BODY_SPECS.sedan, 1);
-  const carWheelStyles = new THREE.InstancedBufferAttribute(new Float32Array(CAR_SLOTS * 2), 1);
+  const carWheelStyles = new THREE.InstancedBufferAttribute(new Float32Array((CAR_SLOTS + 1) * 2), 1);
   carWheelLeftGeo.setAttribute('wheelStyle', carWheelStyles);
   carWheelRightGeo.setAttribute('wheelStyle', carWheelStyles);
   const carWheelMat = createCarWheelMaterial({ instanced: true });
@@ -449,7 +449,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   const bodies = {};
   for (const kind of Object.keys(CAR_KINDS)) {
     if (CAR_KINDS[kind].rig) continue; // (Lamp: the semis' tractors are drawn by rigDrawer, below)
-    const n = Math.max(1, counts[kind]);
+    const n = Math.max(1, counts[kind] + (kind === 'van' ? 1 : 0));
     if (CAR_KINDS[kind].moto) {
       const spec = MOTO_SPECS[kind];
       const mat = createMotoMaterial();
@@ -505,8 +505,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   const RIDER_DISTANCE = 220;
   const _helmetScale = new THREE.Vector3();
 
-  const carWheelLeftInst = new THREE.InstancedMesh(carWheelLeftGeo, carWheelMat, CAR_SLOTS * 2);
-  const carWheelRightInst = new THREE.InstancedMesh(carWheelRightGeo, carWheelMat, CAR_SLOTS * 2);
+  const carWheelLeftInst = new THREE.InstancedMesh(carWheelLeftGeo, carWheelMat, (CAR_SLOTS + 1) * 2);
+  const carWheelRightInst = new THREE.InstancedMesh(carWheelRightGeo, carWheelMat, (CAR_SLOTS + 1) * 2);
   carWheelRightInst.userData.sharesPipelineWith = carWheelLeftInst;
 
   // 3D Collision Spark & Debris Particle Pool
@@ -558,11 +558,11 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     van: new THREE.InstancedMesh(policeLightbars.van.geometry, darkLightbarMat, 1)
   };
   const policeLightbarMeshes = [policeLightbars.sedan, policeLightbars.suv, policeLightbars.van, darkLightbars.sedan, darkLightbars.suv, darkLightbars.van];
-  const contacts = instancedFootprints(CAR_SLOTS + trailRides.count);
+  const contacts = instancedFootprints(CAR_SLOTS + trailRides.count + 1);
   const carShadowInst = new THREE.InstancedMesh(contacts.geometry,
     createContactShadowMaterial({ axles: contacts.axles }), contacts.sizes.count);
   carShadowInst.renderOrder = 998;
-  const casters = TIER.shadows ? carCasters(group, CAR_SLOTS, SHADOW_PROXY_LAYER) : null;
+  const casters = TIER.shadows ? carCasters(group, CAR_SLOTS + 1, SHADOW_PROXY_LAYER) : null;
 
   for (const b of Object.values(bodies)) {
     b.near.castShadow = b.near.receiveShadow = true;
@@ -631,6 +631,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   const player = { active: false, entity: null, x: 0, z: 0, vx: 0, vz: 0, fx: 0, fz: 1,
     halfW: 0.86, halfL: 2.18 };
   const nearEdges = [];
+  const dogService = { edges: nearEdges, vehicles, van: null, owner: null, officer: null };
   const nearHangoutEdges = []; // Lamp: the streets past a hangout among them (bikes and scooters: spawnVehicle)
   const nearFreeways = []; // Lamp: the freeway's links among them, where new cars go more often (see spawnVehicle)
   const nearSignals = [];
@@ -905,6 +906,9 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   function setStillBodies(list) { stillSource = list || []; }
   function gatherStill(playerEntity) {
     still.length = 0;
+    if (dogService.van) still.push(dogService.van);
+    if (dogService.owner) still.push(dogService.owner);
+    if (dogService.officer) still.push(dogService.officer);
     for (const b of stillSource) {
       const pos = b?.position;
       if (!pos || b === playerEntity || Math.abs(pos.y - groundHeight(pos.x, pos.z)) > 2.6) continue;
@@ -2923,8 +2927,10 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     v._gy = gy;
     return shown;
   }
+  const slope = [0, 0];
   function settle(v, rotY, length, width) {
-    [v._tp, v._tr] = groundTilt(v.x, v.z, rotY, length, width, v._gy);
+    groundTilt(v.x, v.z, rotY, length, width, v._gy, slope);
+    v._tp = slope[0]; v._tr = slope[1];
   }
 
   function renderCar(c) {
@@ -2951,6 +2957,11 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
     bodyInst.setMatrixAt(slot, dummy.matrix);
+    if (c.beacon) {
+      c.beacon.visible = true;
+      c.beacon.matrix.copy(dummy.matrix);
+      c.beacon.matrixWorldNeedsUpdate = true;
+    }
     if (casters && !near && !c.moto && (c.x - camX) ** 2 + (c.z - camZ) ** 2 < SHADE_REACH ** 2) {
       casters.add(spec, dummy.matrix);
     }
@@ -4280,8 +4291,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       rec.vx = rec.fx * speed + (entity.vx || 0);
       rec.vz = rec.fz * speed + (entity.vz || 0);
     }
-    rec.halfW = mode === 'cyclist' ? 0.35 : mode === 'person' ? 0.32 : entity?.boxW ?? 0.86;
-    rec.halfL = mode === 'cyclist' ? 0.85 : mode === 'person' ? 0.32 : entity?.boxL ?? 2.18;
+    rec.halfW = mode === 'cyclist' ? 0.35 : (mode === 'person' || mode === 'dog') ? 0.32 : entity?.boxW ?? 0.86;
+    rec.halfL = mode === 'cyclist' ? 0.85 : mode === 'person' ? 0.32 : mode === 'dog' ? 0.65 : entity?.boxL ?? 2.18;
   }
 
   function update(dt, elapsed, focusPos = null, playerEntity = null, activeMode = 'car', camera = null) {
@@ -4440,7 +4451,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     }
     // Lamp: the trailers pulled along after their tow vehicles (pullTrailer)
     for (const v of vehicles) if (v.tr && v.edge) pullTrailer(v);
-    if (player.active) {
+    if (player.active && player.mode !== 'dog') {
       // (the cruiser driving straight at them too: collideWithPlayer keeps it on its line)
       for (const v of vehicles) if (v.edge) collideWithPlayer(v, player);
       // Lamp: and a rig's trailer; and the player's own trailer (controllers.js `trailer.body`) as a body of its own
@@ -4460,6 +4471,10 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       else if (v.bodyType === 'semi' || v.bodyType === 'rollback') renderSemi(v);
       else renderCar(v);
       if (v.tr) renderTrailer(v);
+    }
+    if (dogService.van) {
+      dogService.van.beacon.visible = false;
+      renderCar(dogService.van);
     }
     // Lamp: where the rollbacks out on the road are, their beds ramps (trailers.js rampTop): as each was just drawn
     // (its height and slope this frame), or one out of view on the ground where it is
@@ -4819,6 +4834,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     cars,
     buses,
     peds: pedestrianSystem.peds,
+    dogs: pedestrianSystem.dogs,
+    dogService,
     setCrowdBusy: pedestrianSystem.setBusy,
     setTrafficShare,
     setNotice(fn) { onNotice = fn; },

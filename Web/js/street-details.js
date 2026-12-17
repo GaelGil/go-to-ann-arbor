@@ -7,6 +7,7 @@ import { parkFixtures } from './park-fixtures.js';
 import { fitSupports, parkFinish } from './park-finish.js';
 import { PAD_LIFT, pavilionIndex } from './pavilion-sites.js';
 import { pavilionModel } from './park-pavilions.js';
+import { DOG_PARKS, dogParkFixture } from './dog-park-sites.js';
 import { anchorFrame, settleParkSeats } from './park-ground.js';
 import { blockLift } from './wheel-support.js';
 import { b2bTop } from './b2b-trail.js';
@@ -70,6 +71,23 @@ function nearBuildings(cx, cz) {
 }
 
 // Instanced street furniture, traffic signals, trees and nearby light pools.
+
+// Query the same moving cells as the collision solver, including the
+// trunks streamed in around the viewer. A fallen fixture has no scent.
+export function nearestDogScent(near, x, z, ignore = null) {
+  let score = Infinity, best = null;
+  for (let i = 0; i < near.length; i++) {
+    const box = near[i], o = box.knock || box.fixedTree;
+    if (!o || o === ignore || o.down || o.loose) continue;
+    const k = o.kind;
+    if (k !== 'hydrant' && k !== 'tree' && k !== 'lamp') continue;
+    const d = (o.x-x)**2 + (o.z-z)**2;
+    if (d > 3.5*3.5) continue;
+    const weighted = k === 'hydrant' ? d*.44 : d;
+    if (weighted < score) { best = o; score = weighted; }
+  }
+  return best;
+}
 
 function createStreetSignBladeTexture(label) {
   const c = document.createElement('canvas');
@@ -1013,7 +1031,7 @@ async function buildStreetDetails(scene, colliders = [], streetFurniture = null,
     blockAt, trailGrid(TRAILS).clearance, orient);
   for (let i = 0; i < AM.length; i += 4) {
     const x = AM[i], z = AM[i + 1], kind = FURN_KINDS[AM[i + 2]];
-    if (!kind || !blockAt(x, z)) continue; // a point in a street is a slip of the map
+    if (!kind || dogParkFixture(x, z) || !blockAt(x, z)) continue; // a point in a street is a slip of the map
     // (Lamp: nor one under a field's bleachers (bleachers.js `keepOut`), where the map's bench or table is the stand's
     // own seating: Allmendinger Park's ball field)
     if (keepOut.some((b) => x > b.minX - 2.5 && x < b.maxX + 2.5 && z > b.minZ - 2.5 && z < b.maxZ + 2.5)) continue;
@@ -1021,6 +1039,11 @@ async function buildStreetDetails(scene, colliders = [], streetFurniture = null,
     putFurniture(kind[0], x, z, yaw, kind[1], kind[2]);
   }
   // Little Free Libraries, where OpenStreetMap has them, turned to face the nearest street
+  // Use the existing cedar benches, ground anchors, seating and shadows.
+  for (const site of DOG_PARKS) {
+    for (const [x, z, yaw] of site.benches) putFurniture('bench', x, z, yaw, 1.9, .6);
+  }
+
   const LIB = streetFurniture?.libraries || [];
   for (let i = 0; i < LIB.length; i += 2) {
     const x = LIB[i], z = LIB[i + 1];
@@ -1491,6 +1514,7 @@ async function buildStreetDetails(scene, colliders = [], streetFurniture = null,
   }));
   log(`[trees] ${beforeWalks - keptTrees.length} fill trees kept off park paths`);
   // every tree's crown from above (x, z, radius), for the town's picture under the far ground (outskirts.js paintTown)
+  keepWhere(keptTrees, t => t.champion || !dogParkFixture(t.x, t.z));
   const canopy = new Float32Array(keptTrees.length * 3);
   keptTrees.forEach((t, i) => {
     canopy[i * 3] = t.x; canopy[i * 3 + 1] = t.z;

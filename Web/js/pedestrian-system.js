@@ -155,7 +155,8 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
   const umbrellas = createUmbrellas(Math.max(8, Math.min(160, Math.round(NUM_PEDS * 0.4))), !LEAN && !XBOX);
   // (20 at once: enough for the hikes' woods, where about half the walkers have one)
   const MAX_DOGS = XBOX ? 0 : LEAN ? 4 : 20;
-  const dogs = MAX_DOGS ? createDogs(MAX_DOGS, LEAN) : null;
+  // A single park can be in range. Reserve six visitors and one player.
+  const dogs = createDogs(MAX_DOGS, LEAN || XBOX, 7);
   const SIT_CAP = Math.min(LEAN ? 40 : 90, Math.round(NUM_PEDS * 0.3));
   const handPos = new THREE.Vector3(), leashHand = new THREE.Vector3();
   const sitRoot = new THREE.Object3D();
@@ -1441,6 +1442,7 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
   // Hit by something the player's car sent flying (a curb cart, a trash can...: knockdowns.js) at (x, y, z) going
   // (vx, vz): anyone it reaches within r goes limp, thrown the way it was going
   function knockBy(x, y, z, r, vx, vz) {
+    if (player.mode === 'dog' || player.entity?.dogPassenger) return;
     const speed = Math.hypot(vx, vz);
     let hit = false;
     for (let i = 0; i < NUM_PEDS; i++) {
@@ -1718,7 +1720,7 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
     for (let i = 0; i < NUM_PEDS; i++) {
       const p = peds[i];
       if (!p.placed) continue;
-      if (pedRange) strike(p, player);
+      if (pedRange && !player.entity?.dogPassenger) strike(p, player);
       if (!p.ragdoll && !p.seat) { react(p); avoidPlayer(p); }
     }
     meet(dt);
@@ -1826,7 +1828,7 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
 
   function setRailCrossings(list) { rails = list || []; }
 
-  return { peds, meshes: [...pedCrowd.meshes, umbrellas.mesh, ...(dogs ? dogs.meshes : [])], update, setBusy, stats, setRailCrossings, setHitListener(fn) { onHit = fn; }, knockBy, onRiderHit: (x, z, speed) => onHit?.(x, z, speed) };
+  return { peds, dogs, meshes: [...pedCrowd.meshes, umbrellas.mesh, ...(dogs ? dogs.meshes : [])], update, setBusy, stats, setRailCrossings, setHitListener(fn) { onHit = fn; }, knockBy, onRiderHit: (x, z, speed) => onHit?.(x, z, speed) };
 }
 
 export { createPedestrianSystem, setSitSpots };

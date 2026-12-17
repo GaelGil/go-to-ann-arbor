@@ -120,7 +120,15 @@ export function settleSnow(mat, base, cover) {
   const damp = smoothstep(-0.29, -0.08, depth).mul(dust);
   const crustColor = trail ? snow.mul(scrub.mul(-1.08).add(1)) : snow;
   const ice = crustColor.mul(mix(vec3(1), vec3(.46, .53, .66), packed)).add(rim.mul(.07));
-  mat.colorNode = mix(base.mul(damp.mul(-0.2).add(1)), ice.add(hard), mask);
+  let surface = mix(base.mul(damp.mul(-0.2).add(1)), ice.add(hard), mask);
+  if (mark) {
+    // At the foot of a hydrant the cleared walk can have just a thin film
+    // of slush. Tint that too, but leave bare, dry paving alone.
+    const wet = paving ? mask.max(damp.mul(smoothstep(.36, .83, cover))) : mask;
+    const stain = smoothstep(.025, .78, mark.z).mul(wet);
+    surface = surface.mul(mix(vec3(1), vec3(1.12, .72, .034), stain));
+  }
+  mat.colorNode = surface;
 
   const wind = texture(slopes, broad).rg.mul(255).sub(128).div(480);
   const grit = texture(slopes, fine).ba.mul(255).sub(128).div(480);

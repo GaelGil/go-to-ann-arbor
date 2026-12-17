@@ -154,8 +154,9 @@ class TouchControls {
 
   setGetOutWords(words) {
     if (!this.getInOut || !this.root) return;
+    this.getInOut.hidden = this.mode === 'dog' && !words;
     this.getInOut.setAttribute('aria-label', words);
-    this.setIcon('getinout', TOUCH_ICONS[words] || 'i-get-in');
+    this.setIcon('getinout', words.startsWith('Play as ') ? 'i-paw' : TOUCH_ICONS[words] || 'i-get-in');
   }
 
   setIcon(action, id) {
@@ -164,25 +165,29 @@ class TouchControls {
   }
 
   setMode(mode) {
-    if (!['person', 'car', 'cyclist', 'helicopter', 'kayak'].includes(mode)) return;
+    if (!['person', 'dog', 'car', 'cyclist', 'helicopter', 'kayak'].includes(mode)) return;
     this.reset();
     if (!this.root) return;
     if (this.getInOut) {
       this.getInOut.hidden = false;
       this.setGetOutWords(mode === 'person' ? 'Get in' : 'Get out');
     }
-    if (this.horn) this.horn.hidden = mode !== 'car';
+    if (this.horn) {
+      this.horn.hidden = mode !== 'car' && mode !== 'dog';
+      this.horn.setAttribute('aria-label', this.controller.dog?.active ? 'Bark' : 'Horn');
+    }
+    this.setIcon('tow', mode === 'dog' ? 'i-paw' : 'i-tow');
     this.mode = mode;
     if (this.siren) this.siren.hidden = mode !== 'car' || !this.sirenCan;
     if (this.tow) this.tow.hidden = mode !== 'car' || !this.towWords;
     const motorbike = mode === 'car' && this.controller.entities.car.bike && !this.controller.entities.car.quiet;
     const bmx = mode === 'car' && this.controller.entities.car.bmx;
-    const labels = { boost: mode === 'person' ? 'Run' : bmx ? 'Trick' : 'NOS',
+    const labels = { boost: mode === 'dog' ? 'Zoom' : mode === 'person' ? 'Run' : bmx ? 'Trick' : 'NOS',
       up: bmx ? 'Hop' : motorbike ? 'Wheelie' : this.controller.entities.person.sled ? 'Back to top' : mode === 'helicopter' ? 'Ascend' : mode === 'car' ? 'Handbrake' : 'Jump', down: 'Descend' };
     for (const button of this.buttons) {
       const action = button.getAttribute('data-touch-action');
-      button.hidden = (action === 'up' && mode !== 'person' && mode !== 'helicopter' && mode !== 'car') || (action === 'down' && mode !== 'helicopter')
-        || (action === 'boost' && !bmx && !(mode === 'car' && this.controller.entities.car.nos)
+      button.hidden = (action === 'up' && mode !== 'person' && mode !== 'dog' && mode !== 'helicopter' && mode !== 'car') || (action === 'down' && mode !== 'helicopter')
+        || (action === 'boost' && !bmx && mode !== 'dog' && !(mode === 'car' && this.controller.entities.car.nos)
           && !(mode === 'person' && this.controller.entities.person.stamina?.available));
       if (action === 'boost') button.textContent = labels.boost;
       button.setAttribute('aria-label', labels[action]);
@@ -214,7 +219,7 @@ class TouchControls {
   setTow(words) {
     this.towWords = words;
     if (!this.tow) return;
-    this.tow.hidden = this.mode !== 'car' || !words;
+    this.tow.hidden = (this.mode !== 'car' && this.mode !== 'dog') || !words;
     if (words) this.tow.setAttribute('aria-label', words);
   }
 

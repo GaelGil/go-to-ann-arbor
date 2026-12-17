@@ -267,9 +267,10 @@ function buildAnimals(group) {
   }
 
   // --- what's coming: the player's vehicle or feet, and the traffic near -------------------------------------
-  const RADIUS = { person: 0.45, cyclist: 1.0, car: 2.5, helicopter: 7, kayak: 1.6 };
+  const RADIUS = { dog: .41, person: 0.45, cyclist: 1.0, car: 2.5, helicopter: 7, kayak: 1.6 };
   const threats = [];
   const player = { x: 0, y: 0, z: 0, vx: 0, vz: 0, has: false, still: 0 };
+  const canine = { dog: null, player: true, air: false, loud: false, lawn: false };
   function gatherThreats(ctx, dt) {
     threats.length = 0;
     playerThreat(player, ctx.player, ctx.mode, dt);
@@ -288,6 +289,14 @@ function buildAnimals(group) {
       player.still = mode === 'person' && speed < 0.35 ? player.still + dt : 0;
       const r = mode === 'car' && ent.bike ? 1.1 : RADIUS[mode] ?? 1;
       const vehicle = mode === 'car' || mode === 'cyclist';
+      if (mode === 'dog') {
+        canine.x = p.x; canine.y = p.y; canine.z = p.z;
+        canine.vx = ent.rig.vx; canine.vz = ent.rig.vz;
+        canine.speed = Math.abs(ent.speed); canine.r = r;
+        canine.dog = ent; canine.calling = ent.barkTime > .2;
+        threats.push(canine);
+        return;
+      }
       threats.push({ x: p.x, y: p.y, z: p.z, vx: player.vx, vz: player.vz, speed, r, loud: vehicle && speed > 2, air: mode === 'helicopter', player: true, foot: mode === 'person', bike: mode === 'cyclist', still: player.still,
         lawn: vehicle && speed > 2 && habitat.lawnAt(p.x, p.z) });
     }
@@ -336,7 +345,11 @@ function buildAnimals(group) {
       if (d > 48) continue;
       const closing = d > 0.01 ? (t.vx * dx + t.vz * dz) / Math.hypot(dx, dz) : t.speed;
       let k = 0;
-      if (closing > 0.6 && d < (3 + closing * 1.7) * reach) k = 1 + closing / Math.max(0.5, d);
+      if (t.dog) {
+        if (Math.abs(s.y-t.y) > 5) continue;
+        if (t.calling && d < 18) k = 2.6;
+        else if (d < 2.45 || (closing > .57 && d < Math.min(12, 3.7+closing*1.27))) k = 1.7;
+      } else if (closing > 0.6 && d < (3 + closing * 1.7) * reach) k = 1 + closing / Math.max(0.5, d);
       else if (d < 2.4 * reach && t.speed > 0.45) k = 0.8; // walking right up to it
       else if (t.loud && d < 11 * reach) k = 0.6; // an engine, a bike rushing by
       else if (t.air && d < 30) k = 0.9; // the helicopter low
@@ -834,6 +847,18 @@ function buildAnimals(group) {
   }
 
   const order = [];
+  // Borrow a live squirrel, never a new record. On a trunk the dog
+  // can still track its gaze upward, but can't steer after it.
+  function nearestSquirrel(x, z, fx, fz, r = 18) {
+    let best = null, score = r*r;
+    for (let i = 0; i < order.length; i++) {
+      const a = order[i];
+      if (a.mode !== 'ground') continue;
+      const dx = a.x-x, dz = a.z-z, d2 = dx*dx+dz*dz;
+      if (d2 < score && dx*fx + dz*fz > .34*Math.sqrt(d2)) { score = d2; best = a; }
+    }
+    return best;
+  }
   let reported = false, lastLog = 0;
   function update(dt, elapsed, ctx) {
     dt = Math.min(dt, 0.1);
@@ -882,6 +907,7 @@ function buildAnimals(group) {
     // the squirrels' and the deer's shaders, to make ahead (main.js' compileLater, detached)
     *toPrepare() { yield* kit.toPrepare(); yield* deer.toPrepare(); },
     stats: kit.stats,
+    nearestSquirrel,
     get count() { return alive.size; },
     riverBirds,
     deer,

@@ -104,7 +104,8 @@ function createWaterSplash(scene) {
   const ring = (x, y, z, r, grow, life, a = 1) => {
     live = true;
     const g = R[ringCursor]; ringCursor = (ringCursor + 1) % MAX_RINGS;
-    Object.assign(g, { x, y: y + 0.03, z, r, grow, life, age: 0, a });
+    g.x = x; g.y = y+.03; g.z = z; g.r = r;
+    g.grow = grow; g.life = life; g.age = 0; g.a = a;
   };
 
   // going in: v the vehicle's velocity, size its half width (bike about 0.4, car about 1)
@@ -220,6 +221,42 @@ function createWaterSplash(scene) {
   const tip = new THREE.Vector3(), speed = new THREE.Vector3();
   let seed = 7948;
   const toss = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+  // Wake at the shoulders, then a travelling fan of fine droplets from
+  // nose to tail as the dog shakes. Use the paddle pool even on phones.
+  let ringIn = 0, sprayCarry = 0, paddling = false;
+  function dogSplash(pet, dt) {
+    if (!pet || (!pet.swim && pet.shake <= 0)) {
+      paddling = false;
+      ringIn = sprayCarry = 0;
+      return;
+    }
+    const swim = pet.swim, p = pet.position;
+    const scale = pet.rig.breed.scale, speed = Math.abs(pet.speed);
+    const sn = Math.sin(pet.heading), cs = Math.cos(pet.heading);
+    if (swim && (ringIn -= dt) <= 0) {
+      ringIn = .26 - Math.min(.145,speed*.028);
+      ring(p.x,p.y,p.z,.19*scale,(paddling ? .46 : 1.16)*scale,.89,.22);
+    }
+    const shake = Math.sin(Math.PI*pet.shake);
+    if (swim && !paddling) sprayCarry += 24*scale;
+    paddling = swim;
+    sprayCarry += dt*scale*(swim ? 24+speed*7 : shake*318);
+    while (sprayCarry >= 1) {
+      sprayCarry--;
+      const d = drop(), along = (swim ? .18 + toss()*.12 : .42-toss()*.78)*scale;
+      const side = (toss() > .5 ? 1 : -1), off = (.105+.036*toss())*scale*side;
+      const out = side*(swim ? .35 + toss() : (1.25+2.43*toss())*(.62+.38*shake));
+      const forward = swim ? -toss()*.74 : (toss()-.5)*1.92;
+      d.x = p.x + sn*along + cs*off;
+      d.y = p.y + (swim ? .045 : (.47 + along*.38 + toss()*.12)*scale);
+      d.z = p.z + cs*along - sn*off;
+      d.vx = forward*sn + out*cs; d.vz = forward*cs - out*sn;
+      d.vy = swim ? 1.1+toss()*1.24 : (toss()-.29)*3.25;
+      d.floor = p.y; d.r = (.004+toss()*.007)*scale;
+      d.age = 0; d.life = .79; d.streak = .013;
+    }
+  }
+
   function paddle(k, dt) {
     if (dt <= 0) return;
     const pole = k?.boat === 'kayak' && !k.beached && k.strokeAmp > .02 ? k.paddle : null;
@@ -392,7 +429,7 @@ function createWaterSplash(scene) {
     ringFade.needsUpdate = true;
   }
 
-  return { group, update, track, spray, paddle };
+  return { group, update, track, spray, paddle, dogSplash };
 }
 
 export { createWaterSplash };

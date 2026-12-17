@@ -199,9 +199,12 @@ function features() {
   return atlas;
 }
 
-export function portrait(q, skin, hair, traits, dx, dy) {
+export function portrait(q, skin, hair, traits, dx, dy, smile = float(0)) {
   const u = abs(q.x).mul(mix(1, -1, traits.z));
-  const uv = vec2(u.add(.128), q.y.sub(1.49)).div(.256);
+  // Lift the corners and spread the existing lip ink. Keep the eyes,
+  // nose and beard stationary, including on a mirrored blink.
+  const cheek = smile.mul(smoothstep(.006, .026, abs(q.x))).mul(smoothstep(.008, .026, abs(q.y.sub(1.553))).oneMinus());
+  const uv = vec2(u.mul(cheek.mul(-.13).add(1)).add(.128), q.y.sub(1.49).sub(cheek.mul(.0062))).div(.256);
   const ink = texture(features(), uv).grad(dx.div(.256), dy.div(.256)).toVar();
   const front = smoothstep(.02, .057, q.z);
   const beard = mix(traits.x, float(1), step(1.613, q.y));

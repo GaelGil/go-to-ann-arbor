@@ -400,13 +400,14 @@ class CameraSystem {
       const weights = [1, 2, 1.5, 2]; // favour the apex and the landing
       // On tree-lined streets try just inside the trees before climbing higher.
       // A bike and its rider read better from the nearer position.
+      const ride = driveBy && entity.dogPassenger?.out > .62;
       const nearBike = driveBy && entity.bike && hv <= 43;
       search: for (const lift of nearBike ? [1.2, 0, 4, 8, 14] : [0, 1.2, 4, 8, 14]) {
         const close = lift === 1.2;
         if (close && (!driveBy || hv > 43)) continue;
         const out = close ? .63 : 1 + lift * .04;
         for (const back of [0, -.3, .35]) {
-          for (const s of [1, -1]) {
+          for (const s of ride ? [-1, 1] : [1, -1]) {
             const x = ax + sx * side * out * s + sz * side * back, z = az + sz * side * out * s - sx * side * back;
             const y = Math.max(above(x, z) + 1.1, floorY) + lift;
             if (hides(x, y, z)) continue;
@@ -438,7 +439,13 @@ class CameraSystem {
       }
       this.currentPos.copy(jc.pos);
       this.currentLookAt.set(p.x, p.y + 0.6, p.z);
-      this.setFov((nearBike ? 35 : 40) - 16 * highArc);
+      jc.wideFov = (nearBike ? 35 : 40) - 16 * highArc;
+      if (ride) {
+        jc.windowTime = Math.min(3.32, tLeft*.94);
+        jc.windowYaw = entity.heading;
+        jc.windowAge = 0;
+      }
+      this.setFov(ride ? 41 : jc.wideFov);
       log((launch ? `[jump cam] cut to the side of a wipeout at ${Math.round(hv * 2.237)} mph` : `[jump cam] cut to the side for about ${tLeft.toFixed(1)} s in the air`) + `, ${best.lift} m up${best.missed ? ' (partly hidden)' : ''}`);
     }
     // a body is down once it lies still (or has tumbled a good while), a car once it lands
@@ -492,8 +499,27 @@ class CameraSystem {
     }
     const copHolds = cop && jc.copFlew && (cop.airborne || jc.copSeen < 0.6) && jc.after < 3;
     if (jc.after > (jc.trick ? .16 : jc.stats ? 1.0 : 0.8) && !copHolds) return this.endJumpCam(), false;
-    // the camera stays put and pans with the car, a little lazily so it feels hand-held; with a cruiser, at a point
-    // between the two, and opened wide enough to hold both
+    // A riding dog gets a moving shot, with the usual jump camera as
+    // fallback if a building cuts it off or a cruiser follows the jump.
+    if (jc.windowTime) {
+      const ride = entity.dogPassenger;
+      if (ride && !cop?.airborne && (jc.windowAge > jc.windowTime*.7 || (ride.out > .59 && !entity.tumble))) {
+        const eye = this.currentPos, at = this.currentLookAt;
+        ride.jumpView(eye, at, Math.min(1,jc.windowAge/jc.windowTime), jc.windowYaw);
+        jc.windowAge += dt;
+        if (eye.y > s.surface(eye.x,eye.z) + .42 && !this.controllerManager.solidAt?.(eye.x,eye.y,eye.z)) {
+          this.camera.userData.sightLine = at;
+          this.camera.position.copy(eye);
+          this.camera.lookAt(at);
+          return true;
+        }
+      }
+      jc.windowTime = 0;
+      this.currentLookAt.set(p.x,p.y+.6,p.z);
+      this.setFov(jc.wideFov);
+    }
+    // Stationary camera pans with the car. For an airborne cruiser,
+    // aim between the two and open wide enough to hold both.
     this.currentPos.copy(jc.pos);
     this._desiredLook.set(p.x, p.y + 0.6, p.z);
     if (cop) {
@@ -770,7 +796,8 @@ class CameraSystem {
     const cm = this.controllerManager;
     let clear = 1, throughShop = false;
     const parking = cm.parking;
-    if (cm.solidAt && entity.type !== 'helicopter' && !(parking && parking.inside(entity.position.x, entity.position.z))) {
+    if (entity.type === 'dog') clear = cm.dogSight(entity.position, this.currentPos);
+    else if (cm.solidAt && entity.type !== 'helicopter' && !(parking && parking.inside(entity.position.x, entity.position.z))) {
       const hx = entity.position.x, hy = entity.position.y + 1.2, hz = entity.position.z;
       const dx = this.currentPos.x - hx, dy = this.currentPos.y - hy, dz = this.currentPos.z - hz;
       // Skimming parallel to a facade, a corner of the lens can be
@@ -816,7 +843,11 @@ class CameraSystem {
     // of the player. Carry the camera over their head through the gap.
     const k = this.wallPull;
     const lift = entity.type === 'person' ? clamp01((.4 - k) / .28) : 0;
-    const hy = entity.position.y + (throughShop ? 2.03 : 1.2 + .83 * lift);
+    if (entity.type === 'dog') {
+      this.currentLookAt.x += (entity.position.x-this.currentLookAt.x)*(1-k);
+      this.currentLookAt.z += (entity.position.z-this.currentLookAt.z)*(1-k);
+    }
+    const hy = entity.position.y + (entity.type === 'dog' ? 1.42 : throughShop ? 2.03 : 1.2 + .83 * lift);
     this.currentPos.set(
       entity.position.x + (this.currentPos.x - entity.position.x) * k,
       hy + (this.currentPos.y - hy) * k,
@@ -984,7 +1015,7 @@ class CameraSystem {
       !transfer && !entity.onBus && !entity.sled && !entity.sitting && !entity.swing;
     const inside = this.controllerManager.viewInside && !back;
     // The upper hand passes close to the paddler's face on each recovery.
-    const near = walking ? .1 : entity.boat === 'kayak' && inside ? .075 : (entity.cockpit || transfer || helmet) && inside ? .142 : .35;
+    const near = entity.type === 'dog' || (inside && entity.dogPassenger) ? .055 : walking ? .1 : entity.boat === 'kayak' && inside ? .075 : (entity.cockpit || transfer || helmet) && inside ? .142 : .35;
     if (this.camera.near !== near) {
       this.camera.near = near;
       this.camera.updateProjectionMatrix();
@@ -996,6 +1027,15 @@ class CameraSystem {
 
     switch (this.activePresetId) {
       case 'chase': {
+        const ride = entity.dogPassenger || (entity.passenger?.exiting && entity.passenger);
+        if (ride && (ride.exiting || ride.phase < 1 || transfer)) {
+          ride.doorView(desiredPos, desiredLook);
+          break;
+        }
+        if (entity.type === 'dog') {
+          entity.view(desiredPos, desiredLook, totalYaw, this.orbitPitchOffset, this.zoomMultiplier, false);
+          break;
+        }
         if (entity.sled) {
           // Follow the grade from a low angle and keep the rider
           // in frame when the camera orbits the sled.
@@ -1032,6 +1072,18 @@ class CameraSystem {
           entity.position.y + entity.cameraTargetOffset.y + lookUpBias + (this.lookUp || 0),
           entity.position.z + Math.cos(viewYaw) * 5.2
         );
+        if (ride && !back) {
+          // Close enough to see the ears stream back, while keeping the
+          // centre of the lane and the road ahead in the shot.
+          const scale = this.zoomMultiplier, yaw = totalYaw;
+          const arm = (Math.max(1.9,entity.boxL) + 2.77)*scale;
+          const offset = (1.69 + ride.out*.81)*scale;
+          const x = Math.sin(yaw), z = Math.cos(yaw), along = arm*Math.cos(this.orbitPitchOffset);
+          desiredPos.set(entity.position.x-x*along-z*offset,
+            entity.position.y + 1.78*scale + arm*Math.sin(this.orbitPitchOffset), entity.position.z-z*along+x*offset);
+          desiredLook.set(entity.position.x+x*2.62-z*.42,
+            entity.position.y+1.18+(this.lookUp || 0),entity.position.z+z*2.62+x*.42);
+        }
         if (entity.fall?.pose) {
           // Keep the hip and the fallen bike together while lifting.
           const lifting = 1 - THREE.MathUtils.smoothstep(entity.fall.lift, .24, .94);
@@ -1042,6 +1094,10 @@ class CameraSystem {
       }
 
       case 'pov': {
+        if (entity.type === 'dog') {
+          entity.view(desiredPos, desiredLook, totalYaw, this.orbitPitchOffset, 1, true);
+          break;
+        }
         if (transfer && !back) {
           const { car, person } = this.controllerManager.entities;
           transferView(transfer, car, person, desiredPos, desiredLook, this.orbitYawOffset, this.orbitPitchOffset);
@@ -1049,6 +1105,10 @@ class CameraSystem {
         }
         if (entity.cockpit) {
           entity.chassisPivot.updateWorldMatrix(true, false);
+          if (entity.dogPassenger && !back) {
+            entity.dogPassenger.view(desiredPos, desiredLook, this.orbitYawOffset, this.orbitPitchOffset);
+            break;
+          }
           driverView(entity.cockpit.layout, entity.chassisPivot.matrixWorld, desiredPos, desiredLook,
             this.orbitYawOffset, this.orbitPitchOffset, back);
           break;
@@ -1318,7 +1378,7 @@ class CameraSystem {
       if (at) focus.copy(at);
       else {
         focus.copy(entity.position);
-        focus.y += entity.type === 'kayak' ? .55 : 1;
+        focus.y += entity.type === 'dog' ? .58*entity.rig.breed.scale : entity.type === 'kayak' ? .55 : 1;
       }
       this.camera.userData.sightLine = focus;
     }
