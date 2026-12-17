@@ -2375,7 +2375,8 @@ async function initApp() {
     const h = Math.floor(t.hour), m = Math.round((t.hour - h) * 60) % 60;
     const time = `${((h + 11) % 12) + 1}:${String(m).padStart(2, '0')} ${h % 24 < 12 ? 'AM' : 'PM'}`;
     const where = [...(elLocation?.querySelectorAll('.street-sign') || [])].map((s) => s.textContent).slice(0, 2).join(' & ');
-    const vehicle = controllerManager.getActiveEntity()?.label || '';
+    const vehicle = (controllerManager.activeMode === 'dog' ? controllerManager.entities.car
+      : controllerManager.getActiveEntity())?.label || '';
     const rnd = (n) => Math.floor(Math.random() * n);
     const ticket = el('div', 'tk');
     const head = el('div', 'tk-head');
@@ -3303,6 +3304,7 @@ async function initApp() {
     sledding.quit();
     arrival = null;
     endChampionFlyover();
+    trafficSystem.onPlayerTeleport?.();
     const destination = controllerManager.teleportActiveTo(x, z, heading);
     log(`[teleport] asked ${x.toFixed(1)}, ${z.toFixed(1)} → landed ${destination.x.toFixed(1)}, ${destination.z.toFixed(1)} as ${controllerManager.activeMode}`);
     touchControls.reset();

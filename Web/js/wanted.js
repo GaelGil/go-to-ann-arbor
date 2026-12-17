@@ -79,7 +79,7 @@ function createWanted() {
   // a star row over the minimap while the player is wanted: five, the ones earned lit, flashing a moment as
   // one is gained
   let el = null, shown = -1, flashUntil = 0;
-  function hud(now) {
+  function hud(now, visibleStars = stars) {
     if (typeof document === 'undefined') return;
     // (the screen's controls made again when the game's code runs again for a change: the stars go back in with them)
     if (el && !el.isConnected) { el = null; shown = -1; }
@@ -93,12 +93,12 @@ function createWanted() {
       if (corner) corner.prepend(el); else document.body.appendChild(el);
     }
     const flash = now < flashUntil && Math.floor(now * 6) % 2 === 0;
-    const key = stars * 2 + (flash ? 1 : 0);
+    const key = visibleStars * 2 + (flash ? 1 : 0);
     if (key === shown) return;
     shown = key;
-    el.classList.toggle('show', stars > 0);
+    el.classList.toggle('show', visibleStars > 0);
     el.classList.toggle('flash', flash);
-    [...el.children].forEach((s, i) => s.classList.toggle('on', i < stars));
+    [...el.children].forEach((s, i) => s.classList.toggle('on', i < visibleStars));
   }
 
   function starsOf(h) {
@@ -136,15 +136,17 @@ function createWanted() {
   // each frame: running from the police (`fleeing`) heats it up, a star about every 22 seconds of it, whichever star
   // they're at (from the heat that star takes, where the worst thing done put them there)
   const FLEE_STAR = 22;
-  function update(dt, now, fleeing) {
-    if (fleeing && stars && stars < 5) {
+  function update(dt, now, fleeing, inControl = true) {
+    // An AI-controlled handler keeps the driving record. Running after a dog
+    // does not count as evasion, and the dog has its own Animal Control HUD.
+    if (inControl && fleeing && stars && stars < 5) {
       heat = Math.max(heat, STAR_HEAT[stars]) + dt * (STAR_HEAT[stars + 1] - STAR_HEAT[stars]) / FLEE_STAR;
       const before = stars;
       stars = Math.min(5, starsOf(heat));
       if (stars > before) flashUntil = now + 2;
     }
     if (!stars) for (const [kind, r] of record) if (now - r.at > FORGET) record.delete(kind);
-    hud(now);
+    hud(now, inControl ? stars : 0);
   }
 
   // the citation: everything on the record, worst first within each kind's line, then wiped clean

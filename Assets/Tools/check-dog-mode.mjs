@@ -13,7 +13,7 @@ const { footArrivalMode, TELEPORT_LOCATIONS } = await import('../../Web/js/city-
 const { buildDogParks } = await import('../../Web/js/dog-parks.js');
 const { dogParkAt, dogParkFixture, DOG_PARKS } = await import('../../Web/js/dog-park-sites.js');
 const { PlayerDog } = await import('../../Web/js/player-dog.js');
-const { dogCitation } = await import('../../Web/js/wanted.js');
+const { createWanted, dogCitation } = await import('../../Web/js/wanted.js');
 const { dogModel } = await import('../../Web/js/dog-model.js');
 globalThis.__menorahWatch?.unref();
 
@@ -172,6 +172,31 @@ for (const [section, bark, mark] of [['9:47(2)',true,false], ['9:47(3)',false,tr
   assert.ok(message.includes(section));
   assert.ok(dogCitation(bark,mark).includes(section));
   assert.ok(!dogCitation(mark,bark).includes(section));
+}
+
+// An existing driver's chase must not award more stars for zoomies. The
+// same record comes back when the human takes control again.
+{
+  const prior = globalThis.document;
+  const hud = { isConnected:true, setAttribute(){}, children:[],
+    classList:{ toggle(key,on){ this[key]=on; } } };
+  globalThis.document = { createElement:()=>hud, querySelector:()=>({prepend(){}}) };
+  try {
+    const record = createWanted();
+    record.offence('pedestrian',0);
+    record.update(.1,.1,false);
+    assert.ok(hud.classList.show && record.stars === 3);
+    record.update(55,55,true,false);
+    assert.ok(!hud.classList.show && record.stars === 3 && record.has('pedestrian'));
+    record.update(.1,55.1,false);
+    assert.ok(hud.classList.show && record.stars === 3);
+    record.update(25,80,true);
+    assert.ok(record.stars > 3);
+    record.clear(81);
+    assert.ok(!hud.classList.show && !record.stars);
+  } finally {
+    globalThis.document = prior;
+  }
 }
 
 // Exercise the same mode choice and body clearance as a teleport button.
