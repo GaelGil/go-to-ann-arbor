@@ -3958,7 +3958,6 @@ async function initApp() {
     hydrantSpray.update(dt, cameraSystem.camera);
     coinSpill.update(dt);
     audioSystem?.gush?.(hydrantSpray.gushes(gushList));
-    skidEffects.update(dt, controllerManager.entities.car, controllerManager.activeMode === 'car', cameraSystem.camera);
     // (a snowplow driven through the snow leaves a windrow and heaps: snow-banks.js)
     snowBanks.plowStep(dt, controllerManager.entities.car, controllerManager.activeMode === 'car');
 
@@ -3975,6 +3974,7 @@ async function initApp() {
     // the playground swings: those ridden or still swinging, and the empty ones near a player swaying in the wind
     if (controllerManager.swings) controllerManager.swings.update(dt, controllerManager.entities.person.position, swingCreak);
     controllerManager.update(dt, elapsed, cameraSystem.initialized ? cameraSystem.currentPos : null);
+    skidEffects.update(dt, controllerManager.entities.car, controllerManager.activeMode === 'car', cameraSystem.camera);
     dogParks.update(dt, controllerManager.getActiveEntity().position,
       controllerManager.activeMode === 'person' || controllerManager.activeMode === 'dog',
       controllerManager.activeMode === 'dog' ? controllerManager.entities.person.position : null);

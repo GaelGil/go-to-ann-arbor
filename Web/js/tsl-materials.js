@@ -2820,7 +2820,7 @@ hot(import.meta).dispose(() => {
   sewerMap?.dispose();
 });
 
-function asphaltGrain(p = positionWorld.xz) {
+export function asphaltGrain(p = positionWorld.xz) {
   asphaltMap ??= asphaltTile(pavingSize);
   return texture(asphaltMap, p.mul(100 / pavingSize)).r.sub(0.5);
 }
