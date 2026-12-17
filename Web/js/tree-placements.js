@@ -1,4 +1,5 @@
 import { blockAt } from './city-config.js';
+import { GEO } from './city-geodata.js';
 import { LIFT } from './ground-lifts.js';
 
 function hashPos(x, y, z) {
@@ -141,8 +142,13 @@ function dropCanopyFill(sites, reach = 2.5) {
     cells.get(k).push(t);
   }
   if (!cells.size) return sites;
+  // and every fill tree in a park the survey covers (one surveyed tree to each SURVEYED m² of it or more, as in
+  // Allmendinger Park, 157 to its 3.4 ha): there the canopy only saw the surveyed trees from above, and its fill stood
+  // among them as a second, made-up park of trees (not where the map draws woods: the survey leaves a park's woods out)
+  const surveyed = surveyedParks(sites);
   return sites.filter((t) => {
     if (!t.likeStreet || t.height) return true;
+    if (surveyed.length && !t.woods && surveyed.some((p) => t.x > p.x0 && t.x < p.x1 && t.z > p.z0 && t.z < p.z1 && inRings(p.rings, t.x, t.z))) return false;
     const cx = Math.floor(t.x / reach), cz = Math.floor(t.z / reach);
     if (!near.has(key(cx, cz))) return true;
     for (let ix = cx - 1; ix <= cx + 1; ix++) for (let iz = cz - 1; iz <= cz + 1; iz++) {
@@ -153,6 +159,36 @@ function dropCanopyFill(sites, reach = 2.5) {
   });
 }
 
+const SURVEYED = 900;
+const inRing = (r, x, z) => {
+  let inside = false;
+  for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+    if ((r[i + 1] > z) !== (r[j + 1] > z) && x < ((r[j] - r[i]) * (z - r[i + 1])) / (r[j + 1] - r[i + 1]) + r[i]) inside = !inside;
+  }
+  return inside;
+};
+// (outer ring less its holes)
+const inRings = (rings, x, z) => inRing(rings[0], x, z) && !rings.slice(1).some((h) => inRing(h, x, z));
+const ringArea = (r) => { let a = 0; for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) a += r[j] * r[i + 1] - r[i] * r[j + 1]; return Math.abs(a) / 2; };
+function surveyedParks(sites) {
+  const trees = sites.filter((t) => t.surveyedPark), out = [];
+  for (const park of GEO.parks || []) {
+    if (park.cat === 'golf') continue;
+    for (const ring of park.rings || []) { // (each a part of the park, flat x, z)
+      const list = Array.isArray(ring[0]) ? ring : [ring], o = list[0];
+      if (!o || o.length < 6) continue;
+      let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+      for (let i = 0; i < o.length; i += 2) { x0 = Math.min(x0, o[i]); x1 = Math.max(x1, o[i]); z0 = Math.min(z0, o[i + 1]); z1 = Math.max(z1, o[i + 1]); }
+      const area = ringArea(o) - list.slice(1).reduce((a, h) => a + ringArea(h), 0);
+      let n = 0;
+      for (const t of trees) if (t.x > x0 && t.x < x1 && t.z > z0 && t.z < z1 && inRings(list, t.x, t.z)) n++;
+      if (n >= 5 && n * SURVEYED >= area) out.push({ name: park.name, rings: list, x0, x1, z0, z1, n, area });
+    }
+  }
+  return out;
+}
+
+// Give the walking surface room for a flared trunk, including at forks.
 // Give the walking surface room for a flared trunk, including at forks.
 // Apply before the tree instances, canopy and collision bodies are built.
 export function pathTreeFilter(clearance, hikeClearance, species, canStand) {
