@@ -5,7 +5,7 @@ import { noop } from './offline-scene.mjs';
 
 const THREE = await import('three/webgpu');
 const { createPreWarBuildingMaterial, createParkLawnMaterial, createPuffMaterial, WALL_KINDS } = await import('../../Web/js/tsl-materials.js');
-const { BODY_SPECS, buildCarProxyGeometry, carAttributes, createLoftedCarMaterial } = await import('../../Web/js/cars.js');
+const { BODY_SPECS, buildCarGeometry, buildCarProxyGeometry, carAttributes, createLoftedCarMaterial } = await import('../../Web/js/cars.js');
 const { drawOver } = await import('../../Web/js/terrain.js');
 const { dressForSnow } = await import('../../Web/js/snow-cover.js');
 const { createGardens } = await import('../../Web/js/gardens.js');
@@ -142,6 +142,13 @@ assert.deepEqual([coat.getX(0), coat.getX(1), coat.getY(1), coat.getX(2)], [1, 2
 assert.ok(moving.geometry.attributes.carSnow.array.every(x => x === 0));
 assert.notEqual(createLoftedCarMaterial(BODY_SPECS.pickup, 0x334455), moving.material);
 
+const driven = new THREE.Mesh(buildCarGeometry(BODY_SPECS.pickup, false, true),
+  createLoftedCarMaterial(BODY_SPECS.pickup, 0x334455, { slot: 1 }));
+assert.equal(dressForSnow(driven), 1);
+assert.equal(dressForSnow(driven), 0);
+assert.equal(driven.geometry.hasAttribute('carSnow'), false);
+assert.equal(driven.geometry.hasAttribute('paintColor'), false);
+
 for (const forceWebGL of [true, false]) {
   const renderer = new THREE.WebGPURenderer({ forceWebGL, canvas: { width: 64, height: 64, style: {} } });
   renderer.hasFeature = () => false;
@@ -243,6 +250,15 @@ for (const forceWebGL of [true, false]) {
   assert.ok(sky.includes(forceWebGL ? 'uniform sampler3D' : 'texture_3d'));
   assert.ok(!build(new THREE.Mesh(geometry, narrow))[1].includes(forceWebGL ? 'uniform sampler3D' : 'texture_3d'));
 
+  // Snow on the player's car uses its uniforms. Changing the coverage must
+  // not require an instanced paint attribute or a different shader program.
+  const mask = driven.material.userData.carSnow.value;
+  mask.setScalar(0);
+  const dry = build(driven);
+  mask.set(1, .5, 0, .4);
+  assert.deepEqual(build(driven), dry);
+  assert.ok(!dry[0].includes('paintColor') && !dry[0].includes('carSnow'));
+  assert.ok(dry[1].includes('65535'));
   const [vertex, fragment] = build(moving);
   assert.ok(vertex.includes('carSnow'));
   const [parkedVertex, parkedFragment] = build(parked);

@@ -4,17 +4,41 @@ import { groundHeight } from './terrain.js';
 import { cityUniforms } from './tsl-materials.js';
 import { blockLift } from './wheel-support.js';
 
-// Per car, only after a hit. The instance slot can change at every sort.
 // Each of the four pairs goes rear to front, with -x in the high byte.
+// The parked slot and the driver's uniform use the same quantization.
+function pair(q, j) {
+  return Math.round(q[2 * j] * 255) * 256 + Math.round(q[2 * j + 1] * 255);
+}
+
 export function writeCarSnow(attr, i, c) {
   const q = c.snowPatches;
   if (!q) {
     attr.array.fill(Math.round((c.snow ?? 1) * 255) * 257, i * 4, i * 4 + 4);
   } else {
-    for (let j = 0; j < 4; j++) attr.array[i * 4 + j] = Math.round(q[2 * j] * 255) * 256 + Math.round(q[2 * j + 1] * 255);
+    for (let j = 0; j < 4; j++) attr.array[i * 4 + j] = pair(q, j);
   }
 }
 
+function refresh(c) {
+  let sum = 0;
+  for (let i = 0; i < 8; ++i) sum += c.snowPatches[i];
+  c.snow = sum / 8;
+  if (c.uniform) {
+    for (let j = 0; j < 4; ++j) c.uniform.setComponent(j, pair(c.snowPatches, j) / 65535);
+    if (!sum) delete c.look.snowPatches;
+  } else {
+    const attr = c.slot?.geometry.attributes.carSnow;
+    if (!attr) return;
+    writeCarSnow(attr, c.n, c);
+    attr.addUpdateRange(c.n * 4, 4);
+    attr.needsUpdate = true;
+  }
+}
+
+const validCoat = q => Array.isArray(q) && q.length === 8 && q.every(v => Number.isFinite(v) && v >= 0 && v <= 1);
+// A little wind strips the loose edges first. Stubborn patches ride farther.
+const shedAt = [3, 8, 16, 11, 24, 32, 42, 20];
+const lastPatch = Math.max(...shedAt);
 const MAX = 96;
 const clamp = v => Math.max(0, Math.min(1, v));
 const band = i => ((i >> 1) - 1.5) * 1.12;
@@ -64,6 +88,89 @@ export function createCarSnow(group) {
   let next = 0, seed = 617;
   const rand = () => (seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) / 4294967296;
 
+  // Keep slides and chips already moving attached to the vehicle through
+  // both changes of representation. Never keep a parked instance slot alive.
+  let driver = null;
+  function transfer(from, to) {
+    const work = jobs.get(from);
+    if (work) { jobs.delete(from); jobs.set(to, work); }
+    for (const b of bits) if (b.c === from) b.c = to;
+  }
+
+  function seat(car, look, parked, saved) {
+    if (!BODY_SPECS[look.kind]) return;
+    const uniform = car.cockpit?.panels.shell.material.userData.carSnow?.value;
+    if (!uniform) return;
+    uniform.setScalar(0);
+    // A plain array follows the look through a save or another parking
+    // spot. Keep the renderer and its jobs out of storage.
+    let q;
+    if (parked) {
+      const cover = parked.snow ?? 1;
+      if (cityUniforms.uSnow.value <= 0 || cover <= 0) return;
+      q = parked.snowPatches ? Array.from(parked.snowPatches) : Array(8).fill(cover);
+    } else {
+      // The saved car can load before the weather request has finished.
+      if (!validCoat(saved) || !saved.some(v => v > 0)) return;
+      q = saved.slice();
+    }
+    look.snowPatches = q;
+    driver = { car, look, kind: look.kind, mat: car.chassisPivot.matrixWorld, uniform, snowPatches: q,
+      vx: 0, vz: 0, exposure: 0 };
+    refresh(driver);
+    if (parked) transfer(parked, driver);
+  }
+
+  function park(left, drop) {
+    left.snow = drop.snow ?? 0;
+    if (!validCoat(drop.snowPatches)) return;
+    // Share this new array with the parking history so slides that finish
+    // after getting out also survive a reload.
+    left.snowPatches = drop.snowPatches.slice();
+    refresh(left);
+    if (driver && driver.snowPatches === drop.snowPatches) transfer(driver, left);
+  }
+
+  function leave(car) {
+    if (!driver || driver.car !== car) return;
+    driver.uniform.setScalar(0);
+    driver.gone = true;
+    driver = null;
+  }
+
+  function impact(car, dv, hx, hz) {
+    if (!driver || driver.car !== car) return;
+    driver.x = car.position.x;
+    driver.z = car.position.z;
+    driver.yaw = car.heading;
+    shake(driver, dv, hx, hz);
+  }
+
+  function slide(work, i, from, to, delay, dv, support = null) {
+    if (work[i]) work[i].to = to;
+    else work[i] = { from, to, t: -delay, duration: .37 + rand() * .29, dv, shed: 0, support };
+  }
+
+  function travel(c, dt) {
+    const car = c.car;
+    // Use world velocity (including tyre slip). Wind, a hard start, braking
+    // and changes of direction loosen the coat. Standing still never does.
+    const vx = Math.sin(car.heading) * car.speed + car.vx;
+    const vz = Math.cos(car.heading) * car.speed + car.vz;
+    const speed = Math.hypot(vx, vz);
+    const dv = Math.min(dt * 12, Math.hypot(vx - c.vx, vz - c.vz));
+    c.vx = vx; c.vz = vz;
+    if (speed < .35 || !c.snow || c.exposure >= lastPatch || cityUniforms.uSnow.value <= 0) return;
+    const before = c.exposure;
+    c.exposure += dt * speed * (.55 + .045 * speed) + .55 * dv;
+    for (let i = 0; i < 8; ++i) {
+      if (before >= shedAt[i] || c.exposure < shedAt[i] || !c.snowPatches[i]) continue;
+      const work = jobs.get(c) || [];
+      slide(work, i, c.snowPatches[i], 0, .02, speed * .4);
+      jobs.set(c, work);
+    }
+  }
+
   function shake(c, dv, hx = c.x, hz = c.z, otherKind, otherMatrix) {
     if (!(dv > .52) || c.gone || !BODY_SPECS[c.kind] || (c.snow ?? 1) <= 0 || cityUniforms.uSnow.value <= 0) return;
     // Localise by contact and impulse. A second hit can deepen a patch,
@@ -78,15 +185,14 @@ export function createCarSnow(group) {
       const loss = (dv - .32) * (.35 + .1 * rand()) / (1 + .47 * d * d);
       const to = Math.max(0, (work[i]?.to ?? coat[i]) - loss);
       if (coat[i] - to < .075) continue;
-      if (work[i]) work[i].to = to;
-      else work[i] = { from: coat[i], to, t: -.025 - d * .058 - rand() * .06, duration: .37 + rand() * .29, dv, shed: 0, support };
+      slide(work, i, coat[i], to, .025 + d * .058 + rand() * .06, dv, support);
     }
     if (work.length) jobs.set(c, work);
   }
 
   function release(c, i, j) {
     const q = cityUniforms.uSnow.value;
-    if (!(q > .08) || !c.slot) return;
+    if (!(q > .08) || (!c.slot && !c.uniform)) return;
     const side = i & 1 ? 1 : -1, spec = BODY_SPECS[c.kind];
     const z = Math.max(spec.zRear + .25, Math.min(spec.zFront - .25, band(i) + (rand() - .5) * .76));
     const { y, edge } = surface(spec, z);
@@ -115,6 +221,7 @@ export function createCarSnow(group) {
   }
 
   function update(dt) {
+    if (driver) travel(driver, dt);
     if (!jobs.size && !mesh.count) return;
     for (const [c, work] of jobs) {
       if (c.gone) { jobs.delete(c); continue; }
@@ -137,18 +244,12 @@ export function createCarSnow(group) {
         changed = true;
       }
       if (!pending) jobs.delete(c);
-      if (!changed) continue;
-      let sum = 0;
-      for (const s of coat) sum += s;
-      c.snow = sum / 8;
-      const attr = c.slot?.geometry.attributes.carSnow;
-      if (attr) {
-        writeCarSnow(attr, c.n, c);
-        attr.addUpdateRange(c.n * 4, 4);
-        attr.needsUpdate = true;
-      }
+      if (changed) refresh(c);
     }
 
+    // The chassis is animated below the car root. Place the sliding snow
+    // using this frame's suspension pose, including before the first draw.
+    if (driver) driver.car.chassisPivot.updateWorldMatrix(true, false);
     let n = 0;
     for (const b of bits) {
       if (!b.live) continue;
@@ -167,6 +268,7 @@ export function createCarSnow(group) {
           b.vz = c.vz * .64 + m[2] * speed + (rand() - .5) * .63;
           b.vy = m[1] * speed + rand() * .62;
           b.deck = c.deck ? c.g + c.y : null;
+          if (c.car && !c.car.airborne && c.car.position.y > groundHeight(b.x, b.z) + 2) b.deck = c.car.position.y;
           b.t = 0; b.c = null;
         }
       } else if (!b.rest) {
@@ -191,16 +293,20 @@ export function createCarSnow(group) {
       chip.updateMatrix();
       mesh.setMatrixAt(n++, chip.matrix);
     }
+    // Let the last clumps detach, then retire the driver until the next
+    // snowy pickup. A bare car has no per-frame snow work.
+    if (driver && !driver.snow && !n) driver = null;
     mesh.count = n;
     mesh.visible = n > 0;
     if (n) mesh.instanceMatrix.needsUpdate = true;
   }
 
   function reset() {
+    if (driver) leave(driver.car);
     jobs.clear();
     for (const b of bits) { b.live = false; b.c = b.support = null; }
     mesh.visible = false;
     mesh.count = 0;
   }
-  return { shake, update, reset };
+  return { shake, update, reset, seat, park, leave, impact };
 }

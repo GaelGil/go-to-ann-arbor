@@ -4,6 +4,7 @@ import './offline-scene.mjs';
 
 location.search = '?season=12-16&tier=' + (process.argv[2] || 'full');
 const THREE = await import('three/webgpu');
+const { TIER } = await import('../../Web/js/device-tier.js');
 const { cityUniforms } = await import('../../Web/js/tsl-materials.js');
 const { BODY_SPECS, carAttributes } = await import('../../Web/js/cars.js');
 const { buildParkedCars } = await import('../../Web/js/parked-cars.js');
@@ -109,7 +110,8 @@ assert.ok(near.some(v => v !== 65535));
 visit(36); // about 59 m, between the 55 m swap and the phone's 64 m cutoff
 assert.ok(second.slot && second.slot !== nearSlot);
 assert.deepEqual(bytes(second), near);
-visit(330);
+// Cull the draw without unloading the entire neighbourhood on phones.
+visit(320 * TIER.farCut + 10);
 assert.equal(second.slot, null);
 visit(-18);
 assert.deepEqual(bytes(second), near);
@@ -124,6 +126,103 @@ visit(-18);
 assert.ok(!mesh.visible && row.colliders.every(({ parked }) => bytes(parked).every(x => x === 65535)));
 console.log('Passed parked-car impacts, slot changes, distance, dry paint and reset');
 assert.equal(mesh.count, 0);
+
+// Use the real parked slots and driver's body. Approach on foot, get in,
+// drive a few metres and trade it for another car of the same kind.
+const owner = Object.assign(Object.create(ThirdPersonControllerManager.prototype), {
+  scene: group, parkedCars: row, entities: {}
+});
+const look = { kind: 'sedan', hex: 0x447788 };
+const car = owner.entities.car = owner.createCarEntity(look);
+const mask = () => car.cockpit.panels.shell.material.userData.carSnow.value.toArray().map(x => Math.round(65535 * x));
+function take(target, leaveAt = null) {
+  const done = row.take(target, leaveAt === null ? null : { ...owner.carLook, x: -22, z: leaveAt, yaw: 0 });
+  owner.restyleCar(done.look, target);
+  car.position.set(target.x, target.g + target.y, target.z);
+  car.mesh.position.copy(car.position);
+  visit(-18);
+  return done.collider?.parked;
+}
+function drive(speed, seconds, rate = 60) {
+  car.speed = speed;
+  for (let i = 0; i < Math.round(rate * seconds); i++) row.step(1 / rate);
+}
+const full = Array(4).fill(65535), empty = Array(4).fill(0);
+const at = z => row.colliders.find(c => c.parked.home[1] === z).parked;
+assert.deepEqual(mask(), empty);
+row.history.length = 0;
+take(at(228));
+drive(0, 3, 30);
+assert.deepEqual(mask(), full, 'getting in and idling keeps the coat');
+assert.equal(mesh.count, 0);
+drive(5, .9);
+assert.ok(mesh.count > 0 && mesh.count < 12);
+assert.ok(mask()[0] < 65535 && mask().slice(1).every(x => x === 65535));
+drive(0, 1);
+const partial = mask();
+assert.deepEqual(partial, [255, 65535, 65535, 65535]);
+drive(0, 5);
+assert.deepEqual(mask(), partial, 'stopping leaves the other panels covered');
+assert.equal(mesh.count, 0);
+const left = take(at(234), 221);
+assert.deepEqual(bytes(left), partial);
+assert.deepEqual(mask(), full);
+const history = JSON.parse(JSON.stringify(row.history));
+take(left);
+assert.deepEqual(mask(), partial);
+owner.restyleCar(JSON.parse(JSON.stringify(owner.carLook)));
+assert.deepEqual(mask(), partial, 'restore the driven car from a save');
+drive(-9, 6, 24);
+assert.ok(mesh.count > 0);
+assert.deepEqual(mask(), empty);
+assert.equal(owner.carLook.snowPatches, undefined);
+drive(0, 6, 120);
+assert.equal(mesh.count, 0);
+assert.deepEqual(bytes(at(240)), full);
+row.reset();
+row.history.length = 0;
+const [replayed] = row.replay(history);
+visit(-18);
+assert.deepEqual(bytes(replayed.parked), partial, 'restore the left car from a save');
+visit(1300);
+assert.equal(replayed.parked.slot, null);
+visit(-18);
+assert.deepEqual(bytes(replayed.parked), partial, 'player parking survives unloading its entire block');
+
+// Swap bodies in the middle of a slide, in both directions. The same
+// clumps keep moving and the vacated slot must never dirty another car.
+const hitCar = at(240);
+row.shake(hitCar, 3.2, hitCar.x + .9, hitCar.z + 1.6);
+drive(0, .3);
+const hit = bytes(hitCar);
+assert.ok(hit.some(x => x < 65535) && mesh.count > 0);
+take(hitCar);
+assert.deepEqual(mask(), hit);
+drive(0, .2);
+assert.ok(mask().some((x, i) => x < hit[i]));
+const moving = mask();
+const swapped = take(replayed.parked, 244);
+assert.deepEqual(bytes(swapped), moving);
+drive(0, 1);
+assert.ok(bytes(swapped).some((x, i) => x < moving[i]));
+assert.deepEqual(row.history.at(-1).drop.snowPatches, [...swapped.snowPatches]);
+assert.deepEqual(mask(), partial);
+row.looseSnow.impact(car, 3.5, car.position.x + .8, car.position.z + 1.5);
+drive(0, 1);
+assert.ok(mask().some((x, i) => x < partial[i]));
+owner.restyleCar(look);
+assert.deepEqual(mask(), empty, 'a matching car from moving traffic stays bare');
+owner.restyleCar({ ...look, snowPatches: [1, 1, 1, 1, 1, 1, 1, null] });
+assert.deepEqual(mask(), empty, 'invalid coverage cannot reach the shader');
+row.reset();
+visit(-18);
+cityUniforms.uSnow.value = 0;
+take(at(228));
+drive(8, 3);
+assert.deepEqual(mask(), empty);
+assert.equal(mesh.count, 0);
+cityUniforms.uSnow.value = 1;
+console.log('Passed pickup, idle, pullaway, stopping, reverse, swapping, saved coats and dry weather');
 
 // A pile-up stays within one fixed-size batch. Taking the cars while
 // snow is sliding cannot change the vehicles that replace them.

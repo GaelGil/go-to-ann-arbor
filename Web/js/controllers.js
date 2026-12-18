@@ -1,3 +1,4 @@
+import { dressForSnow } from './snow-cover.js';
 import { stepSuspension, treeStrike } from './car-suspension.js';
 import { BIKE_OFF_DV, carBikeGroup, bikeOnCar } from './car-bikes.js';
 import { driverMaterials, outfitCar } from './cockpit.js';
@@ -1110,6 +1111,7 @@ class ThirdPersonControllerManager {
     // 1. 3D Lofted SUV Body + Curved Windscreens + Crowned Roof + Side Mirrors + Roof Rails
     const carBodyGeo = buildCarGeometry(spec, false, true);
     const carBodyMesh = carOwn(new THREE.Mesh(carBodyGeo, taxiLoftMat), true);
+    if (cityUniforms.uSnow.value > 0 || look.snowPatches) dressForSnow(carBodyMesh);
     carBodyMesh.castShadow = true;
     carBodyMesh.receiveShadow = true;
     chassisPivot.add(carBodyMesh);
@@ -1883,7 +1885,9 @@ class ThirdPersonControllerManager {
       if (kind === this.carLook?.kind || kind === 'taxi') continue;
       const mat = createLoftedCarMaterial(spec, 0x808080, { slot: this.paintSlot ??= ++paintSlots });
       const group = new THREE.Group();
-      group.add(new THREE.Mesh(buildCarGeometry(spec, false), mat));
+      const body = new THREE.Mesh(buildCarGeometry(spec, false), mat);
+      if (cityUniforms.uSnow.value > 0) dressForSnow(body);
+      group.add(body);
       group.add(new THREE.Mesh(buildSteerableWheelGeo(spec, 1, 0), createCarWheelMaterial({ wheelRadius: spec.wheelRadius, slot: this.paintSlot })));
       group.updateMatrixWorld(true);
       yield group;
@@ -1899,7 +1903,7 @@ class ThirdPersonControllerManager {
   }
 
   // The player's car becomes another (a parked car they got into): its body, paint and lights made again on the same root
-  restyleCar(look) {
+  restyleCar(look, parked = null) {
     const car = this.entities.car;
     if (look?.kind) look = { ...look, kind: kindNow(look.kind) }; // (a look saved under a kind's old name)
     if (!look || !(BODY_SPECS[look.kind] || MOTO_SPECS[look.kind] || MACHINES[look.kind] || SPECIALS[look.kind] || look.kind === 'semi')) return;
@@ -1918,6 +1922,7 @@ class ThirdPersonControllerManager {
       }
     });
     this.carLook = { kind: look.kind, hex: look.hex, style: look.style ?? 0, ...(look.deco ? { deco: look.deco } : {}), ...(look.rack ? { rack: look.rack, bikeHex: look.bikeHex, bike: look.bike !== false } : {}), ...(look.cargo && !look.rack && !look.deco ? { cargo: look.cargo, cargoHex: look.cargoHex, ...(look.cargoLost ? { cargoLost: look.cargoLost } : {}) } : {}), ...(look.trailer ? { trailer: look.trailer, thex: car.trailer?.thex } : {}), ...(NOS_KINDS.has(look.kind) ? { nos: !!look.nos } : {}) };
+    this.parkedCars?.looseSnow?.seat(car, this.carLook, parked, look.snowPatches);
     root.position.copy(position);
     root.rotation.y = heading;
     root.updateMatrixWorld(true);
@@ -1925,6 +1930,7 @@ class ThirdPersonControllerManager {
 
   // The car's body taken off its root, and what went only with that kind of vehicle forgotten (restyleCar, boardTrain)
   stripCar(car) {
+    this.parkedCars?.looseSnow?.leave(car);
     this.finishDoor();
     if (car.fall) standBike(car);
     const root = car.mesh;
@@ -3287,6 +3293,7 @@ class ThirdPersonControllerManager {
   // The hit point and change in normal speed determine a rollover.
   // Only feedback and suspension use the extra kick from a trunk.
   carImpactKick(car, sin, cos, nx, nz, dv, hx, hz, tree = null) {
+    this.parkedCars?.looseSnow?.impact(car, dv, hx, hz);
     const trunk = tree && car === this.entities.car && !car.bike;
     if (car === this.entities.car) this.feelHit(trunk ? treeStrike(car, tree, sin, cos, nx, nz, dv) : dv);
     // a tree on its roof goes on as the car was going before the hit, up off it (holidays.js)

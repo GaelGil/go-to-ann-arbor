@@ -1,4 +1,4 @@
-import { Fn, If, attribute, vec2, vec3, vec4, float, mix, smoothstep, fract, sin, dot, floor, abs, max, clamp, mod, positionWorld, cameraPosition, normalWorldGeometry, materialColor, vertexColor, texture, uniform } from 'three/tsl';
+import { Fn, If, attribute, frontFacing, vec2, vec3, vec4, float, mix, smoothstep, fract, sin, dot, floor, abs, max, clamp, mod, positionWorld, cameraPosition, normalWorldGeometry, materialColor, vertexColor, texture, uniform } from 'three/tsl';
 import { log } from '../lamp-game.js';
 import { cityUniforms } from './tsl-materials.js';
 import { TIER } from './device-tier.js';
@@ -45,12 +45,12 @@ const snowAt = Fn(([share]) => {
 // The two sides of four strips along the vehicle, rear to front. Each
 // component holds two bytes. Distort the boundaries in body space so
 // the broken edges stay on the same panels when the car slides or rolls.
-const carSnowAt = Fn(([packed]) => {
+const carSnowAt = Fn(([packed, paint]) => {
   const mask = float(0).toVar();
   // Skip the noise and unpacking on dry days and for moving traffic.
   If(cityUniforms.uSnow.greaterThan(0).and(dot(packed, vec4(1)).greaterThan(0)), () => {
     const p = attribute('position', 'vec3');
-    const uv = p.xz.add(attribute('paintColor', 'vec3').rg.mul(17.6));
+    const uv = p.xz.add(paint.rg.mul(17.6));
     const crust = vnoise(uv.mul(2.86)).sub(.5);
     const grain = vnoise(uv.mul(11.2)).sub(.5);
     const warp = crust.mul(.52).add(grain.mul(.21));
@@ -160,7 +160,11 @@ function dressForSnow(root, streamed) {
         const slush = plowedSlush(mat.userData.roadFrame || null, mat.userData.streetSurvey);
         mat.colorNode = mix(base, slush.color, slush.mask);
       } else if (mat.userData.carSnow) {
-        mat.colorNode = mix(base, SNOW, carSnowAt(mat.userData.carSnow));
+        // Use the same body-space pattern before and after getting in.
+        // Only the driver's shell has an interior face and a uniform paint.
+        const paint = mat.userData.paint;
+        const mask = carSnowAt(mat.userData.carSnow, paint ?? attribute('paintColor', 'vec3'));
+        mat.colorNode = mix(base, SNOW, paint ? frontFacing.select(mask, float(0)) : mask);
       } else if (mat.userData.snowSurface && (TIER.name === 'full' || TIER.name === 'light')) {
         settleSnow(mat, base, cityUniforms.uSnow.mul(share));
       } else mat.colorNode = mix(base, SNOW, snowAt(snowShare(share)));

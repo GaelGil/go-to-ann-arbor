@@ -2794,7 +2794,7 @@ async function initApp() {
       const look = choice.moving ? taken : done.look;
       if (tow && look) Object.assign(look, truckRigs.takeTrailer(tow));
       const at = choice.moving ? taken : choice.parked;
-      cm.restyleCar(look);
+      cm.restyleCar(look, choice.parked);
       cm.stopCar(car);
       // (a parked car up on a parking structure's deck or roof: at the deck under it within a step of where the player
       // stood to get in, as well as the height it was parked at, so it stays up there with them)

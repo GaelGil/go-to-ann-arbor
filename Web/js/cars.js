@@ -2985,6 +2985,9 @@ function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, styl
   mat.emissiveNode = localReflections ? emissiveFn().add(coat()) : emissiveFn();
 
   if (driver) {
+    // The player's non-instanced shell can take over the same eight patches
+    // as the parked body. Zero also covers the starter car and moving traffic.
+    mat.userData.carSnow = uniform(new THREE.Vector4(0, 0, 0, 0));
     // Cut the real panes out of the same outlines as the fleet. Keep
     // the seals, pillars and high stop lamp. The backs of the roof
     // and pillars are matt lining, even on metallic and white cars.
