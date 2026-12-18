@@ -449,6 +449,8 @@ export function createMotorVoice(context, resources, kind, output) {
     // the V8's beat a little slow and uneven at the bottom of the range (its cam), and louder and lower through it all
     const lopeDepth = v8 ? 0.05 : 0;
     const loud = v8 ? 1.25 : exotic ? 1.25 : turbo ? 1.05 : na4 || inline4 ? 1.1 : 1;
+    const mechanicalIdle = truck ? 0.16 : bus ? 0.10 : 0.03;
+    const mechanicalLoad = bus ? 0.15 : 0.085;
     // the turbo: its whistle as it spools, a rush of air through the intake under boost, and the blow-off valve's
     // chirp and sigh as the throttle shuts on boost (or between gears)
     let spool = 0, lastLoad = 0, sinceLoad = 9;
@@ -562,12 +564,14 @@ export function createMotorVoice(context, resources, kind, output) {
       mechanicalRate(rpm / sound.referenceRPM * pitch, now);
       const cutoff = (bus ? 480 : 650) + rpm * (exotic ? 0.3 : v8 ? 0.2 : inline4 ? 0.20 : na4 ? 0.27 : 0.24);
       const exhaustIdle = (truck ? 0.2 : bus ? 0.16 : suv ? 0.13 : 0.11) * loud;
-      const mechanicalIdle = truck ? 0.16 : bus ? 0.10 : 0.03;
+      // The V10's rapid injector and valve clicks sound like static at idle. Leave the exhaust
+      // running and bring the mechanical layer back smoothly from 700 to 1600 rpm.
+      const clatter = exotic ? clamp((rpm - idle) / 900, 0, 1) : 1;
       if (upshift) {
         const unloaded = Math.min(effort, 0.06);
         exhaustCutoff(cutoff + unloaded * (bus ? 1400 : 1800), now, 0.012);
         exhaustLevel(exhaustIdle + unloaded * (bus ? 0.22 : 0.26) * loud, now, 0.012);
-        mechanicalLevel(mechanicalIdle + unloaded * (bus ? 0.15 : 0.085), now, 0.012);
+        mechanicalLevel(clatter * (mechanicalIdle + unloaded * mechanicalLoad), now, 0.012);
       }
       // Schedule unloading and recovery on the audio clock. Updates during the shift can revise
       // the recovery target without cancelling the cut, even though controls run at only 10 Hz.
@@ -576,7 +580,7 @@ export function createMotorVoice(context, resources, kind, output) {
       exhaustCutoff(cutoff + effort * (bus ? 1400 : 1800), loadTime, recovery);
       exhaustLevel(exhaustIdle + effort * (bus ? 0.22 : 0.26) * loud, loadTime, recovery);
       mechanicalFrequency(((bus ? 1050 : 1250) + rpm * 0.12) * doppler, now);
-      mechanicalLevel(mechanicalIdle + effort * (bus ? 0.15 : 0.085), loadTime, recovery);
+      mechanicalLevel(clatter * (mechanicalIdle + effort * mechanicalLoad), loadTime, recovery);
       // Keep tire noise low and soft; its level follows road speed, not throttle release.
       roadLevel(Math.pow(rolling, 1.25) * (bus ? 0.16 : 0.10), now);
       roadFrequency((900 + Math.min(1, rolling) * 1000) * doppler, now);
