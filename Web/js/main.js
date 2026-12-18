@@ -63,6 +63,7 @@ import { GamepadControls } from './gamepad-controls.js';
 import { CameraSystem, nextFollowCamera } from './cameras.js';
 import { LightingSystem, sunTimes } from './lighting.js';
 import { createKnockdowns } from './knockdowns.js';
+import { trunkRadius } from './tree-contact.js';
 import { createHydrantSpray } from './hydrant-spray.js';
 import { createWaterSplash } from './water-splash.js';
 import { createSkidEffects } from './skid-effects.js';
@@ -772,7 +773,9 @@ async function initApp() {
     if (o.kind === 'net' || o.kind === 'hoop' || o.kind === 'goalpost') return equipmentBox(o);
     const g = groundHeight(o.x, o.z);
     const knock = o.kind && !o.fixed && (o.pose || o.parts?.length) ? { ...o, g, down: false } : null;
-    const box = { minX: o.x - o.r, maxX: o.x + o.r, minZ: o.z - o.r, maxZ: o.z + o.r, minY: g - 1, maxY: g + 6, thin: true, knock };
+    // The grid and the dog’s quick bounds check must include the entire trunk.
+    const r = o.kind === 'tree' ? trunkRadius(o) : o.r;
+    const box = { minX: o.x - r, maxX: o.x + r, minZ: o.z - r, maxZ: o.z + r, minY: g - 1, maxY: g + 6, thin: true, knock };
     // Align the solid footprint with the seat planks. A square
     // around a rotated table can close an otherwise clear aisle.
     if (o.feet && (o.kind === 'picnic' || o.kind === 'bench')) {

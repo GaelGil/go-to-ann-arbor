@@ -512,6 +512,14 @@ function buildingContact(c, x, y, z, body, contact) {
         nx = ax * sign; nz = az * sign;
       }
     }
+  } else if (c.fixedTree || (c.knock?.kind === 'tree' && !c.knock.landed)) {
+    // Circle against a standing trunk. Use the same radius as the grid,
+    // so a dog or walker can slide around the bark without catching a corner.
+    const d = Math.hypot(dx, dz);
+    depth = hx + body.radius - d;
+    if (depth <= 0) return false;
+    nx = d ? dx / d : 1;
+    nz = d ? dz / d : 0;
   } else {
     const qx = lx - Math.max(-hx, Math.min(hx, lx));
     const qz = lz - Math.max(-hz, Math.min(hz, lz));

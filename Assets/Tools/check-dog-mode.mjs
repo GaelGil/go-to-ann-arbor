@@ -4,6 +4,7 @@ import './offline-scene.mjs';
 import assert from 'node:assert/strict';
 const THREE = await import('three/webgpu');
 const { ThirdPersonControllerManager } = await import('../../Web/js/controllers.js');
+const { trunkRadius } = await import('../../Web/js/tree-contact.js');
 const { BODY_SPECS, carLayout } = await import('../../Web/js/cars.js');
 const { drivingPosition } = await import('../../Web/js/cockpit-layout.js');
 const { PEDALLED } = await import('../../Web/js/cycle-transfer.js');
@@ -35,6 +36,35 @@ function setup() {
     notice:(...a)=>notices.push(a), sound(){}, select:mode=>cm.setMode(mode),
     animals:{}, findScent:()=>null });
   return { dog, cm, p, car, notices };
+}
+// A mature oak spans a grid boundary. Paws and the handler should
+// slide around the same bark as the car, including on a diagonal.
+{
+  const { cm } = setup();
+  delete cm.nearColliders;
+  for (const fixed of [false, true]) {
+    const oak = { kind:'tree', x:48.42, z:12, trunk:.649 };
+    const r = trunkRadius(oak);
+    const box = { thin:true, minX:oak.x-r, maxX:oak.x+r, minZ:oak.z-r, maxZ:oak.z+r, maxY:6,
+      fixedTree:fixed ? oak : null, knock:fixed ? null : oak };
+    cm.colliders = [box];
+    cm._colliderCells = null;
+    for (const radius of [.239, .2984, .32]) {
+      const at = v(oak.x-.54, 0, oak.z);
+      assert.equal(cm.dogContact(at,radius,.8,true),box);
+      assert.equal(cm.dogContact(at,radius,.8),box);
+      assert.ok(Math.abs(oak.x-at.x-r-radius) < 1e-6);
+      at.set(oak.x+.6*(radius+r+.01),0,oak.z+.8*(radius+r+.01));
+      assert.equal(cm.dogContact(at,radius,.8),null,'no square corners');
+      at.set(oak.x,0,oak.z);
+      assert.equal(cm.dogContact(at,radius,.8),box);
+      assert.ok(Math.abs(at.distanceTo(v(oak.x,0,oak.z))-r-radius) < 1e-6);
+    }
+    if (!fixed) {
+      oak.down = true;
+      assert.equal(cm.dogContact(v(oak.x,0,oak.z),.3,.8),null);
+    }
+  }
 }
 function cockpit(car,spec) {
   const shape = carLayout(spec);
