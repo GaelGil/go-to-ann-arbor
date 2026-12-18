@@ -204,7 +204,7 @@ function advance(d, dt, ground, s, close) {
 export function freeStride(d) {
   d.play = {
     base: 0, air: 0, pitch: 0, lean: 0, land: 0, swim: 0, wind: 0, slip: 0, shake: 0,
-    sniff: 0, raise: 0, kick: 0, interest: 0, look: 0, up: 0, grab: 0, bark: 0, wag: 0,
+    sniff: 0, raise: 0, kick: 0, interest: 0, look: 0, up: 0, tilt: 0, grab: 0, bark: 0, wag: 0,
     scramble: 0, gallop: 0, sit: 0, ride: null, size: 1, tension: 0, speed: 0
   };
   return d;
@@ -345,7 +345,7 @@ function pose(d, dt, s, move) {
   }
   q.multiply(delta.setFromAxisAngle(Y, clamp((r ? .2 : .56) * d.turn + glance, -.98, .98)));
   q.multiply(delta.setFromAxisAngle(X, nod));
-  if (r) q.multiply(delta.setFromAxisAngle(Z, r.shake*.54*Math.sin(t*32 + .54) - .18*r.slip));
+  if (r) q.multiply(delta.setFromAxisAngle(Z, r.shake*.54*Math.sin(t*32 + .54) - .18*r.slip + r.tilt));
   // Only the neck reaches through the window. Keep the ribs and elbows
   // behind the door while the forepaws hook over the sill.
   a.copy(nape);

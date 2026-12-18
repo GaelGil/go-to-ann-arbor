@@ -151,7 +151,9 @@ class Body {
     // frames carried along the path without twisting
     let t = new THREE.Vector3(), side = new THREE.Vector3(), up = new THREE.Vector3();
     let arc = 0, prev = null;
-    const circ = Math.PI * (keys.reduce((m, k) => Math.max(m, k.rx + k.ry), 0));
+    // Round sections omit ry, just as they do in smoothRings.
+    // A single missing radius otherwise poisons every UV in the loft.
+    const circ = Math.PI * keys.reduce((m,k) => Math.max(m, k.rx + (k.ry ?? k.rx)), 0);
     const uRep = Math.max(1, Math.round(circ * scale));
     rings.forEach((ring, j) => {
       const a = rings[Math.max(0, j - 1)].c, b = rings[Math.min(rings.length - 1, j + 1)].c;

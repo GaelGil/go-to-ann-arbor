@@ -101,7 +101,26 @@ function vest(b) {
   b.rod([0,.697,.041],[0,.643,.091],.011,INK);
 }
 
-export function dogGear(scene,material,boat) {
+// Two webbing bands, a padded saddle and bright risers over the
+// shoulder blades. The shrouds meet the two loops on the saddle.
+function harness(b) {
+  const band = (z,w,h) => ring((x,y)=>[w*x,.485+h*y,z],18,.85);
+  for (const [z,w,h] of [[-.092,.144,.155],[.134,.162,.188]]) {
+    b.skin([band(z-.026,w-.005,h-.008),band(z-.02,w,h),band(z+.02,w,h),band(z+.026,w-.005,h-.008)],INK);
+    for (const s of [-1,1]) b.box(.011,.042,.052,s*w,.49,z,EDGE);
+  }
+  const row = (y,w,l) => ring((x,z)=>[x*w,y,.017-z*l]);
+  const top = row(.708,.087,.11);
+  b.skin([row(.58,.12,.15),row(.669,.133,.133),top],TEAL);
+  b.cap(top,EDGE);
+  for (const s of [-1,1]) {
+    b.rod([s*.125,.607,-.101],[s*.084,.71,.017],.014,ORANGE);
+    b.rod([s*.084,.71,.017],[s*.133,.628,.142],.014,ORANGE);
+    b.box(.024,.023,.038,s*.084,.719,.017,TAPE);
+  }
+}
+
+export function dogGear(scene,material,mode) {
   function piece(build,name) {
     const b = metalwork();
     build(b);
@@ -114,6 +133,7 @@ export function dogGear(scene,material,boat) {
     scene.add(m);
     return m;
   }
-  return boat ? { base:piece(mat,'Kayak pad'), wear:piece(vest,'Dog life jacket') }
+  if (mode === 'helicopter') return { base:piece(harness,'Dog parachute harness'), wear:piece(goggles,'Dog flight goggles') };
+  return mode === 'kayak' ? { base:piece(mat,'Kayak pad'), wear:piece(vest,'Dog life jacket') }
     : { base:piece(carrier,'Dog carrier'), wear:piece(goggles,'Dog goggles') };
 }

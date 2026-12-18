@@ -93,6 +93,84 @@ function raincoat(fine) {
   return mat;
 }
 
+// Elastic band on the posed head. The lens and its little pool on
+// the path share one additive draw, with no scene lights or texture.
+export function createHeadlamps(max) {
+  const b = metalwork();
+  const ring = (y,r) => Array.from({length:20},(_,i) => {
+    const t = Math.PI*i/10;
+    return [Math.sin(t)*r,y,Math.cos(t)*(r+.01)-.009];
+  });
+  b.skin([ring(.154,.097),ring(.181,.092)],0x1e2730);
+  b.skin([ring(.155,.098),ring(.159,.097)],0xbc772e);
+  b.box(.074,.042,.036,0,.166,.102,0x22292c);
+  b.box(.042,.012,.017,0,.186,.102,0xb15529);
+  b.rod([0,.166,.116],[0,.163,.129],.018,0x607080,steel,12);
+  const band = new THREE.InstancedMesh(b.geometry(), new THREE.MeshStandardNodeMaterial({vertexColors:true,roughness:.68}),max);
+  const glow = new THREE.MeshBasicNodeMaterial({ transparent:true, depthWrite:false, blending:THREE.AdditiveBlending });
+  const v = positionGeometry.xy.mul(2);
+  const t = float(1).sub(v.dot(v)).max(0);
+  glow.opacityNode = t.pow(3);
+  const beams = new THREE.InstancedMesh(new THREE.PlaneGeometry(),glow,max*3);
+  band.name = 'Walking headlamps';
+  beams.name = 'Headlamp light';
+  beams.setColorAt(0,dye);
+  beams.instanceColor.setUsage(THREE.DynamicDrawUsage);
+  beams.renderOrder = 996;
+  const meshes = [band,beams];
+  for (const m of meshes) {
+    m.frustumCulled = m.visible = false;
+    m.count = 0;
+    m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  }
+  const pos = new THREE.Vector3(), scale = new THREE.Vector3(), lens = new THREE.Vector3();
+  let night = 0;
+  return {
+    meshes,
+    begin(glow) {
+      night = THREE.MathUtils.smoothstep(glow,.74,1.33);
+      band.count = beams.count = 0;
+    },
+    add(p, distanceSq, floor) {
+      if (!night || distanceSq > 70*70 || band.count === max) return;
+      const rig = p.rig, size = rig.s;
+      rig.headTransform(pos,q);
+      matrix.compose(pos,q,scale.setScalar(size));
+      band.setMatrixAt(band.count++,matrix);
+      lens.set(0,.163,.135).applyMatrix4(matrix);
+      const strength = night*(1-THREE.MathUtils.smoothstep(distanceSq,42*42,70*70));
+      const width = size*(.046+Math.min(.134,Math.sqrt(distanceSq)*.0037));
+      matrix.compose(lens,q,scale.setScalar(width));
+      beams.setMatrixAt(beams.count,matrix);
+      beams.setColorAt(beams.count++,dye.setRGB(4.3,4.1,3.4).multiplyScalar(strength));
+      matrix.compose(lens,q,scale.setScalar(width*3.25));
+      beams.setMatrixAt(beams.count,matrix);
+      beams.setColorAt(beams.count++,dye.setRGB(.15,.135,.096).multiplyScalar(strength));
+      if (distanceSq >= 42*42) return;
+      // Follow the direction of the face, including glances at the dog.
+      axis.set(0,0,1).applyQuaternion(q);
+      const k = 1/Math.max(.01,Math.hypot(axis.x,axis.z));
+      const fx = axis.x*k, fz = axis.z*k;
+      const range = size*THREE.MathUtils.clamp(2.18+axis.y*2.1,1.22,2.95);
+      const x = lens.x+range*fx, z = lens.z+range*fz, y = floor(p,x,z);
+      const slope = floor(p,x+fx,z+fz)-y;
+      if (Math.abs(y-pos.y+1.52*size) > .75 || Math.abs(slope) > .34) return;
+      const cross = floor(p,x+fz*.6,z-fx*.6)-y;
+      matrix.set(1.82*fz,-3.75*fx,0,x, 3*cross,-3.75*slope,1,y+.036, -1.82*fx,-3.75*fz,0,z, 0,0,0,1);
+      beams.setMatrixAt(beams.count,matrix);
+      beams.setColorAt(beams.count++,dye.setRGB(.126,.112,.083)
+        .multiplyScalar(night*(1-THREE.MathUtils.smoothstep(distanceSq,27*27,42*42))));
+    },
+    end() {
+      band.visible = beams.visible = band.count > 0;
+      if (band.count) {
+        band.instanceMatrix.needsUpdate = beams.instanceMatrix.needsUpdate = true;
+        beams.instanceColor.needsUpdate = true;
+      }
+    }
+  };
+}
+
 export function createUmbrellas(max, fine = true) {
   const geo = umbrellaModel(fine);
   const paint = new THREE.InstancedBufferAttribute(new Float32Array(max * 4), 4);

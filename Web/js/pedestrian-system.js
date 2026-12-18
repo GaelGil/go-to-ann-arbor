@@ -13,7 +13,8 @@ import { createPedestrianRoutes } from './pedestrian-routes.js';
 import { PersonCrowd, PersonRig, PEDESTRIAN_DIVE_DURATION, PERSON_STYLE } from './pedestrians.js';
 import { groundHeight, groundUnderStreets, walkTop, footbridgeTop } from './terrain.js';
 import { LIFE, patiosOpen, mild, nearHangout } from './street-life.js';
-import { createUmbrellas, createDogs } from './crowd-props.js';
+import { createUmbrellas, createDogs, createHeadlamps } from './crowd-props.js';
+import { cityUniforms } from './tsl-materials.js';
 
 // Local pedestrian population: connected walks, curb queues, conversations, keeping out of each other's way and player
 // avoidance.
@@ -163,6 +164,7 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
   // Lamp: umbrellas in the rain (near people only) and dogs on the leash (none on the Xbox, where animals are left out)
   const UMBRELLA_RANGE = 70, DOG_RANGE = 90;
   const umbrellas = createUmbrellas(Math.max(8, Math.min(160, Math.round(NUM_PEDS * 0.4))), !LEAN && !XBOX);
+  const headlamps = createHeadlamps(LEAN ? 6 : 24);
   // (20 at once: enough for the hikes' woods, where about half the walkers have one)
   const MAX_DOGS = XBOX ? 0 : LEAN ? 4 : 20;
   // A single park can be in range. Reserve six visitors and one player.
@@ -355,6 +357,10 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
         if (p.dog) p.speed = Math.min(p.speed, 1.12 + Math.random() * 0.18);
       }
     }
+    // Keep the same lamp on a walker for the outing, including stops
+    // at crossings. More common on runs and unlit woodland trails.
+    p.lamp = hash(p.rig.seed,21) < (p.speed > 2.4 ? .59 : p.route?.hike ? .44
+      : p.trail ? .24 : p.dog ? .15 : home ? .073 : .026);
   }
 
   // Lamp: sitting down (setSitSpots). Each seat's way back to a walk (the nearest sidewalk or park path within 12 m,
@@ -1643,6 +1649,7 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
     }
     if (!draw) return;
     if (p.hold > 0.6) umbrellas.add(p.rig.handAt(1, handPos), p.x, p.z, hash(p.rig.seed, 14));
+    if (p.lamp && !diving) headlamps.add(p,distSq,pedGround);
     pedCrowd.add(p.rig, Math.sqrt(distSq));
   }
 
@@ -1788,6 +1795,7 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
     gatherCurbs();
     pedCrowd.begin();
     umbrellas.begin();
+    headlamps.begin(cityUniforms.uInteriorGlow.value);
     dogs?.begin();
     for (let i = 0; i < NUM_PEDS; i++) {
       const p = peds[i];
@@ -1812,6 +1820,7 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
     outing?.wait(dt,pedCrowd,x,z);
     pedCrowd.end();
     umbrellas.end();
+    headlamps.end();
     dogs?.end();
   }
 
@@ -1894,7 +1903,7 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
 
   function setRailCrossings(list) { rails = list || []; }
 
-  return { peds, dogs, meshes: [...pedCrowd.meshes, umbrellas.mesh, ...(dogs ? dogs.meshes : [])], update, setBusy, stats, setRailCrossings, setHitListener(fn) { onHit = fn; }, knockBy, onRiderHit: (x, z, speed) => onHit?.(x, z, speed) };
+  return { peds, dogs, meshes: [...pedCrowd.meshes, umbrellas.mesh, ...headlamps.meshes, ...(dogs ? dogs.meshes : [])], update, setBusy, stats, setRailCrossings, setHitListener(fn) { onHit = fn; }, knockBy, onRiderHit: (x, z, speed) => onHit?.(x, z, speed) };
 }
 
 export { createPedestrianSystem, setSitSpots };

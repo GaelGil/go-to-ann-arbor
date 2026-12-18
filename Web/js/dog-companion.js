@@ -6,6 +6,7 @@ import { waterLevel, riverDepth } from './terrain.js';
 import { dogParkAt } from './dog-park-sites.js';
 import { stepDog } from './dog-stride.js';
 import { dogGear } from './dog-gear.js';
+import { DogFlight } from './dog-flight.js';
 
 const unit = new Vector3(1,1,1);
 const clamp = (x,a,b) => Math.max(a,Math.min(b,x));
@@ -33,9 +34,14 @@ export class DogCompanion {
     const g = this.game;
     g.startRide();
     this.mode = mode;
-    this.packed = mode !== 'kayak';
+    this.packed = mode === 'cyclist' || mode === 'car';
     this.vehicle = g.cm.entities[mode];
     this.vehicle.dogRider = true;
+    if (mode === 'helicopter') {
+      this.air = this.flightKit ??= new DogFlight(g,this.scene,this.material);
+      this.air.board();
+      return;
+    }
     // The car already draws the handler. The bicycle and kayak normally
     // have their own copies of the player's rig, so seat the walker there.
     if (g.walk && mode !== 'car') {
@@ -44,8 +50,8 @@ export class DogCompanion {
       this.vehicle[this.seat] = g.owner.human.rig;
     }
     if (this.material) {
-      this.gear = this.packed ? (this.pack ??= dogGear(this.scene,this.material,false))
-        : (this.kit ??= dogGear(this.scene,this.material,true));
+      this.gear = this.packed ? (this.pack ??= dogGear(this.scene,this.material,mode))
+        : (this.kit ??= dogGear(this.scene,this.material,mode));
     }
     this.look = this.turn = 0;
     this.heading = this.vehicle.heading;
@@ -76,6 +82,12 @@ export class DogCompanion {
   thrown() {
     this.vehicle.dogRider = false;
     this.mode = 'person';
+  }
+
+  jump() {
+    this.vehicle.dogRider = false;
+    this.mode = 'person';
+    this.air.jump();
   }
 
   flight(dt) {
@@ -141,6 +153,7 @@ export class DogCompanion {
   }
 
   update(dt) {
+    if (this.air) return this.air.update(dt);
     if (this.mode === 'person') return this.flight(dt);
     const g = this.game, d = g.rig, r = d.play, v = this.vehicle;
     const speed = Math.abs(v.speed);
@@ -184,6 +197,11 @@ export class DogCompanion {
   // Stay on the side where the player dismounted. Prefer a dry spot
   // alongside them, or swim together when out on open water.
   leave() {
+    if (this.air && this.mode === 'person') {
+      this.air.land();
+      this.stop();
+      return;
+    }
     if (this.mode === 'person') return this.recover();
     const g = this.game, v = this.vehicle, human = g.owner.human;
     const at = human.position, p = g.position, wet = human.swimming;
@@ -220,6 +238,7 @@ export class DogCompanion {
   }
 
   stop() {
+    if (this.air) { this.air.hide(); this.air = null; }
     if (this.vehicle) this.vehicle.dogRider = false;
     if (this.seat) {
       this.vehicle[this.seat] = this.usualRider;

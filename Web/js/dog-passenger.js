@@ -16,7 +16,9 @@ const angle = a => a - Math.PI*2*Math.round(a/(Math.PI*2));
 export class DogPassenger {
   constructor(game) {
     this.game = game;
-    this.choice = { mode:null, label:'', parked:null, moving:null, rack:null, beach:null, boat:null, tied:null, river:null };
+    this.choice = { mode:null, label:'', parked:null, moving:null, rack:null, beach:null, boat:null, tied:null, river:null, pad:null };
+    this.airBias = (x,z) => this.facing(x,z);
+    this.copPad = { police:true };
     this.source = 'parked';
     // Each source can win the comparison until all the others have
     // been considered. Keep separate results for the next hint poll.
@@ -94,6 +96,19 @@ export class DogPassenger {
     this.launch('tied',cm.docks?.nearest(p.x,p.z,3.2,'kayak',this.tied),3.2);
     this.launch('river',cm.riverPeople?.nearest?.(p.x,p.z,3,'kayak',this.river),3);
     if (g.swim) return this.best < Infinity ? this.choice : null;
+    // Both kinds of aircraft use the fly controller. A pad refers to
+    // an airport aircraft, whereas the last one flown is already ours.
+    const h = cm.entities.helicopter;
+    if (h) {
+      const at = h.position, d = Math.hypot(at.x-p.x,at.z-p.z);
+      if (d < 7.5 && Math.abs(at.y-p.y) < 2 && at.y-cm.helicopterFloor(h,at.y) <= .8)
+        this.offer('helicopter',h.craft === 'plane' ? 'Ride in plane' : 'Ride in helicopter',d*this.facing(at.x,at.z)/7.5);
+      const pad = cm.airport?.nearest(p.x,p.z,7.5,this.airBias);
+      if (pad) this.offer('helicopter',pad.kind === 'plane' ? 'Ride in plane' : 'Ride in helicopter',
+        pad.d*this.facing(pad.x,pad.z)/7.5,'pad',pad);
+      const cop = cm.policeHeli?.nearest?.(p.x,p.z,7.5);
+      if (cop) this.offer('helicopter','Ride in helicopter',cop.d*this.facing(cop.x,cop.z)/7.5,'pad',Object.assign(this.copPad,cop));
+    }
     const cycle = cm.entities.cyclist;
     if (cycle && !cycle.airborne) {
       const at = cycle.position, d = Math.hypot(at.x-p.x,at.z-p.z);

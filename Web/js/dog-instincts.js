@@ -11,6 +11,8 @@ const signal = (t,a,b) => ease((t-a)/.2) * ease((b-t)/.2);
 export class DogNose {
   constructor(game) {
     this.game = game;
+    // The last few centimetres can touch the bark on a visible climber.
+    this.visible = a => game.cm.dogSight(game.position,a) >= (a.mode === 'trunk' ? .97 : 1);
     this.clear();
   }
 
@@ -19,10 +21,81 @@ export class DogNose {
     this.t = this.pause = this.cool = this.next = this.social = this.greet = this.focus = 0;
     this.look = this.up = this.tug = this.step = 0;
     this.side = this.yaw = this.orbit = this.breath = 0;
+    this.wooded = false;
+    this.target = null;
+    this.search = this.scanIn = this.watch = 0;
+    this.game.rig.play.tilt = 0;
+  }
+
+  get canSearch() {
+    const g = this.game;
+    return this.wooded && g.cm.activeMode === 'dog' && !g.park && !g.airborne && !g.swim &&
+      !g.shake && !g.riding && !this.mark && (g.owner.led || g.owner.loose);
+  }
+
+  findSquirrel() {
+    if (!this.canSearch || this.search) return;
+    const g = this.game;
+    g.animals.refreshHabitat?.();
+    this.search = .001;
+    this.target = null;
+    this.startYaw = g.camera.orbitYawOffset;
+    this.startPitch = g.camera.orbitPitchOffset;
+    this.breath = 4;
+    this.pause = 0;
+  }
+
+  track(dt) {
+    const g = this.game, p = g.position, keys = g.cm.keys, cam = g.camera, r = g.rig.play;
+    if (!this.canSearch || keys.forward || keys.backward || keys.left || keys.right || keys.up || keys.lookBack ||
+        cam.isDragging || Math.abs(cam.orbitYawOffset-this.startYaw) > .01 ||
+        Math.abs(cam.orbitPitchOffset-this.startPitch) > .01) {
+      this.search = 0;
+      return;
+    }
+    const t = this.search;
+    this.search += dt;
+    r.interest = 1;
+    r.sniff = signal(t,0,.61)*(.85+.12*Math.sin(25*t));
+    if (t < .46 && this.search >= .46) {
+      this.target = g.animals.nearestSquirrel(p.x,p.z,Math.sin(g.heading),Math.cos(g.heading),32,this.visible);
+    }
+    const a = this.target;
+    if (a?.mode === 'gone') {
+      this.search = 0;
+      return;
+    }
+    if (!a) {
+      r.tilt = .32*signal(t,.65,1.42);
+      r.up = .18*signal(t,.49,1.55);
+      if (t > 1.55) this.search = 0;
+      return;
+    }
+    const dx = a.x-p.x, dz = a.z-p.z, turn = wrap(Math.atan2(dx,dz)-g.heading);
+    const alert = ease((t-.46)/.36);
+    this.tug = clamp(5.5*turn,-3.36,3.36)*alert;
+    r.look = clamp(turn,-.74,.74)*alert;
+    r.up = clamp(Math.atan2(a.y-p.y-.45,Math.hypot(dx,dz)),-.4,.78)*alert;
+    this.watch = ease((t-.53)/.91)*ease((3.7-t)/.61);
+    if (t >= 3.7) this.search = 0;
+  }
+
+  // Aim partway from the normal sight line toward the live animal.
+  // Keep the usual look distance so a distant squirrel can't yank
+  // the camera around as the dog turns, or on release.
+  watchSquirrel(eye, look, blend = 1) {
+    const a = this.target;
+    if (!a || !this.watch) return;
+    const dx = a.x-eye.x, dy = a.y+.14-eye.y, dz = a.z-eye.z;
+    const k = look.distanceTo(eye)/Math.max(.5,Math.hypot(dx,dy,dz));
+    const weight = .96*this.watch*blend;
+    look.x += (eye.x + k*dx - look.x)*weight;
+    look.y += (eye.y + k*dy - look.y)*weight;
+    look.z += (eye.z + k*dz - look.z)*weight;
   }
 
   get cue() {
-    if (!this.scent || this.mark || this.game.airborne || this.game.swim) return '';
+    if (!this.scent || this.search || this.mark || this.game.airborne || this.game.swim) return '';
     return this.scent.kind === 'hydrant' ? 'Sniff hydrant' : this.scent.kind === 'tree' ? 'Sniff tree' : 'Sniff lamppost';
   }
 
@@ -120,6 +193,17 @@ export class DogNose {
     r.raise = r.kick = this.step = this.tug = 0;
     this.cool -= dt; this.social -= dt; this.greet -= dt; this.focus -= dt;
     this.breath -= dt;
+    r.tilt = 0;
+    if ((this.scanIn -= dt) <= 0) {
+      this.scanIn = .36;
+      this.wooded = !g.park && !!g.animals?.inWoods?.(p.x,p.z);
+    }
+    if (this.search) {
+      this.track(dt);
+      if (this.search) return;
+    }
+    this.watch *= Math.exp(-dt*10);
+    if (this.watch < .001) { this.watch = 0; this.target = null; }
     if (this.mark) {
       this.animate(dt);
       if (this.t > 0) this.orbit = wrap(this.yaw-g.heading);

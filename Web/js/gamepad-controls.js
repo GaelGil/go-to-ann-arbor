@@ -226,7 +226,7 @@ class GamepadControls {
     // View: the toolbar; B: the horn (a bicycle's bell; on the map B is back); Y on the map: clear the route set with X
     const menu = edge(8), horn = edge(1), clear = edge(3);
     // the pad's up: a cruiser's or the ambulance's lights and siren (main.js toggleSiren)
-    const siren = edge(12);
+    const siren = edge(12), findSquirrel = edge(6);
     const menuEdges = Array.from({ length: BUTTON_COUNT }, (_, i) => edge(i));
     this.previousButtons = pressed;
 
@@ -293,6 +293,7 @@ class GamepadControls {
     if (radio) this.callbacks.onRadio?.(radio);
 
     const mode = this.controller.activeMode;
+    if (mode === 'dog' && findSquirrel) this.controller.dog.nose.findSquirrel();
     const driving = mode === 'car' || mode === 'cyclist';
     const movement = driving ? { x: steeringAxis(pad, pad.axes?.[0]), y: 0 } : stick(pad, 0);
     const look = stick(pad, 2);

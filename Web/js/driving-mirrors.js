@@ -1,11 +1,11 @@
-// Three small reflecting surfaces on one mesh. The desktop shader
-// uses the same local field as the car's paint. Low tiers keep a sky
-// gradient and the nearby traffic without tracing the town.
+// Three reflecting surfaces share one view out the back. Small
+// devices retain the traffic and sky without a second scene pass.
 import * as THREE from 'three/webgpu';
 import {
   Fn, If, cameraPosition, color, dot, float, length, max, mix, modelWorldMatrix,
-  normalize, positionGeometry, positionWorld, smoothstep, step, uv, vec2, vec3, vec4
+  normalize, positionGeometry, positionWorld, smoothstep, step, texture, uniform, uv, vec2, vec3, vec4
 } from 'three/tsl';
+import { TIER } from './device-tier.js';
 import { cityUniforms as u } from './tsl-materials.js';
 import { localReflections, streetRadiance, groundSky } from './street-reflections.js';
 import { skylineRadiance } from './skyline-reflections.js';
@@ -39,7 +39,55 @@ function mirrorFaces(spec, shape, l) {
   return g;
 }
 
+const W = 832, H = 272, span = .84;
+const halfHeight = span*H/W;
+
+function rearView() {
+  const camera = new THREE.PerspectiveCamera(2*Math.atan(halfHeight)*180/Math.PI,W/H,.28,142);
+  // Match scenePass so the first glance uses the pipelines compiled
+  // at startup. We only read back color, never the multisample buffers.
+  const target = new THREE.RenderTarget(1,1,{type:THREE.HalfFloatType});
+  target.texture.name = 'output';
+  target.storeMultisampledColorBuffer = false;
+  target.storeMultisampledDepthBuffer = false;
+  target.resolveDepthBuffer = false;
+  const active = uniform(0);
+  const scale = new THREE.Vector3();
+  let next = 0, lastCar;
+  return {
+    active, target, span, far: camera.far,
+    render(renderer, scene, car, shadow, now) {
+      const frame = car.chassisPivot.matrixWorld;
+      const moved = camera.position.distanceToSquared(car.position) > 64;
+      if (active.value && now < next && car === lastCar && !moved) return;
+      target.samples = renderer.samples;
+      target.setSize(W,H);
+      frame.decompose(camera.position,camera.quaternion,scale);
+      const eye = car.cockpit.layout.eye;
+      camera.position.set(0,eye.y+.055,eye.z-.47).applyMatrix4(frame);
+      // +Z points down the bonnet, so the camera's native -Z looks
+      // back. Leave the sun cascades fitted to the main camera.
+      const visible = car.mesh.visible, auto = shadow.autoUpdate, pending = shadow.needsUpdate;
+      const old = renderer.getRenderTarget();
+      try {
+        car.mesh.visible = shadow.autoUpdate = shadow.needsUpdate = false;
+        renderer.setRenderTarget(target);
+        renderer.render(scene,camera);
+        active.value = 1;
+        lastCar = car;
+        next = now + (Math.abs(car.speed) < .3 ? 72 : 38);
+      } finally {
+        renderer.setRenderTarget(old);
+        shadow.autoUpdate = auto;
+        shadow.needsUpdate = pending;
+        car.mesh.visible = visible;
+      }
+    }
+  };
+}
+
 export function mirrorKit() {
+  const rear = TIER.name === 'full' || TIER.name === 'light' ? rearView() : null;
   const { rows, gather } = reflectedTraffic();
   const m = new THREE.MeshBasicNodeMaterial();
   const p = positionGeometry;
@@ -89,15 +137,21 @@ export function mirrorKit() {
     If(length(positionWorld.sub(cameraPosition)).lessThan(4), () => {
       trafficInGlass(rows, scene, depth, dir, night);
     });
+    if (rear) {
+      const sample = vec2(.5).add(dir.xy.mul(vec2(.5/span,-.5/halfHeight)));
+      scene.assign(mix(scene,texture(rear.target.texture,sample).rgb,rear.active));
+    }
     const edge = smoothstep(.19, .48, dot(f, f));
     const strip = smoothstep(.011, .17, dir.y);
     const glare = mix(vec3(.66, .735, .802), vec3(.48, .542, .61), strip);
     return scene.mul(glare).mul(edge.mul(-.29).add(1)).add(color(0x0c151a));
   })();
   return {
-    material: m, rows,
+    material: m, rows, rear,
     update(cm, traffic) {
-      rows.count.value = cm.viewInside && cm.activeMode === 'car' ? gather(cm, traffic) : 0;
+      const inside = cm.viewInside && cm.activeMode === 'car';
+      if (!inside && rear) rear.active.value = 0;
+      rows.count.value = inside && !rear ? gather(cm, traffic) : 0;
     }
   };
 }

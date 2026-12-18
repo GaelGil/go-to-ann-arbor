@@ -18,6 +18,9 @@
 import * as THREE from 'three/webgpu';
 import { groundHeight } from './terrain.js';
 import { GEO } from './city-geodata.js';
+import { HIKING_PATHS } from './hiking-trails.js';
+import { trailGrid } from './trail-grid.js';
+import { blockLift } from './wheel-support.js';
 import { TIER } from './device-tier.js';
 import { log } from '../lamp-game.js';
 import { createSquirrelKit, poseSquirrel } from './animal-models.js';
@@ -761,7 +764,7 @@ function buildAnimals(group) {
       a.t += dt;
       const k = Math.min(1, a.t / a.dur);
       s.x = a.x0 + (a.x1 - a.x0) * k; s.z = a.z0 + (a.z1 - a.z0) * k;
-      const g = groundHeight(s.x, s.z);
+      const g = groundHeight(s.x, s.z) + blockLift(s.x, s.z);
       s.y = a.y0 + (g - a.y0) * k + Math.sin(Math.PI * k) * a.top;
       speed = 5;
       if (k >= 1) {
@@ -770,7 +773,8 @@ function buildAnimals(group) {
         if (t) { s.tree = t; s.state = 'bolt'; s.urgent = true; } else { s.state = 'away'; s.timer = 2.5; }
       }
     } else if (s.mode === 'ground') {
-      s.y = groundHeight(s.x, s.z);
+      // The rendered lawn is taller than a squirrel's shoulders.
+      s.y = groundHeight(s.x, s.z) + blockLift(s.x, s.z);
       speed = s.speed;
     } else if (s.mode === 'wire') {
       const w = s.wire;
@@ -849,13 +853,25 @@ function buildAnimals(group) {
   const order = [];
   // Borrow a live squirrel, never a new record. On a trunk the dog
   // can still track its gaze upward, but can't steer after it.
-  function nearestSquirrel(x, z, fx, fz, r = 18) {
-    let best = null, score = r*r;
+  function nearestSquirrel(x, z, fx, fz, r = 18, visible = null) {
+    let best = null, score = Infinity;
     for (let i = 0; i < order.length; i++) {
       const a = order[i];
-      if (a.mode !== 'ground') continue;
+      if (visible ? a.mode === 'gone' : a.mode !== 'ground') continue;
       const dx = a.x-x, dz = a.z-z, d2 = dx*dx+dz*dz;
-      if (d2 < score && dx*fx + dz*fz > .34*Math.sqrt(d2)) { score = d2; best = a; }
+      if (d2 >= r*r) continue;
+      const along = dx*fx + dz*fz;
+      if (!visible && along <= .34*Math.sqrt(d2)) continue;
+      // An explicit search can turn around and follow a climber.
+      // At similar distances prefer the squirrel already in view.
+      const cost = visible ? d2 - .52*along*Math.sqrt(d2) : d2;
+      if (cost >= score) continue;
+      if (visible) {
+        // A climber can be just centimetres away on the hidden side.
+        if (a.mode === 'trunk' && dx*(a.x-a.tree.x) + dz*(a.z-a.tree.z) > 0) continue;
+        if (!visible(a)) continue;
+      }
+      score = cost; best = a;
     }
     return best;
   }
@@ -908,6 +924,17 @@ function buildAnimals(group) {
     *toPrepare() { yield* kit.toPrepare(); yield* deer.toPrepare(); },
     stats: kit.stats,
     nearestSquirrel,
+    // A sniff just after a teleport shouldn't point back to a
+    // previous neighbourhood. Refresh the ordinary local population
+    // during the sniff, without spawning an animal just for the dog.
+    refreshHabitat() { treesAt = populatedAt = -10; },
+    inWoods(x, z) {
+      // Several trailheads start just outside the park polygon.
+      // The path is known even before the local trees stream in.
+      if (trailGrid(HIKING_PATHS).clearance(x,z) < 5) return true;
+      const count = treesNear(x,z,17,live).length;
+      return count >= 8 || (count >= 3 && !!habitat.parkAt(x,z));
+    },
     get count() { return alive.size; },
     riverBirds,
     deer,

@@ -56,6 +56,50 @@ for (const view of ['chase','pov']) {
   assert.deepEqual(drive({ phase: 1, out: 1 }), drive(null), view);
 }
 
+// Dog flight keeps the side window in view at close zoom. On exit
+// look under the tail, then fit both falling bodies and open canopies.
+for (const hz of [30,60,120]) {
+  const v = (x,y,z) => new THREE.Vector3(x,y,z);
+  const pilot = { type:'person', position:v(0,100,0), heading:0, speed:0, chute:{t:0,open:0} };
+  const craft = { type:'helicopter', position:v(0,100,0), speed:0, heading:0, dogRider:true,
+    chaseDistance:15, chaseHeight:5.2, cameraTargetOffset:v(0,2.6,0) };
+  const dog = { position:v(-3,100.46,0), companion:{air:{diving:false}} };
+  let subject = craft;
+  const camera = new THREE.PerspectiveCamera(56,16/9);
+  const system = new CameraSystem({style:{}, addEventListener:noop},
+    { ...cm, dog, getActiveEntity:()=>subject }, camera);
+  const check = point => {
+    const q = point.clone().project(camera);
+    assert(Math.abs(q.x)<.9 && Math.abs(q.y)<.92 && q.z>0 && q.z<1, [hz, pilot.chute.t, q.x, q.y, q.z].join(' '));
+  };
+  if (hz === 60) system.onResize(393,852,true);
+  system.setCameraPreset('chase',true);
+  Object.assign(system,{orbitYawOffset:2.3,orbitPitchOffset:-.1,zoomMultiplier:.45,userOrbitTimer:2});
+  system.update(1/hz,0);
+  camera.updateMatrixWorld();
+  check(v(-1.27,101.4,-.2));
+  assert(Math.abs(craft.position.clone().project(camera).x)<.05, 'orbit around cabin');
+  subject = pilot;
+  dog.companion.air.diving = true;
+  system.resetForTeleport();
+  for (let i = 0; i < 3*hz; i++) {
+    const t = pilot.chute.t = i/hz;
+    const open = pilot.chute.open = Math.min(1,Math.max(0,(t-.72)*4));
+    pilot.position.y -= 7/hz;
+    dog.position.set(-3-2.56*open,pilot.position.y+.46,0);
+    system.update(1/hz,t);
+    camera.updateMatrixWorld();
+    check(pilot.position);
+    check(dog.position);
+    if (t < .51) assert(camera.position.y-pilot.position.y<.65,'clear the tail');
+    if (t>1.3) {
+      check(v(0,pilot.position.y+6.71,0));
+      check(v(-5.56,dog.position.y+3.2,0));
+    }
+  }
+  system.release();
+}
+
 cs.setCameraPreset('pov', true);
 tick();
 inSeat();
@@ -63,7 +107,7 @@ tick(.32, 2); // a small hop
 inSeat();
 tick();
 // A real jump rides along with the car: from behind a rear corner, out to
-// nearly side-on over the top, back toward the rear for the landing. The
+// nearly side-on over the top, behind before the landing. The
 // angle never whips round, and the camera stays well clear of the car.
 const offTail = () => {
   const dx = cs.camera.position.x - car.position.x, dz = cs.camera.position.z - car.position.z;
@@ -83,6 +127,7 @@ for (const view of ['pov', 'chase']) {
     assert(cs.camera.fov >= 42 && cs.camera.fov <= 46);
     assert(cs.camera.position.distanceTo(car.position) > 5);
     const a = offTail();
+    if (i >= 111) assert(a < .01, 'the last 150 ms are straight down the road');
     if (last === null) assert(a > 30 && a < 40, 'starts behind a rear corner');
     else assert(Math.abs(a - last) < 2.5, 'turns slowly');
     // follows the car smoothly: no jump in where it sits relative to the car
@@ -92,10 +137,9 @@ for (const view of ['pov', 'chase']) {
     last = a; peak = Math.max(peak, a); lowest = Math.min(lowest, a);
   }
   assert(peak > 78 && peak < 96, 'near side-on over the top');
-  assert(peak - lowest > 40 && peak - lowest < 66, 'a partial sweep');
-  assert(last > 40 && last < 55, 'back toward the rear for the landing');
+  assert(lowest < .01 && last < .01, 'directly behind before the landing');
   tick();
-  assert(cs.jumpCam); // hold the landing
+  assert(cs.jumpCam && offTail() < .01); // hold the landing
   for (let i = 0; i < 65 && cs.jumpCam; i++) tick();
   assert(!cs.jumpCam);
   assert.equal(cs.activePresetId, view);
@@ -105,6 +149,30 @@ for (const view of ['pov', 'chase']) {
 assert.equal(stats.length, 2);
 assert.deepEqual(stats[0].air, stats[1].air);
 assert(stats.every(s => s.distanceFt > 150 && s.heightFt > 15));
+// The shortest cinematic jumps get a smaller sweep, the long ones
+// retain their full arc. Both finish in the air on either vehicle.
+for (const [frames, speed, bike] of [[88, 23, true], [269, 55, false]]) {
+  car.speed = speed;
+  car.bike = bike;
+  cs.resetForTeleport();
+  tick();
+  let peak = 0, last = null;
+  for (let i = 1; i < frames; i++) {
+    tick(i/60, 4.9 * frames / 60);
+    if (!cs.jumpCam?.orbit) continue;
+    const a = offTail();
+    if (last !== null) assert(Math.abs(a - last) < 2.5);
+    if (i >= frames - 6) assert(a < .01);
+    peak = Math.max(peak, a);
+    last = a;
+  }
+  assert(peak > (bike ? 50 : 92) && last < .01);
+  tick();
+  for (let i = 0; i < 70 && cs.jumpCam; i++) tick();
+}
+stats.length = 2;
+car.speed = 24;
+delete car.bike;
 // Down sooner than predicted, on a roof partway through the sweep: the
 // camera eases round to the landing's angle instead of jumping there. The
 // leaves between it and the car fade (sightLine) all the while.
@@ -398,5 +466,42 @@ assert(lens.position.distanceTo(person.position) < 9);
   assert(lens.getWorldDirection(new THREE.Vector3()).z > .95);
 }
 
+// Fast, small pitch changes on a low car are tiring through the
+// windscreen. Keep the eye in the seat and the lateral response exact.
+{
+  const { BODY_SPECS, carLayout } = await import('../../Web/js/cars.js');
+  const { driverView, drivingPosition } = await import('../../Web/js/cockpit-layout.js');
+  const spec = BODY_SPECS.supercar, layout = drivingPosition(spec, carLayout(spec));
+  const pivot = new THREE.Object3D();
+  const c = { type: 'car', speed: 5, heading: 0, position: pivot.position, chassisPivot: pivot, cockpit: { layout } };
+  const m = { ...cm, getActiveEntity: () => c, keys: {} };
+  const sys = new CameraSystem({ style: {}, addEventListener: noop }, m, new THREE.PerspectiveCamera(56, 16/9));
+  const pos = new THREE.Vector3(), at = pos.clone(), ray = pos.clone();
+  sys.setCameraPreset('pov', true);
+  for (const hz of [30, 60, 120]) {
+    let raw = 0, steady = 0, prev, prevRaw;
+    for (let i = 0; i < 2 * hz; i++) {
+      const wave = Math.sin(i * Math.PI * 10 / hz);
+      c.position.set(0, .015 * wave, c.speed * i / hz);
+      pivot.rotation.x = .014 * wave;
+      sys.update(1/hz, elapsed += 1/hz);
+      driverView(layout, pivot.matrixWorld, pos, at, sys.orbitYawOffset, sys.orbitPitchOffset, 0);
+      const y = sys.camera.getWorldDirection(ray).y, base = at.sub(pos).normalize().y;
+      if (i) { raw += Math.abs(base - prevRaw); steady += Math.abs(y - prev); }
+      prev = y; prevRaw = base;
+      assert(Math.abs(pos.z - sys.camera.position.z) < 1e-6 && Math.abs(pos.y - sys.camera.position.y) < .017);
+    }
+    assert(steady < raw * .4 && steady > 0, 'smooth out paving without eliminating feedback');
+  }
+  for (const test of [{ speed: 27 }, { speed: 4, airborne: true }, { airborne: false, treeJolt: .9 }]) {
+    Object.assign(c, test);
+    pivot.rotation.x += .08;
+    sys.update(1/60, elapsed += 1/60);
+    driverView(layout, pivot.matrixWorld, pos, at, sys.orbitYawOffset, sys.orbitPitchOffset, 0);
+    assert(pos.distanceTo(sys.currentPos) < 1e-6 && at.distanceTo(sys.currentLookAt) < 1e-6);
+  }
+  sys.release();
+}
+
 cs.release();
-console.log('Passed camera controls, jumps, landings, BMX tricks, walking lens clearance and crash framing');
+console.log('Passed camera controls, jumps, landings, dog skydiving, BMX tricks, walking lens clearance and crash framing');

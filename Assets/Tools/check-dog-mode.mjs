@@ -102,6 +102,68 @@ function visit(site) {
   assert.ok(!dog.owner.grip());
 }
 
+// Swift Run is open play. Exercise the real obstacles with every
+// stride length and both approaches, including a jump in the tunnel.
+{
+  const site = DOG_PARKS[1], a = site.agility;
+  const {cm,dog,p} = setup(), obstacles = [];
+  const {top,runs} = buildDogParks(cm.scene,obstacles);
+  assert.deepEqual(runs.filter(r => r.top).map(r => r.site.id),['swift-dogs']);
+  assert([a.bar,a.tunnel,a.ramp].every(z => dogParkFixture(a.x,z)));
+  cm.nearColliders = () => obstacles;
+  cm.getGroundHeight = (x,z) => Math.max(.18,top(x,z));
+  p.position.set(site.x,.18,site.z);
+  dog.afterPose(.04);
+  assert(dog.enter());
+  const step = (n=1) => {
+    for (let i=0; i<n; i++) dog.update(.04);
+  };
+  const eye = v(), look = v();
+  for (let j = 0; j < breeds.length; j++) {
+    dressAs(dog.rig,j);
+    dog.breedChanged();
+    for (const dir of [-1,1]) {
+      cm.keys.forward = 1;
+      cm.keys.boost = dir > 0;
+      dog.position.set(a.x,.18,dir < 0 ? a.bar+3 : a.ramp-5);
+      dog.heading = dir < 0 ? Math.PI : 0;
+      dog.teleported();
+      let peak = 0, stalled = false, jumped = false;
+      for (let i = 0; i < 300; i++) {
+        step();
+        const z = dog.position.z;
+        cm.keys.up = 0;
+        if (dir < 0 ? z < a.ramp-3 : z > a.bar+1) break;
+        if (Math.abs(z-a.ramp) < a.length) peak = Math.max(peak,dog.position.y-.18);
+        if (Math.abs(z-a.tunnel) < 1.8) {
+          assert(dog.position.y+.79*dog.rig.breed.scale < 2.02);
+          if (!jumped && dir < 0) { cm.keys.up = 1; jumped = true; }
+          dog.view(eye,look,dog.heading,.09,1,false);
+          assert(cm.dogSight(dog.position,eye) > .68);
+        }
+        const dz = (a.bar-z)*dir;
+        if (!stalled && dz < .4 && dz > 0) {
+          step(7);
+          assert((a.bar-dog.position.z)*dir > .18, 'solid bar');
+          stalled = true;
+          cm.keys.up = 1;
+        }
+      }
+      assert(stalled && peak > 1.13, dog.rig.breed.name);
+      assert(dir < 0 ? dog.position.z < a.ramp-3 : dog.position.z > a.bar+1, dog.rig.breed.name);
+    }
+  }
+  const side = v(a.x-1,.18,a.ramp);
+  assert(cm.dogContact(side,.23,.8,true), 'cannot walk through the tall side');
+  dog.position.set(a.x,top(a.x,a.ramp),a.ramp);
+  dog.heading = Math.PI/2;
+  dog.teleported();
+  cm.keys.boost = 0;
+  let dropped = false;
+  for (let i=0; i<28; i++) { step(); if (dog.airborne) dropped = true; }
+  assert(dropped && !dog.airborne && dog.position.y === .18);
+}
+
 const playable = new Set();
 for (const park of DOG_PARKS) {
   visit(park);
@@ -146,15 +208,21 @@ step(59);
 dog.actionKey();
 step(16);
 assert.ok(dog.fetch.ball.visible && dog.fetch.shadow.visible);
+const chasing = dog.friends.pack.filter(d => d.chase);
+assert.equal(chasing.length,2);
+assert(!chasing.includes(dog.friends.away) && chasing[0].chase === -chasing[1].chase);
+const beforeChase = chasing.map(d => Math.hypot(d.x-dog.fetch.aim.x,d.z-dog.fetch.aim.z));
 cm.keys.forward = 1;
 step(7);
 cm.keys.boost = 1;
 step(18);
+assert(chasing.every((d,i) => Math.hypot(d.x-dog.fetch.aim.x,d.z-dog.fetch.aim.z) < beforeChase[i]-1.5));
 cm.keys.up = 1;
 step(3);
 cm.keys.up = 0;
 step(12);
 assert.ok(dog.airborne && dog.fetch.carrying);
+assert(chasing.every(d => !d.chase));
 assert.equal(dog.fetch.catches, 1);
 assert.ok(dog.fetch.ball.visible && !dog.fetch.shadow.visible);
 cm.keys.boost = 0;
@@ -175,6 +243,73 @@ assert.equal(dog.fetch.returns, 1);
 assert.ok(!dog.fetch.carrying);
 assert.ok(!dog.fetch.ball.visible && !dog.fetch.shadow.visible);
 
+// A trailhead can sit outside the park boundary while its trees load.
+{
+  const { buildAnimals } = await import('../../Web/js/animals.js');
+  const { HIKES } = await import('../../Web/js/city-config.js');
+  const animals = buildAnimals(new THREE.Group());
+  const { createSquirrelKit } = await import('../../Web/js/animal-models.js');
+  const kit = createSquirrelKit({ farCount:1 });
+  for (const m of [kit.make('gray').mesh, kit.far.gray]) {
+    assert(m.geometry.attributes.uv.array.every(Number.isFinite), 'squirrel fur UVs');
+  }
+  kit.dispose();
+  for (const {id,x,z} of HIKES) assert(animals.inWoods(x,z), id);
+  assert(!animals.inWoods(-23,228), 'no woodland prompt on Main');
+  animals.dispose();
+}
+
+// Finding a squirrel works only on paws in wooded areas. The dog
+// follows a real climber without forcing the player to run after it.
+{
+  const squirrel = {x:468, y:.05, z:2304, mode:'ground'};
+  const eye = v(), look = v(), origin = v(465,0,2312);
+  let woods = false, found = squirrel;
+  const saved = dog.animals;
+  dog.animals = { inWoods:()=>woods, nearestSquirrel:(x,z,fx,fz,r,seek)=>seek ? found : null };
+  dog.position.copy(origin);
+  dog.heading = -.01;
+  dog.teleported();
+  step(12);
+  dog.nose.findSquirrel();
+  assert(!dog.nose.search);
+  woods = true;
+  step(10);
+  dog.nose.findSquirrel();
+  step(6);
+  assert(dog.rig.play.sniff > .6);
+  step(44);
+  assert.equal(dog.nose.target,squirrel);
+  assert(dog.position.equals(origin) && Math.abs(dog.heading-Math.atan2(3,-8)) < .04);
+  squirrel.mode = 'trunk'; squirrel.y = 5;
+  step(6);
+  assert(dog.rig.play.up > .4);
+  for (const pov of [false,true]) {
+    dog.view(eye,look,dog.heading,.09,1,pov);
+    assert(look.sub(eye).angleTo(v(468,5,2304).sub(eye)) < .15);
+  }
+  // The handler can cross the lens as the dog turns around.
+  const { CameraSystem } = await import('../../Web/js/cameras.js');
+  dog.view(eye,look,dog.heading,.09,1,false);
+  const shot = { controllerManager:{dogSight:()=>.24}, currentPos:eye, currentLookAt:look };
+  CameraSystem.prototype.pullClear.call(shot,dog,1/60);
+  assert(look.sub(eye).angleTo(v(468,5,2304).sub(eye)) < .15);
+  dog.camera.isDragging = true;
+  step(1);
+  assert(!dog.nose.search);
+  dog.camera.isDragging = false;
+  found = null;
+  step(24);
+  dog.nose.findSquirrel();
+  step(24);
+  assert(dog.rig.play.tilt > .2 && !dog.nose.target);
+  cm.keys.forward = 1;
+  step(1);
+  assert(!dog.nose.search && !dog.rig.play.tilt);
+  cm.keys.forward = 0;
+  dog.animals = saved;
+}
+
 // Walk in town, drag the owner to the end of the lead, slip out and get caught.
 dog.position.set(-10.75,0,85.4);
 dog.heading = -1.51;
@@ -193,11 +328,25 @@ dog.bark();
 assert.ok(dog.owner.loose && !dog.owner.grip());
 assert.ok(dog.control.heat > 0 && dog.control.barked);
 dog.control.nuisance('mark');
+const caughtAt = dog.position.clone(), oldHeading = dog.heading;
 dog.control.caught();
-assert.equal(dog.park.id, 'broadway-dogs');
-assert.equal(dog.owner.state, 'park');
+assert.equal(dog.park, null);
+assert.equal(dog.owner.state, 'approach');
+assert.ok(dog.position.equals(caughtAt) && dog.heading === oldHeading);
+cm.keys.forward = cm.keys.boost = 0;
+step(50);
+assert(dog.owner.led && dog.owner.canReach() && dog.position.distanceTo(caughtAt) < .1);
+// A distant owner on the other side of a fence must return on our side.
+dog.owner.change('loose');
+p.position.x += 50;
+cm.nearColliders = () => [{minX:caughtAt.x+.64,maxX:caughtAt.x+.72,minZ:caughtAt.z-8,maxZ:caughtAt.z+8,minY:-1,maxY:2}];
+dog.control.caught();
+assert(dog.owner.distance < 5 && p.position.x < caughtAt.x+.64);
+step(50);
+assert(dog.owner.led && dog.owner.canReach() && dog.position.distanceTo(caughtAt) < .2);
+cm.nearColliders = () => [];
 assert.equal(dog.control.heat, 0);
-const [message,,style] = notices.at(-1);
+const [message,,style] = notices.find(([text,,type]) => type === 'animal' && text.includes('9:47(2)'));
 assert.equal(style, 'animal');
 assert.match(message,/warning this time/i);
 assert.ok(dogCitation(false,false).includes('9:47(1)'));
@@ -914,6 +1063,136 @@ for (const spec of Object.values(BODY_SPECS)) {
   }
 }
 assert.ok(cabins > 0);
+
+// Aircraft seats, release and canopy controls use the real character
+// rigs, shared parachute meshes and the same F interaction as a car.
+{
+  const { cm, p, dog } = setup(), ride = dog.companion;
+  const h = cm.entities.helicopter = { type:'helicopter', craft:'helicopter',
+    position:v(-40,0,105), heading:0, mesh:new THREE.Group(), tiltPivot:new THREE.Group(),
+    speed:0, verticalSpeed:0, leftEmpty:true };
+  h.mesh.add(h.tiltPivot);
+  ride.material = buildDogParks(cm.scene,[]).hardwareMaterial;
+  cm.helicopterFloor = () => 0;
+  cm.resolveHorizontalCollision = () => {};
+  p.cameraTargetOffset = v(0,1,0);
+  p.chaseDistance = 3;
+  p.chaseHeight = 1;
+  const canopy = cm.parachute();
+  cm.setMode('dog');
+  dog.active = true;
+  dog.position.copy(h.position);
+  dog.teleported();
+  assert.equal(dog.interaction,'Ride in helicopter');
+  const pad = { kind:'plane', x:-40,z:105,d:.5,i:6 };
+  h.position.z += 20;
+  cm.airport = { nearest: () => pad };
+  assert.equal(cm.enterOrExit(null,null,true).pad,pad);
+  assert.equal(dog.interaction,'Ride in plane');
+  cm.airport = null;
+  h.position.z -= 20;
+  assert(!cm.enterOrExit().pad);
+  const head = v(), inv = new THREE.Matrix4();
+  for (const b of breeds) {
+    dressAs(dog.rig,b.index);
+    dog.breedChanged();
+    for (const craft of ['helicopter','plane']) {
+      h.craft = craft;
+      h.position.set(-40,0,105);
+      dog.board('helicopter');
+      cm.setMode('helicopter');
+      h.mesh.position.copy(h.position);
+      h.tiltPivot.rotation.set(.21,.55,-.29);
+      dog.afterPose(.03);
+      const flight = ride.air;
+      assert(dog.riding && h.dogRider && flight.gear.wear.visible);
+      head.set(0,.75,.48).applyMatrix4(dog.rig.head).applyMatrix4(inv.copy(h.tiltPivot.matrixWorld).invert());
+      assert(head.x < (craft === 'plane' ? -.55 : -1.08), b.name+' head outside '+craft);
+      assert(head.y > (craft === 'plane' ? 2.09 : 1.08) && head.y < (craft === 'plane' ? 2.52 : 1.75));
+      assert(!cm.enterOrExit(null,null,true));
+      assert.equal(cm.enterOrExit().mode,'person');
+      cm.setMode('dog');
+      assert(!dog.riding && !h.dogRider && !flight.gear.wear.visible);
+    }
+  }
+  // The Big House has one enclosing footprint. It is a wall to a
+  // dog on the street, but cannot squeeze the two parachutists
+  // together or eject either of them once inside the bowl.
+  const { STADIUM:{cx,cz} } = await import('../../Web/js/stadium-shape.js');
+  const stadium = {stadium:true,minX:cx-110,maxX:cx+110,minZ:cz-140,maxZ:cz+140,maxY:45};
+  cm.nearColliders = () => [stadium];
+  for (const craft of ['helicopter','plane']) {
+    h.craft = craft;
+    if (craft === 'helicopter') h.position.set(cx,52,cz);
+    else h.position.set(-40,52,105);
+    h.speed = 13;
+    dog.board('helicopter');
+    cm.setMode('helicopter');
+    const flight = ride.air;
+    cm.keys.up = 1;
+    const exit = cm.enterOrExit();
+    assert.equal(exit.jump,'chute');
+    cm.setMode(exit.mode);
+    cm.bailOut(exit.jump);
+    assert(dog.active && !h.dogRider && p.chute && flight.diving);
+    // A screen tap can start and finish between two animation frames.
+    // Keep the helicopter's held ascend test and use taps on the plane.
+    const touch = craft === 'plane';
+    cm.resetInput();
+    let opened = false, folded = false;
+    for (let i=0; i<740 && p.chute; i++) {
+      const press = i === 30 || i === 92 || i === 122;
+      if (!touch) cm.keys.up = +(i < 24 || press);
+      else if (press) {
+        cm.setTouchInput('up', 1);
+        cm.setTouchInput('up', 0);
+      }
+      cm.keys.left = +(i >= 30 && i < 88);
+      cm.updateChute(1/60);
+      dog.afterPose(1/60);
+      if (!p.chute) break;
+      if (press) assert.equal(p.chute.pulled, i !== 92, craft + ' missed canopy press at ' + i);
+      assert.equal(!!flight.canopy?.visible,canopy.visible);
+      if (i < 30) assert(!canopy.visible, 'climbing is not a pull');
+      if (i === 121) folded = !canopy.visible;
+      if (p.chute.open === 1) {
+        assert.equal(flight.canopy.children[0].geometry,canopy.children[0].geometry);
+        assert(flight.canopy.scale.x < .5 && flight.canopy !== canopy);
+        if (p.position.y > 8) assert(dog.position.distanceTo(p.position)>4.25);
+        if (i > 122) opened = true;
+      }
+    }
+    assert(opened && folded);
+    assert(!flight.canopy.visible && !flight.gear.wear.visible && !flight.gear.base.visible);
+    assert(dog.active && !dog.riding && !p.chute && dog.owner.led && cm.activeMode === 'dog');
+    assert(dog.owner.distance > .65 && dog.owner.distance < 2.7);
+    assert.equal(dog.rig.breed.index,breeds.at(-1).index);
+    if (craft === 'helicopter') {
+      const pos = dog.position.clone();
+      dog.advance(1/60,17);
+      assert(dog.position.distanceTo(pos) < .01);
+      assert.equal(cm.dogSight(pos,v(pos.x,pos.y+1,pos.z+4)),1);
+      // A solid post inside the footprint still stops both dog and lens.
+      const post = {solid:true,minX:pos.x-.2,maxX:pos.x+.2,minZ:pos.z+1.5,maxZ:pos.z+1.9,maxY:3};
+      cm.nearColliders = () => [stadium,post];
+      assert.equal(cm.dogContact(v(pos.x,pos.y,pos.z+1.6),.3,.75,true),post);
+      assert(cm.dogSight(pos,v(pos.x,pos.y+1,pos.z+4)) < .5);
+    }
+  }
+  h.position.set(-40,2,105);
+  dog.board('helicopter');
+  cm.setMode('helicopter');
+  const exit = cm.enterOrExit();
+  assert.equal(exit.jump,'drop');
+  cm.setMode(exit.mode);
+  cm.bailOut(exit.jump);
+  dog.afterPose(.03);
+  assert(!p.chute && !ride.air.canopy.visible && dog.riding);
+  p.position.y = 0; p.grounded = true;
+  dog.afterPose(.03);
+  assert.equal(cm.activeMode,'dog');
+  assert(dog.owner.led && !dog.riding);
+}
 
 let bytes = 0;
 for (const family of new Set(breeds.map(b => b.family))) {

@@ -5,6 +5,7 @@
 // The first edge holds the entrance. Wind clockwise on the map so the
 // left-hand normal in x/z points INTO the run. Keep both gates on-site.
 export const GATE_HALF = 1.24, GATE_DEPTH = 3.25;
+export const AGILITY = { x:3912.6, bar:5694, tunnel:5684, ramp:5673, half:.93, length:2.7, rise:1.27 };
 export const DOG_PARKS = [
   {
     id: 'olson-dogs', name: 'Olson Park Dog Park', short: 'Olson Dog Park',
@@ -18,6 +19,7 @@ export const DOG_PARKS = [
   },
   {
     id: 'swift-dogs', name: 'Swift Run Dog Park', short: 'Swift Run Dog Park',
+    agility: AGILITY,
     ring: [3913,5716, 3892,5716, 3867,5713, 3831,5700, 3807,5681, 3792,5656,
       3787,5630, 3789,5620, 3885,5610, 3882,5517, 3888,5510, 3956,5510,
       3978,5534, 3979,5660, 3972,5676, 3950,5688, 3920,5703],
@@ -78,6 +80,8 @@ export function dogParkAt(x, z) {
 export function dogParkFixture(x, z) {
   const p = nearDogPark(x, z, 4);
   if (!p) return false;
+  const a = p.agility;
+  if (a && Math.abs(x-a.x) < 3.1 && z > a.ramp-7 && z < a.bar+6) return true;
   const ax = x - p.gateX, az = z - p.gateZ, inward = ax*p.fx + az*p.fz;
   // Leave room for both posts and the waste bin flanking the outer gate.
   if (inward > -3 && inward < 10 && Math.abs(ax*p.fz - az*p.fx) < (inward < 2 ? 4.3 : 2.6)) return true;

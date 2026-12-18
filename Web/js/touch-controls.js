@@ -9,6 +9,7 @@ const TOUCH_ICONS = {
   Sled: 'i-sled', 'Sled again': 'i-sled', 'Get off sled': 'i-get-out', 'Back to top': 'i-reset',
   Jump: 'i-jump', Hop: 'i-jump', Wheelie: 'i-wheelie', Handbrake: 'i-handbrake', Ascend: 'i-ascend', Descend: 'i-descend',
   'Ride bike': 'i-bike', 'Ride in kayak': 'i-kayak',
+  'Ride in plane': 'i-heli', 'Ride in helicopter': 'i-heli',
   'Sniff hydrant': 'i-sniff', 'Sniff tree': 'i-sniff', 'Sniff lamppost': 'i-sniff',
   'Return to human': 'i-walk', 'Get in': 'i-get-in', 'Get out': 'i-get-out', 'Jump out': 'i-jump-out',
 };
@@ -70,6 +71,7 @@ class TouchControls {
         event.preventDefault();
         event.stopPropagation();
         this.buttonPointers.set(event.pointerId, { button, action });
+        if (action === 'down' && this.mode === 'dog') this.controller.dog.nose.findSquirrel();
         button.setPointerCapture(event.pointerId);
         this.updateButton(button, action);
       });
@@ -156,7 +158,7 @@ class TouchControls {
 
   setGetOutWords(words) {
     if (!this.getInOut || !this.root) return;
-    this.getInOut.hidden = this.mode === 'dog' && !words;
+    this.getInOut.hidden = (this.mode === 'dog' && !words) || (this.mode === 'person' && !!this.controller.entities.person.chute);
     this.getInOut.setAttribute('aria-label', words);
     this.setIcon('getinout', words.startsWith('Play as ') ? 'i-paw' : TOUCH_ICONS[words] || 'i-get-in');
   }
@@ -217,6 +219,21 @@ class TouchControls {
     if (!available) {
       for (const [id, pointer] of this.buttonPointers) if (pointer.action === 'boost') this.releaseButton(id);
     }
+  }
+
+  setParachute(diving) {
+    const button = this.root?.querySelector('[data-touch-action="up"]');
+    if (!button || this.mode !== 'person') return;
+    button.setAttribute('aria-label', diving ? 'Parachute' : 'Jump');
+    this.setIcon('up', diving ? 'i-parachute' : 'i-jump');
+  }
+
+  setSquirrel(available) {
+    const button = this.root?.querySelector('[data-touch-action="down"]');
+    if (!button || this.mode !== 'dog') return;
+    button.hidden = !available;
+    button.setAttribute('aria-label','Find squirrel');
+    this.setIcon('down','i-sniff');
   }
 
   // what the tow button would do now, in words; '' hides it

@@ -41,6 +41,7 @@ export class ParkDogs {
       side *= -.8; out += .85;
     }
     d.toX = d.x; d.toZ = d.z;
+    d.chase = 0;
     d.speed = d.vx = d.vz = d.turn = d.next = d.delay = d.play.bark = 0;
     d.yaw = Math.atan2(site.x - d.x, site.z - d.z);
     d.active = d.called = false;
@@ -74,6 +75,31 @@ export class ParkDogs {
     }
   }
 
+  // Give two nearby playmates opposite sides of the throw. Prefer
+  // dogs already on that side so they don't cut across the runner.
+  joinFetch(aim, hand) {
+    if (!this.pack) return;
+    const dx = aim.x-hand.x, dz = aim.z-hand.z;
+    const length = Math.max(1,Math.hypot(dx,dz));
+    this.acrossX = dz/length;
+    this.acrossZ = -dx/length;
+    for (let side = -1; side <= 1; side += 2) {
+      let runner = null, best = Infinity;
+      for (let i = 0; i < this.pack.length; i++) {
+        const d = this.pack[i];
+        if (side === -1) d.chase = 0;
+        if (d === this.away || d.chase || d.range > 22) continue;
+        const across = (d.x-hand.x)*this.acrossX + (d.z-hand.z)*this.acrossZ;
+        const cost = d.range + Math.abs(across-side*1.7) + (side*across < 0 ? 6 : 0);
+        if (cost < best) { runner = d; best = cost; }
+      }
+      if (!runner) break;
+      runner.chase = side;
+      runner.chaseTime = -.12 - .06*(runner.slot%3);
+      runner.run = 5.1 + 1.6*runner.breed.scale;
+    }
+  }
+
   romp(d, dt, eye, pet, sound) {
     const p = d.site, r = d.play;
     const dx = eye.x-d.x, dz = eye.z-d.z, dist = Math.hypot(dx,dz);
@@ -87,7 +113,24 @@ export class ParkDogs {
       sound?.('bark', d, d.breed.scale, d.breed.index);
     } else r.bark = Math.max(0, r.bark - dt*4);
     if (d.next <= 0) d.called = false;
-    if (dist < 2.5 || d.called || (!pet && d.slot === 0 && dist < 6)) {
+    const ball = this.cm.dog.fetch;
+    if (d.chase && (!pet || !ball.inPlay || (d.chaseTime += dt) > 4.5)) {
+      d.chase = d.next = 0;
+      d.rest = .39;
+    }
+    if (d.chase) {
+      // Aim for the first bounce, then follow the roll. Leave the
+      // catch to the player and watch the ball from either flank.
+      const target = ball.airborne ? ball.aim : ball.pos;
+      const gap = d.chase*(.98+.46*d.breed.scale);
+      d.toX = target.x + this.acrossX*gap;
+      d.toZ = target.z + this.acrossZ*gap;
+      d.rest = -d.chaseTime;
+      if ((d.x-d.toX)**2+(d.z-d.toZ)**2 < .3) {
+        d.rest = .25;
+        d.toX = ball.pos.x; d.toZ = ball.pos.z;
+      }
+    } else if (dist < 2.5 || d.called || (!pet && d.slot === 0 && dist < 6)) {
       interested = true;
       d.toX = eye.x; d.toZ = eye.z;
       d.rest = .47;
@@ -112,7 +155,7 @@ export class ParkDogs {
     let pause = interested ? dist < 1.58 : d.rest > 0;
     // Make room for a throw before the player starts to run. Otherwise
     // a greeter can stand between the dog's eyes and the ball at rest.
-    const fetching = close && this.cm.dog.fetch.chasing;
+    const fetching = close && ball.chasing;
     if (close && (fetching || pet.speed > .42)) {
       const sx = Math.sin(pet.yaw), sz = Math.cos(pet.yaw);
       const ahead = -dx*sx - dz*sz, across = dz*sx - dx*sz;
@@ -164,10 +207,16 @@ export class ParkDogs {
     }
     if (close) d.range = Math.hypot(eye.x-d.x, eye.z-d.z);
     r.base = this.ground(d.x, d.z);
-    r.interest = interested ? 1 : 0;
+    r.interest = interested || d.chase ? 1 : 0;
     r.up = interested && !pet ? .32 : .03;
-    r.wag = interested ? 1 : .39;
-    r.sniff += ((d.rest > .1 && !interested ? .87 : 0)-r.sniff) * (1-Math.exp(-dt*5));
+    r.look = 0;
+    if (d.chase) {
+      const x = ball.pos.x-d.x, z = ball.pos.z-d.z;
+      r.look = Math.max(-.56,Math.min(.56,angle(Math.atan2(x,z)-d.yaw)));
+      r.up = Math.max(-.32,Math.min(.48,Math.atan2(ball.pos.y-d.y-.53,Math.hypot(x,z))));
+    }
+    r.wag = r.interest ? 1 : .39;
+    r.sniff += ((d.rest > .1 && !r.interest ? .87 : 0)-r.sniff) * (1-Math.exp(-dt*5));
     stepDog(d, dt, 0,0,0,1, this.ground, true, 1, dist < 15);
   }
 

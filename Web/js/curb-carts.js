@@ -5,7 +5,8 @@
 // trash cart and a royal blue recycling cart in the street at its curb, and about a third a brown compost cart too. A car
 // sends them flying (knockdowns.js: main.js makes each one's collider from `obstacles`).
 import * as THREE from 'three/webgpu';
-import { nearestRoads } from './city-config.js';
+import { blockAt, nearestRoads } from './city-config.js';
+import { blockLift } from './wheel-support.js';
 import { landUseAt, LAND_USE } from './districts.js';
 import { drawOver, groundHeight, groundSlope } from './terrain.js';
 import { ROAD_LAYER_PULL } from './ground-lifts.js';
@@ -50,7 +51,22 @@ function streetBeside(x, z) {
     const px = a.x + t * dx, pz = a.z + t * dz, d = Math.hypot(px - x, pz - z);
     if (!best || d < best.d) { const L = Math.sqrt(L2); best = { x: px, z: pz, ux: dx / L, uz: dz / L, d }; }
   }
-  return best && { ...best, w: w || 8 };
+  return best && { ...best, w: w || 8, name: near.road.name };
+}
+
+// Miller's two-way bikeway takes most of one side. The westbound
+// lane runs right up to the opposite curb. Use the verge on both
+// sides, following the actual block edge even where the street widens.
+function vergeOffset(x, z, nx, nz, half) {
+  let lo = half - 1.5, hi = half + 1.5;
+  const block = blockAt(x + nx * hi, z + nz * hi);
+  if (!block || block.median || blockAt(x + nx * lo, z + nz * lo)) return null;
+  for (let i = 0; i < 8; i++) {
+    const mid = (lo + hi) / 2;
+    if (blockAt(x + nx * mid, z + nz * mid) === block) hi = mid;
+    else lo = mid;
+  }
+  return hi + .56;
 }
 
 // a steady number in 0..1 for a place, so the same house always puts out the same carts
@@ -154,8 +170,7 @@ function buildCurbCarts(group, data, addresses, busBays = []) {
       // in the street at the curb on the house's side, just up the street from in front of it (clear of the drive)
       const side = Math.sign((x - s.x) * s.uz - (z - s.z) * s.ux) || 1;
       const nx = s.uz * side, nz = -s.ux * side; // from the street's middle toward the house
-      // Leave clearance for the tyres and the handle, including a skewed cart.
-      const off = s.w / 2 - 0.61;
+      const verge = s.name === 'Miller Ave';
       const kinds = ['trash', 'recycling'];
       if (compost && hash(x, z, 2) < 0.35) kinds.push('compost');
       // (and down the street from it, the drive's other side, where up the street is a parked car or the drive)
@@ -163,7 +178,13 @@ function buildCurbCarts(group, data, addresses, busBays = []) {
       const along = 2.2 + hash(x, z, 1) * 1.2;
       let cx = 0, cz = 0, ok = false;
       for (const a of [along, -along, along + 2.5, -along - 2.5]) {
-        cx = s.x + nx * off + s.ux * a; cz = s.z + nz * off + s.uz * a;
+        const ax = s.x + s.ux * a, az = s.z + s.uz * a;
+        const off = verge ? vergeOffset(ax, az, nx, nz, s.w / 2) : s.w / 2 - .61;
+        if (off === null) continue;
+        cx = ax + nx * off; cz = az + nz * off;
+        // Keep even the outer lid corners and wheels behind a curved curb.
+        if (verge && (!blockAt(cx - nx * .49 - s.ux * (reach + .4), cz - nz * .49 - s.uz * (reach + .4)) ||
+            !blockAt(cx - nx * .49 + s.ux * (reach + .4), cz - nz * .49 + s.uz * (reach + .4)))) continue;
         if (clear(cx - s.ux * reach, cz - s.uz * reach) && clear(cx + s.ux * reach, cz + s.uz * reach)) { ok = true; break; }
       }
       if (!ok || !free(cx, cz)) continue;
@@ -171,7 +192,7 @@ function buildCurbCarts(group, data, addresses, busBays = []) {
       const yaw = Math.atan2(-nx, -nz);
       kinds.forEach((kind, k) => {
         const a = (k - (kinds.length - 1) / 2) * 0.8;
-        carts.push({ kind, x: cx + s.ux * a, z: cz + s.uz * a, yaw: yaw + (hash(x, z, 3 + k) - 0.5) * 0.35 });
+        carts.push({ kind, x: cx + s.ux * a, z: cz + s.uz * a, verge, yaw: yaw + (hash(x, z, 3 + k) - 0.5) * 0.35 });
       });
       // and in leaf season, about half the houses a row of 2 to 6 bags along the curb past them
       if (leafBags && hash(x, z, 9) < 0.5) {
@@ -180,8 +201,8 @@ function buildCurbCarts(group, data, addresses, busBays = []) {
         for (let b = 0; b < n; b++) {
           const a = dir * ((kinds.length - 1) * 0.4 + 0.7 + b * 0.5);
           const bx = cx + s.ux * a + nx * 0.15, bz = cz + s.uz * a + nz * 0.15;
-          if (!clear(bx, bz)) break;
-          bags.push({ x: bx, z: bz, yaw: yaw + (hash(x, z, 20 + b) - 0.5) * 0.8, s: 0.92 + hash(x, z, 30 + b) * 0.16, tone: hash(x, z, 40 + b) });
+          if (!clear(bx, bz) || (verge && !blockAt(bx - nx * .34, bz - nz * .34))) break;
+          bags.push({ x: bx, z: bz, verge, yaw: yaw + (hash(x, z, 20 + b) - 0.5) * 0.8, s: 0.92 + hash(x, z, 30 + b) * 0.16, tone: hash(x, z, 40 + b) });
         }
       }
     }
@@ -206,9 +227,9 @@ function buildCurbCarts(group, data, addresses, busBays = []) {
       mesh.castShadow = mesh.receiveShadow = true;
       mesh.userData.cullDistance = fine ? 320 : 120 / Math.max(.1, TIER.farCut);
       if (fine) detailRange(mesh, make(false), bag ? 22 : 38);
-      list.forEach(({ x, z, yaw, kind, tone, s }, i) => {
+      list.forEach(({ x, z, yaw, kind, tone, s, verge }, i) => {
         const [dx, dz] = groundSlope(x, z, bag ? .15 : .28);
-        p.set(x, groundHeight(x, z), z);
+        p.set(x, groundHeight(x, z) + (verge ? blockLift(x, z) : 0), z);
         tilt.setFromUnitVectors(up, normal.set(-dx, 1, -dz).normalize());
         q.setFromAxisAngle(up, yaw).premultiply(tilt);
         if (bag) {

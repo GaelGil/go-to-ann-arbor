@@ -93,11 +93,11 @@ export class DogOwner {
 
   // Try behind the lead shoulder first (the opposite side to the
   // camera). Reject a destination if the lead would cross a barrier.
-  landing(p,heading) {
+  landing(p,heading,runIn = false) {
     const park = dogParkAt(p.x,p.z);
-    for (let i = 0; i < 16; i++) {
-      const angle = heading + (i&1 ? -this.side : this.side) * (.63 + (i>>1)*Math.PI/4);
-      const d = i < 8 ? 1.54 : .99;
+    for (let i = runIn ? 0 : 8; i < 24; i++) {
+      const angle = heading + (i&1 ? -this.side : this.side) * (.63 + ((i&7)>>1)*Math.PI/4);
+      const d = i < 8 ? 4.35 : i < 16 ? 1.54 : .99;
       const x = p.x-Math.sin(angle)*d, z = p.z-Math.cos(angle)*d;
       const y = this.cm.getGroundHeight(x,z,'person',p.y,true);
       if (dogParkAt(x,z) !== park || Math.abs(y-p.y) > .65 || riverDepth(x,z) > .19) continue;
@@ -105,6 +105,26 @@ export class DogOwner {
       if (!this.cm.dogContact(this.goal,.3,1.74,true) && this.game.trail.clear(p,this.goal,.22)) return true;
     }
     return false;
+  }
+
+  // Animal Control hands the dog back on the spot. Let a nearby
+  // handler finish their run. Bring a distant or fenced-out handler
+  // in from a clear approach, using the usual kneel and clip motion.
+  reunite() {
+    const g = this.game, pos = this.position;
+    g.speed = g.turn = g.desired = 0;
+    if (this.distance > 6 || Math.abs(pos.y-g.position.y) > .85 || !this.canReach()) {
+      if (this.landing(g.position,g.heading,true)) {
+        pos.copy(this.goal);
+        const p = this.human;
+        p.heading = Math.atan2(g.position.x-pos.x,g.position.z-pos.z);
+        p.prevX = pos.x; p.prevZ = pos.z;
+        p.rig.placed = p.swimming = false;
+        p.speed = this.speed = 0;
+      }
+    }
+    this.change('approach');
+    this.reuniting = true;
   }
 
   start() {
@@ -139,6 +159,7 @@ export class DogOwner {
   change(state) {
     this.t = 0;
     this.state = state;
+    if (state !== 'approach' && state !== 'clip') this.reuniting = false;
     this.from = Math.max(0, this.game.trail.end-14);
     this.direct = true;
     this.sampleIn = 0;
@@ -213,6 +234,9 @@ export class DogOwner {
       }
     }
     const inside = dogParkAt(pos.x,pos.z);
+    // A passing vehicle can block the chosen approach. Release the
+    // pause if that happens, and never attach a line through a barrier.
+    if (this.reuniting && this.state === 'approach' && this.t > 1.8) this.reuniting = false;
     const close = !inside && (this.loose || this.state === 'approach') &&
       distance < 1.29 && Math.abs(pos.y-pet.y) < 1.15 && this.canReach();
     if (close && (this.state === 'approach' || (this.state === 'loose' && this.t > 1.05 && Math.abs(game.speed) < 5.2
@@ -221,8 +245,13 @@ export class DogOwner {
       this.change('clip');
     }
     if (this.state === 'clip') {
-      this.clip = clamp((this.t-.27)/.31, 0, 1);
-      if (this.t > .96) this.change('led');
+      if (!this.canReach() || distance > 2.65) {
+        this.clip = 0;
+        this.change('approach');
+      } else {
+        this.clip = clamp((this.t-.27)/.31, 0, 1);
+        if (this.t > .96) this.change('led');
+      }
     }
 
     const sin = Math.sin(game.heading), cos = Math.cos(game.heading);

@@ -38,7 +38,7 @@ export class PlayerDog {
     this.rig = freeStride(dressAs(dogRig(20),3));
     this.friends = new ParkDogs(cm);
     this.trail = new ScentTrail(cm);
-    this.ground = (x,z) => cm.getGroundHeight(x,z,'person',this.position.y,true);
+    this.ground = (x,z) => cm._personStanding?.size ? cm.personFloor(x,z,true) : cm.getGroundHeight(x,z,'person',this.position.y,true);
     this.owner = new DogOwner(this);
     this.fetch = new Fetch(this, scene);
     this.animals = animals; this.findScent = findScent;
@@ -120,6 +120,7 @@ export class PlayerDog {
   }
 
   teleported(keepOwner = false) {
+    if (!keepOwner) this.cm._personStanding?.clear();
     this.people.reset();
     this.control.reset();
     const p = this.position, human = this.owner.human;
@@ -162,7 +163,7 @@ export class PlayerDog {
   // one ride to another, retaining the selected dog and its stamina.
   board(mode, seated = false) {
     const v = this.cm.entities[mode];
-    if (mode === 'cyclist' || (mode === 'car' && this.passenger.bike(this.cm.carLook?.kind)) ||
+    if (mode === 'helicopter' || mode === 'cyclist' || (mode === 'car' && this.passenger.bike(this.cm.carLook?.kind)) ||
         (mode === 'kayak' && v.boat === 'kayak')) this.companion.board(mode);
     else if (mode === 'car' && v.cockpit) this.passenger.board(v,seated);
   }
@@ -255,6 +256,10 @@ export class PlayerDog {
   move(dt, sprint) {
     const p = this.position, d = this.rig, r = d.play, scale = d.breed.scale;
     const keys = this.cm.keys, owner = this.owner;
+    if (owner.reuniting) {
+      this.held = keys.up > .3;
+      return;
+    }
     const step = +keys.forward - .58*keys.backward;
     const steer = this.nose.mark ? 0 : +keys.left - keys.right;
     let speed = this.swim ? 3.42+1.66*scale : sprint ? 7.2 + 4.65*scale : this.trot;
@@ -308,6 +313,22 @@ export class PlayerDog {
       }
       if (!this.riding && hit?.knock?.kind === 'chair' && this.speed > 7.3) this.tipChair(hit,vx,vz);
       floor = this.ground(p.x,p.z);
+      const a = this.park?.agility;
+      if (a && Math.abs(p.x-a.x) < 1.5) {
+        // Leaving a side of the A-frame is a short drop. The slope
+        // itself is shallow enough to keep all four feet planted.
+        if (!this.airborne && p.y > floor+.25 && Math.abs(p.z-a.ramp) < a.length) {
+          this.airborne = true;
+          this.vy = 0;
+        }
+        if (this.airborne && Math.abs(p.z-a.tunnel) < 1.85 && Math.abs(p.x-a.x) < .99) {
+          const headroom = 1.74-.95*scale;
+          if (p.y + this.vy*t > floor+headroom) {
+            p.y = floor+headroom;
+            this.vy = 0;
+          }
+        }
+      }
       const level = waterLevel(p.x,p.z);
       const water = level != null && riverDepth(p.x,p.z) > .34*scale && floor < level-.32*scale;
       const surface = water ? level : floor;
@@ -431,6 +452,7 @@ export class PlayerDog {
       const height = this.swim ? .28 : h - this.rig.play.sniff*.4*size;
       out.set(p.x+.32*size*sx,p.y+height,p.z+.32*size*sz);
       look.set(out.x + 6*sx, out.y + 6*Math.tan(this.watchBall*face) - 6*Math.sin(pitch) - .31, out.z + 6*sz);
+      this.nose.watchSquirrel(out,look);
       return;
     }
     const line = this.overShoulder;
@@ -441,13 +463,27 @@ export class PlayerDog {
     const lift = pass*pass*(3-2*pass);
     // Give the throw some headroom and keep the landing visible over the dog.
     const chase = this.fetch.chasing ? face : 0;
-    const dist = (2.1 + 1.45*chase + .48*size + 1.92*line + Math.min(1.13,Math.abs(this.speed)*.102))*zoom;
-    const along = Math.cos(pitch)*dist, side = this.shoulder*line*1.75 + lift*.47*(1-line);
+    // Come beside the dog's shoulder as it points. The usual wide
+    // leash shot would sweep through the handler when the dog turns.
+    const focus = this.nose.watch;
+    const dist = (2.1 + 1.45*chase + .48*size + 1.92*line - (1.92*line+.15)*focus + Math.min(1.13,Math.abs(this.speed)*.102))*zoom;
+    const along = Math.cos(pitch)*dist, side = this.shoulder*(line*1.75*(1-focus)+.92*focus) + lift*.47*(1-line);
     const x = p.x - sx*along + sz*side, z = p.z - sz*along - sx*side;
-    const y = this.swim ? .66 : .646 + .292*size + .66*chase;
+    const y = this.swim ? .66 : .646 + .292*size + .66*chase + .49*focus;
     out.set(x, Math.max(this.ground(x,z)+.29, p.y + y*zoom + dist*Math.sin(pitch) + 1.94*lift), z);
+    const a = site?.agility;
+    if (a && Math.abs(x-a.x) < 1 && Math.abs(p.x-a.x) < 1) {
+      // Keep the line of sight under the arch even when the dog
+      // jumps just inside the opening and the lens is still outside.
+      const gap = Math.max(0,Math.min(Math.abs(z-a.tunnel),Math.abs(p.z-a.tunnel))-2);
+      if (gap < 2) {
+        const offset = (x-a.x)*.98;
+        out.y = Math.min(out.y,this.ground(x,z)+.76+Math.sqrt(1-offset*offset)+gap*gap);
+      }
+    }
     const ahead = 1.9 - 1.46*lift - (this.nose.mark ? .7 : 0);
     const rise = this.fetch.airborne ? clamp((this.fetch.pos.y-p.y-.73)*.51,0,1.5) : 0;
     look.set(p.x+sx*ahead, p.y + h*.68 + rise*chase, p.z+sz*ahead);
+    this.nose.watchSquirrel(out,look);
   }
 }

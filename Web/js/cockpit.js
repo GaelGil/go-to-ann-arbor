@@ -8,7 +8,7 @@ import { carLayout, buildCarCabin } from './cars.js';
 import { localReflections, streetRadiance } from './street-reflections.js';
 import { bumpNormal, dropletTile } from './surface-tile.js';
 import { cityUniforms as u } from './tsl-materials.js';
-import { brakeMotion, drivingPosition, hornPressure, leverAngle, seatedDriver, steeringMotion } from './cockpit-layout.js';
+import { brakeMotion, drivingPosition, hornPressure, leverAngle, seatedDriver, steeringMotion, WIPER, windscreenSweep } from './cockpit-layout.js';
 import { cockpitModel, TRIM } from './cockpit-model.js';
 import { dashboardArt, mapDisplay } from './cockpit-art.js';
 import { mirrorFaces, mirrorKit } from './driving-mirrors.js';
@@ -86,7 +86,7 @@ function cabinMaterial(art, display, drive, parking, press) {
 // The clear surface sits just behind the existing gaskets. Two
 // opposing blades sweep in glass coordinates, so their contact line
 // and the band of newly cleared rain follow even a curved windscreen.
-function glassMaterial(pane, drive, passenger) {
+function glassMaterial(pane, drive, passenger, sweep) {
   const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide });
   m.forceSinglePass = true;
   // The glass shares the shell vertices. Bias *away* from the eye
@@ -117,14 +117,15 @@ function glassMaterial(pane, drive, passenger) {
     const t = u.uWindscreen;
     const windowUV = vec2(mix(p.z, p.x, front), mix(p.y, height.mul(.834), front));
     const beads = texture(dropletTile(), windowUV.mul(2.18));
-    const w = vec2(float(.814).sub(p.x.abs().mul(pane.z)), height.mul(.945).sub(.044));
-    const phase = t.z.mul(1.064).add(.5).mul(drive.w);
-    const angle = phase.mul(1.59).add(.014);
+    const w = vec2(float(WIPER.pivot).sub(p.x.abs().mul(pane.z)), height.sub(sweep.x).mul(sweep.y));
+    const phase = t.z.div(.94).add(.5).clamp().mul(drive.w);
+    const angle = phase.mul(sweep.z.sub(WIPER.park)).add(WIPER.park);
     const travel = dot(w, vec2(cos(angle), sin(angle)));
     const dist = dot(w, vec2(sin(angle).negate(), cos(angle)));
     const r = length(w);
-    const range = smoothstep(.111, .137, r).mul(smoothstep(.78, .761, r));
-    const touched = range.mul(smoothstep(-.03, .02, w.x)).mul(front).mul(drive.w);
+    const range = smoothstep(.111, .137, r).mul(smoothstep(WIPER.tip, WIPER.tip - .017, r));
+    const arc = smoothstep(-.012, .012, w.x.sub(w.y.mul(sweep.w))).mul(smoothstep(-.006, .012, w.y));
+    const touched = range.mul(arc).mul(front).mul(drive.w);
     rain = smoothstep(.09, .81, beads.r).mul(t.x).mul(touched.mul(smoothstep(0, .62, dist.abs()).mul(.23).oneMinus()).oneMinus());
     const width = fwidth(dist).max(.001);
     const thick = mix(.005, .008, step(.159, travel));
@@ -133,7 +134,7 @@ function glassMaterial(pane, drive, passenger) {
     metal = hinge.mul(.28).add(edge.mul(.52));
     const lip = thick.add(hinge.mul(.007));
     blade = smoothstep(lip.add(width), lip.sub(width), dist.abs())
-      .mul(smoothstep(0, .012, travel)).mul(smoothstep(.778, .767, travel)).mul(front);
+      .mul(smoothstep(0, .012, travel)).mul(smoothstep(WIPER.tip, WIPER.tip - .011, travel)).mul(front);
   }
   const inside = mix(.156, .024, front);
   const outside = mix(.521, .296, front).add(grazing.mul(.426)).mul(dark.mul(-.25).add(1));
@@ -162,9 +163,10 @@ export function driverMaterials() {
   const motion = uniform(new THREE.Vector4());
   const parking = uniform(0), press = uniform(0);
   const pane = uniform(new THREE.Vector3()), passenger = uniform(new THREE.Vector2(0,4));
+  const sweep = uniform(new THREE.Vector4());
   const art = dashboardArt(), display = mapDisplay();
   return { motion, pane, art, mirrors: mirrorKit(), parking, press, trim: cabinMaterial(art, display, motion, parking, press),
-    passenger, windows: glassMaterial(pane, motion, passenger), radar: display.update };
+    passenger, sweep, windows: glassMaterial(pane, motion, passenger, sweep), radar: display.update };
 }
 
 export function outfitCar(pivot, spec, kit) {
@@ -191,6 +193,8 @@ export function outfitCar(pivot, spec, kit) {
   const windows = add(buildCarCabin(spec), kit.windows, 'Windows');
   const mirrors = add(mirrorFaces(spec, shape, layout), kit.mirrors.material, 'Mirrors');
   kit.pane.value.set(spec.cabin.cowl, 1 / (spec.cabin.cowl - spec.cabin.roofFront), 1 / shape.belt.cowl.x);
+  const { base, scale, stop } = windscreenSweep(shape);
+  kit.sweep.value.set(base, scale, stop, 1 / Math.tan(stop));
   const seat = new THREE.Group();
   seat.position.copy(layout.seat);
   pivot.add(seat);

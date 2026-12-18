@@ -27,23 +27,26 @@ const angleDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
 
 // The jump camera that rides along with a car or motorbike in the air (CameraSystem.updateJumpCam). `u` is how far
 // through the flight it is, 0 at the cut and 1 on landing. The angle off the tail eases from a rear three-quarter
-// (35°) out to near side-on (o.peak, 80° to 95°) by the top of the arc and back to 45° for the landing, so it sweeps
-// about 50° in all. It sits a little above the car at the start, lags a metre below it through the climb so the car
+// (35°) out toward the side by the top of the arc and comes all the way behind in time to see the landing ahead.
+// It sits a little above the car at the start, lags a metre below it through the climb so the car
 // rises over the skyline, and comes up again to show the ground it lands on, never under 0.8 m above the ground or
 // water there. `r` is how far out, `lift` how much higher to stay clear of something.
 const DEG = Math.PI / 180;
-const ORBIT_START = 35 * DEG, ORBIT_LAND = 45 * DEG;
+const ORBIT_START = 35 * DEG;
 // how far out and how much higher to try, in turn, when something hides the car (as a fraction of the full radius)
 const ORBIT_TRIES = [1, 0, .82, 0, 1, 1.5, .64, 0, .64, 1.5];
 const ORBIT_AT = new THREE.Vector3();
 const ease = (t) => t * t * (3 - 2 * t);
+// Accelerate over the first quarter and brake over the last. With
+// more ground to cover on the way back this keeps the peak speed down.
+const sweep = t => t < .25 ? t * t / .375 : t > .75 ? 1 - (1 - t) ** 2 / .375 : (t - .125) / .75;
 function jumpOrbit(o, side, u, px, py, pz, r, lift, out) {
   const up = u < o.apex;
-  const f = up ? ease(u / o.apex) : ease(Math.min(1, (u - o.apex) / (1 - o.apex)));
-  const angle = up ? ORBIT_START + (o.peak - ORBIT_START) * f : o.peak - (o.peak - ORBIT_LAND) * f;
+  const f = up ? ease(u / o.apex) : sweep(Math.min(1, (u - o.apex) / (o.behind - o.apex)));
+  const angle = up ? ORBIT_START + (o.peak - ORBIT_START) * f : o.peak * (1 - f);
   const back = Math.cos(angle) * r, across = Math.sin(angle) * r * side;
   const x = px - o.fx * back + o.sx * across, z = pz - o.fz * back + o.sz * across;
-  const rise = up ? .8 - 1.8 * f : -1 + 2.6 * f;
+  const rise = up ? .8 - 1.8 * f : -1 + 3.1 * f;
   return out.set(x, Math.max(py + rise + lift, o.above(x, z) + .8), z);
 }
 // clear for the camera: not in a building, a tree or the ground, with nothing between it and the car
@@ -124,6 +127,7 @@ class CameraSystem {
     this.smoothedSpeed = 0;
     this._desiredPos = new THREE.Vector3();
     this._desiredLook = new THREE.Vector3();
+    this.seat = { pivot: null, forward: 0, side: 0, height: 0 };
 
     this.bindPointerControls();
   }
@@ -475,8 +479,11 @@ class CameraSystem {
         orbit = {
           t0, tLeft, u: 0, side: 1, blocked: 0, lift: 0,
           fx: vx / hv, fz: vz / hv, sx, sz,
-          apex: Math.max(.25, Math.min(.6, Math.max(0, vy) / 9.8 / tLeft)),
-          peak: (80 + 15 * highArc) * DEG,
+          // Leave time for the longer return sweep. On a short hop
+          // shorten the arc so it never has to whip around the car.
+          apex: Math.max(.25, Math.min(.42, vy / 9.8 / tLeft)),
+          behind: 1 - Math.min(.10, .34 / tLeft),
+          peak: Math.min(80 + 15 * highArc, 48 * tLeft) * DEG,
           R: entity.bike ? Math.min(8, 6 + hv * .035 + highArc) : Math.min(10.5, 7.5 + hv * .045 + 1.5 * highArc),
           hides, sees, above, solidAt: this.controllerManager.solidAt?.bind(this.controllerManager)
         };
@@ -567,9 +574,10 @@ class CameraSystem {
     const o = jc.orbit;
     if (o && cop?.airborne) this.leaveOrbit(jc, 'a cruiser follows them off it');
     else if (o) {
-      // (down sooner than predicted, on a roof or a rise: eased round to the landing's angle over the hold, not cut)
+      // A roof or rise can end the jump early. Finish at a bounded
+      // pace over the hold, keeping the same easing into the tail view.
       o.u = entity.airborne ? Math.max(o.u, Math.min(1, ((entity.flightTime || 0) - o.t0) / o.tLeft))
-        : o.u + (1 - o.u) * (1 - Math.exp(-dt * 4));
+        : Math.min(1, o.u + dt * (o.behind - o.apex) / .95);
       let want = -1, wantLift = 0;
       for (let i = 0; i < ORBIT_TRIES.length; i += 2) {
         const r = Math.max(5.4, o.R * ORBIT_TRIES[i]), lift = ORBIT_TRIES[i + 1];
@@ -935,6 +943,11 @@ class CameraSystem {
       hy + (this.currentPos.y - hy) * k,
       entity.position.z + (this.currentPos.z - entity.position.z) * k
     );
+    // When the handler crosses the shot, the elevated, shortened
+    // boom would point down at the dog just as it spots a squirrel.
+    if (entity.type === 'dog' && entity.nose?.watch) {
+      entity.nose.watchSquirrel(this.currentPos, this.currentLookAt, 1 - k*k);
+    }
   }
 
   // The chase view of a rig (a tractor or pickup and its trailer, controllers.js `trailer`): behind the trailer's end,
@@ -1027,6 +1040,33 @@ class CameraSystem {
     return 1 - f;
   }
 
+  // The driver steadies their gaze over paving seams and stop/start
+  // throttle. Filter the car's inclination in its own frame, leaving
+  // steering, looking around and forward travel instantaneous. Keep
+  // the eye close to the headrest even on a steep change of grade.
+  steadyDriver(car, dt, eye, at) {
+    const s = this.seat, pivot = car.chassisPivot, m = pivot.matrixWorld.elements;
+    const strength = 1 - THREE.MathUtils.smoothstep(Math.abs(car.speed), 7, 19);
+    if (!strength || car.airborne || car.tumble || car.treeJolt > 0 || this.controllerManager.jolt > .15) {
+      s.pivot = null;
+      return;
+    }
+    if (s.pivot !== pivot || !this.initialized) {
+      s.pivot = pivot;
+      s.forward = m[9]; s.side = m[1]; s.height = eye.y;
+      return;
+    }
+    const k = 1 - Math.exp(-dt * 5);
+    s.forward += (m[9] - s.forward) * k;
+    s.side += (m[1] - s.side) * k;
+    s.height += (eye.y - s.height) * (1 - Math.exp(-dt * 10));
+    const yaw = this.orbitYawOffset;
+    const incline = (s.forward - m[9]) * Math.cos(yaw) + (s.side - m[1]) * Math.sin(yaw);
+    const dy = THREE.MathUtils.clamp(s.height - eye.y, -.016, .016) * strength * .8;
+    eye.y += dy;
+    at.y += dy + at.distanceTo(eye) * THREE.MathUtils.clamp(incline, -.032, .032) * strength * .88;
+  }
+
   update(dt, elapsed) {
     this.busFrame = null;
     this.camera.userData.sightLine = null;
@@ -1096,6 +1136,7 @@ class CameraSystem {
     const walking = !cut && FOLLOW_CAMERAS.includes(this.activePresetId) && entity.type === 'person' &&
       !transfer && !entity.onBus && !entity.sled && !entity.sitting && !entity.swing;
     const inside = this.controllerManager.viewInside && !back;
+    if (!inside || transfer || !entity.cockpit) this.seat.pivot = null;
     // The upper hand passes close to the paddler's face on each recovery.
     const near = entity.type === 'dog' ? .055 : walking ? .1 : entity.boat === 'kayak' && inside ? .075 : (entity.cockpit || transfer || helmet) && inside ? .142 : .35;
     if (this.camera.near !== near) {
@@ -1148,6 +1189,24 @@ class CameraSystem {
             entity.position.y + .64 + .15*distance,entity.position.z + Math.cos(ahead)*.68);
           break;
         }
+        // Frame both skydivers. Pivot about the pair so that orbiting
+        // or turning under the canopy keeps the smaller one in shot.
+        if (entity.chute && this.controllerManager.dog?.companion.air?.diving) {
+          const q = this.controllerManager.dog.position;
+          const open = entity.chute.open;
+          // Start just below the tail and frame the split. Ease up
+          // once both jumpers are clear of the departing aircraft.
+          const rise = ease(clamp01((entity.chute.t - .54) / .68));
+          const range = (7 + 6 * open + 3 * (1-rise) * (1-open)) * this.zoomMultiplier;
+          const lift = -.48 + rise * (4.08 - 2.45 * open);
+          const arm = Math.cos(this.orbitPitchOffset) * range;
+          desiredLook.lerpVectors(entity.position, q, .42);
+          desiredLook.y = entity.position.y + .47 + 2.37 * open;
+          desiredPos.set(desiredLook.x - Math.sin(totalYaw) * arm,
+            entity.position.y + lift * this.zoomMultiplier + Math.sin(this.orbitPitchOffset) * range,
+            desiredLook.z - Math.cos(totalYaw) * arm);
+          break;
+        }
         // (back a little further on a car's nitrous, as it pulls away from the view)
         const dist = entity.chaseDistance * this.zoomMultiplier * (1 + Math.min(0.25, this.smoothedSpeed * 0.01) + (entity.nos?.on || 0) * 0.1);
         const height = entity.chaseHeight * this.zoomMultiplier + Math.sin(this.orbitPitchOffset) * dist * 0.85;
@@ -1160,9 +1219,10 @@ class CameraSystem {
         );
 
         const lookUpBias = entity.type === 'helicopter' ? 0.2 : (entity.type === 'car' ? 0.52 : 1.55);
-        // The walker and bikes have a short follow distance. Orbit the
-        // look-ahead too or it can end up behind the camera.
-        const viewYaw = entity.type === 'person' || entity.type === 'cyclist' || entity.bike ? totalYaw : ahead;
+        // Orbit the look-ahead at close range, including a turn
+        // around the aircraft to see the dog in the side window.
+        const viewYaw = entity.type === 'person' || entity.type === 'cyclist' || entity.bike ||
+          (entity.type === 'helicopter' && entity.dogRider) ? totalYaw : ahead;
         desiredLook.set(
           entity.position.x + Math.sin(viewYaw) * 5.2,
           entity.position.y + entity.cameraTargetOffset.y + lookUpBias + (this.lookUp || 0),
@@ -1191,6 +1251,7 @@ class CameraSystem {
           entity.chassisPivot.updateWorldMatrix(true, false);
           driverView(entity.cockpit.layout, entity.chassisPivot.matrixWorld, desiredPos, desiredLook,
             this.orbitYawOffset, this.orbitPitchOffset, back);
+          if (!back) this.steadyDriver(entity, dt, desiredPos, desiredLook);
           break;
         }
         if (entity.train && this.controllerManager.railways.cabView(
@@ -1450,7 +1511,16 @@ class CameraSystem {
     this.camera.position.copy(this.currentPos);
     this.camera.lookAt(this.currentLookAt);
     this.feel(entity, dt, elapsed);
-    if (this.activePresetId === 'chase') {
+    const nose = entity.type === 'dog' && entity.nose;
+    if (nose?.target && nose.watch > .5) {
+      // Let the ordinary foliage fade follow the dog's gaze. Stay
+      // inside the 18 m foreground limit even on a long sight line.
+      const at = this._sight ??= new THREE.Vector3();
+      at.copy(nose.target);
+      at.y += .14;
+      at.sub(this.currentPos).clampLength(0,17.9).add(this.currentPos);
+      this.camera.userData.sightLine = at;
+    } else if (this.activePresetId === 'chase') {
       // Aim through foreground leaves at the player. Use the visible
       // hip while walking a bike out, before rider and bike coincide.
       const at = entity.fall?.pose?.hip || this.controllerManager.cycleMove?.pose.hip;
@@ -1498,7 +1568,10 @@ class CameraSystem {
     // (and a few degrees more with the nitrous open, as it eases open and shut: none for reduced motion)
     const nos = follow && riding && !reducedMotion?.matches ? entity.nos?.on || 0 : 0;
     const visor = cm.viewInside && entity.bike && (!entity.quiet || entity.bmx) && !this._back;
-    const extra = visor ? 11 + (reducedMotion?.matches ? 0 : clamp01((this.smoothedSpeed - 12) / 30) * 4 + (entity.nos?.on || 0) * 3)
+    // Wait for the dog to turn before narrowing the lens on the squirrel.
+    const focus = entity.type === 'dog' && !reducedMotion?.matches ? entity.nose?.watch || 0 : 0;
+    const extra = focus ? -(follow ? 29 : 38)*focus*focus
+      : visor ? 11 + (reducedMotion?.matches ? 0 : clamp01((this.smoothedSpeed - 12) / 30) * 4 + (entity.nos?.on || 0) * 3)
       : follow && riding ? SPEED_FOV * clamp01((this.smoothedSpeed - 8) / 22) + NOS_FOV * nos : 0;
     if (Math.abs(extra - (this.fovExtra || 0)) > 0.05 || (extra === 0 && this.fovExtra)) {
       this.fovExtra = extra;

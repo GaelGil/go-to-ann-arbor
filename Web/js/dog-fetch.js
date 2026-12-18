@@ -48,6 +48,7 @@ export class Fetch {
   get throwing() { return this.state === WINDUP || (this.state === FLYING && this.t < .5); }
   get carrying() { return this.state === CARRY; }
   get chasing() { return this.state >= WINDUP && this.state <= TAKE; }
+  get inPlay() { return this.state === FLYING || this.state === LOOSE; }
   get airborne() { return this.state === FLYING && !this.bounces; }
   get cue() {
     if (this.state === REST) return 'Fetch';
@@ -145,6 +146,7 @@ export class Fetch {
       v.y += GRAVITY * time * .5;
       this.state = FLYING;
       this.t = 0;
+      g.friends.joinFetch(this.aim,p);
       g.sound('toss', p, 1);
       return;
     }

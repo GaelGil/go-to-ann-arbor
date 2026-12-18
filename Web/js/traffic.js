@@ -813,6 +813,14 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   let camZ = 140;
   let camFwdX = 0;
   let camFwdZ = 1;
+  let rear = null, rearX = 0, rearZ = 0;
+  // The mirror shares the moving batches. Keep nearby vehicles and
+  // people behind the driver in them, including during spawn checks.
+  function inMirror(x,z,r) {
+    const dx = x-camX, dz = z-camZ;
+    const d = dx*rearX + dz*rearZ;
+    return d >= -r && d < rear.far+r && Math.abs(dx*rearZ-dz*rearX) < d*rear.span+r*1.4+1;
+  }
   function updateView(camera) {
     hasView = !!camera;
     if (!camera) return;
@@ -840,14 +848,15 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     if (!hasView) return false;
     lastGround = groundHeight(x, z);
     const y = lastGround + 1; // Lamp: on the ground
-    return inFrustum(frustum, x, y, z, r);
+    return inFrustum(frustum, x, y, z, r) || (rear && inMirror(x,z,r));
   }
 
   function nearView(x, z, radius, distance) {
     if (!hasView) return false;
     const y = groundHeight(x, z) + 1;
     // (out along the ground by `distance` plus the camera's height: from high up everything below is in plain view)
-    return Math.hypot(x - camX, z - camZ) < distance + Math.max(0, camY - y) && inFrustum(frustum, x, y, z, radius);
+    return Math.hypot(x - camX, z - camZ) < distance + Math.max(0, camY - y) &&
+      (inFrustum(frustum, x, y, z, radius) || (rear && inMirror(x,z,radius)));
   }
 
   // Edges and signalized intersections around the focus, to place vehicles and pedestrians on
@@ -4371,7 +4380,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     rec.halfL = mode === 'cyclist' ? 0.85 : mode === 'person' ? 0.32 : mode === 'dog' ? 0.65 : entity?.boxL ?? 2.18;
   }
 
-  function update(dt, elapsed, focusPos = null, playerEntity = null, activeMode = 'car', camera = null) {
+  function update(dt, elapsed, focusPos = null, playerEntity = null, activeMode = 'car', camera = null, inside = false) {
     lastClock = clock; // (the frame before's: what a vehicle checked then was seen then)
     clock = elapsed;
     // (the jaywalkers' crossings, done with)
@@ -4416,6 +4425,11 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     lastFocusZ = focusZ;
     refreshNear();
     updateView(camera);
+    rear = inside && activeMode === 'car' && playerEntity?.cockpit?.mirrors?.rear;
+    if (rear) {
+      rearX = -Math.sin(playerEntity.heading);
+      rearZ = -Math.cos(playerEntity.heading);
+    }
 
     sensePlayer(player, playerEntity, activeMode, ridden);
     const human = activeMode === 'dog' && playerEntity?.owner?.human;

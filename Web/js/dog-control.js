@@ -246,12 +246,11 @@ export class DogControl {
   }
 
   caught() {
-    const g = this.game, dest = closestDogPark(g.position.x,g.position.z);
+    const g = this.game;
     const text = dogCitation(this.barked,this.marked);
-    g.position.set(dest.x,0,dest.z);
-    g.heading = dest.aim;
-    g.teleported();
-    g.camera.resetForTeleport();
+    this.reset();
+    g.nose.clear();
+    g.owner.reunite();
     g.notice(text,10,'animal');
   }
 

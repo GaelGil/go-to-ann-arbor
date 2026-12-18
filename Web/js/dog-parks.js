@@ -178,6 +178,108 @@ function gateLeaf() {
   return { frame: b.geometry(), weave: mesh.geometry() };
 }
 
+// A straight, open run. Merge the vinyl, contact boards and standards
+// into the gate hardware. The player can approach either end first.
+function agility(b, colliders, a) {
+  const blue = 0x235f98, navy = 0x1a436a, gold = 0xe3ad38, white = 0xeae9db;
+  const { x, bar, tunnel, ramp, half, length, rise } = a;
+  const low = yAt(x,bar);
+  for (const s of [-1,1]) {
+    const u = x + s*1.12;
+    b.box(.096,.064,.89,u,low+.019,bar,navy);
+    b.box(.086,.97,.086,u,low+.49,bar,white);
+    b.box(.109,.047,.109,u,low+.982,bar,blue);
+    b.box(.104,.071,.105,u,low+.12,bar,blue);
+    for (const i of [-1,1]) {
+      b.box(.102,.075,.076,u,low+.022,bar+i*.417,steel);
+      b.rod([u,low+.05,bar+i*.34],[u,low+.26,bar],.017,steel);
+    }
+    for (let n = 0; n < 5; n++) {
+      const y = low+.24+n*.119;
+      b.box(.103,.023,.102,u, y,bar,navy);
+      b.box(.066,.021,.078,u-s*.069,y,bar,steel);
+    }
+    solid(colliders,u,bar,0,.055,.057,low,1);
+  }
+  const rod = low+.519;
+  b.rod([x-1.081,rod,bar],[x+1.081,rod,bar],.031,white,undefined,12);
+  for (let i = -2; i <= 2; i++) {
+    const u = x+i*.423;
+    b.rod([u-.116,rod,bar],[u+.116,rod,bar],.032,i%2 ? gold : blue,undefined,12);
+  }
+  solid(colliders,x,bar,0,1.1,.035,low,.551).dogLog = true;
+
+  // Open-ended sleeve. Separate inside faces and stitched end bands
+  // let the chase camera follow the dog through the arch.
+  const base = yAt(x,tunnel);
+  function hoop(z,rad) {
+    const row = [[x+rad,base-.078,z]];
+    for (let j = 0; j <= 16; j++) {
+      const t = Math.PI*j/16;
+      row.push([x+rad*Math.cos(t),base+.921+rad*Math.sin(t),z]);
+    }
+    row.push([x-rad,base-.078,z]);
+    return row;
+  }
+  const ribs = [];
+  for (let i = 0; i <= 20; i++) {
+    const z = tunnel+(i-10)*.18;
+    ribs.push(hoop(z,1.035));
+    if (i < 20) ribs.push(hoop(z+.09,1.003));
+    b.skin([hoop(z-.023,1.026),hoop(z,1.058),hoop(z+.023,1.026)],i%10 ? 0x326ea6 : gold,undefined,false);
+  }
+  b.skin(ribs,blue,undefined,false);
+  b.skin([hoop(tunnel-1.8,.972),hoop(tunnel+1.8,.972)],navy,undefined,false,true);
+  for (const s of [-1,1]) {
+    const end = tunnel+s*1.8;
+    b.skin([hoop(end-s*.115,1.059),hoop(end,1.068),hoop(end+s*.04,1.023),
+      hoop(end,.959),hoop(end-s*.115,.954)],gold,undefined,false,s < 0);
+    for (const i of [-1,1]) {
+      b.box(.32,.179,.44,x+i*1.107,base+.071,end-s*.29,navy);
+      b.box(.34,.021,.117,x+i*1.107,base+.167,end-s*.29,steel);
+    }
+    solid(colliders,x+s*1.026,tunnel,0,.064,1.84,base,1.66);
+  }
+  const roof = solid(colliders,x,tunnel,0,1,1.84,base,1.99);
+  roof.minY = base+1.843;
+
+  // Two textured rubber faces, slatted for grip. The metal rim and
+  // the collision slope share the same ridge and contact ends.
+  const peak = yAt(x,ramp)+rise;
+  const top = z => peak - Math.min(1,Math.abs(z-ramp)/length)*(rise-.032);
+  for (const s of [-1,1]) {
+    function panel(l, r, from, to, offset, depth, color) {
+      const u = ramp+s*from, v = ramp+s*to;
+      const z = s > 0 ? v : u, w = s > 0 ? u : v;
+      const y = top(z)+offset, h = top(w)+offset;
+      const tl = [x+l,y,z], tr = [x+r,y,z], br = [x+r,h,w], bl = [x+l,h,w];
+      const dl = [x+l,y-depth,z], dr = [x+r,y-depth,z], fr = [x+r,h-depth,w], fl = [x+l,h-depth,w];
+      b.face(tl,tr,br,bl,color);
+      b.face(dl,fl,fr,dr,navy);
+      b.face(dl,dr,tr,tl,color);
+      b.face(dr,fr,br,tr,color);
+      b.face(fr,fl,bl,br,color);
+      b.face(fl,dl,tl,bl,color);
+    }
+    panel(-half,half,0,length-.91,0,.068,blue);
+    panel(-half,half,length-.91,length,0,.068,gold);
+    for (let i = 1; i < 10; i++) {
+      const d = i*length/10;
+      panel(.056-half,half-.056,d-.021,d+.021,.016,.019,d > length-.91 ? 0xf0c45c : 0x4886b9);
+    }
+    for (const i of [-1,1]) {
+      const u = i*half;
+      panel(u-.034,u+.034,0,length,.019,.11,steel);
+      const rail = x+u;
+      b.rod([rail,top(ramp+s*1.52)-.048,ramp+s*1.52],[rail,top(ramp)-rise,ramp],.026,sleeve);
+    }
+  }
+  b.rod([x-half-.068,peak-.014,ramp],[x+half+.068,peak-.014,ramp],.044,steel,undefined,12);
+  const frame = solid(colliders,x,ramp,0,half,length,peak-rise,rise);
+  frame.stepOn = (u,z,y,mode,step) => (mode === 'person' || mode === 'dog') && y+step >= top(z);
+  return (u,z) => Math.abs(u-x) <= half && Math.abs(z-ramp) <= length ? top(z) : -Infinity;
+}
+
 function buildRun(scene, site, colliders, pipe, metal, trim, link, leaf) {
   const group = new THREE.Group();
   group.name = site.name;
@@ -247,9 +349,10 @@ function buildRun(scene, site, colliders, pipe, metal, trim, link, leaf) {
   entrance(detail, colliders, site, xAt(2.45,-.176), zAt(2.45,-.176), true);
   entrance(detail, colliders, site, xAt(-2.89,.175), zAt(-2.89,.175), false);
   for (let i = 0; i < site.logs.length; i++) timber(detail, colliders, ...site.logs[i], i === 1);
+  const top = site.agility && agility(detail,colliders,site.agility);
   part(group, detail.geometry(), trim, 'Dog run hardware');
   scene.add(group);
-  return { group, gates, yaw, site };
+  return { group, gates, yaw, site, top };
 }
 function vehicleBarrier(x, z, y, mode) {
   return mode === 'person' || mode === 'dog';
@@ -282,5 +385,5 @@ export function buildDogParks(scene, colliders) {
       }
     }
   }
-  return { update, runs, hardwareMaterial: trim };
+  return { update, runs, hardwareMaterial: trim, top: runs.find(r => r.top)?.top };
 }

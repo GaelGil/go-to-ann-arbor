@@ -44,4 +44,21 @@ export function stepSuspension(c, targetPitch, targetRoll, pedal, step) {
   r.z = clamp(r.z + c.rollVel * step, pedal ? .34 : c.bike ? .85 : .26);
   c.heaveVel += (-c.heaveY * (85 + 360 * shock) - c.heaveVel * (12 - 6 * shock)) * step;
   c.heaveY = Math.max(-.08, Math.min(.14, c.heaveY + c.heaveVel * step));
+
+  // The tyres stay on the road. Pitch, roll and heave all use the same
+  // travel at the most compressed corner, where the outer tread can tuck
+  // a little way inside the arch before the bump stop pushes back.
+  const spec = c.bodySpec;
+  if (!spec) return;
+  const tilt = Math.abs(r.x) * spec.wheelZ + Math.abs(r.z) * (spec.wheelX + .24 * spec.wheelRadius);
+  const travel = spec.archGap * 1.65;
+  if (tilt - c.heaveY > travel) {
+    const k = (travel + Math.max(0, c.heaveY)) / (tilt - Math.min(0, c.heaveY));
+    r.x *= k;
+    r.z *= k;
+    if (c.heaveY < 0) c.heaveY *= k;
+    if (r.x * c.pitchVel > 0) c.pitchVel *= -.18;
+    if (r.z * c.rollVel > 0) c.rollVel *= -.18;
+    if (c.heaveVel < 0) c.heaveVel *= -.18;
+  }
 }

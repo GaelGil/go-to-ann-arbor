@@ -757,6 +757,11 @@ class ThirdPersonControllerManager {
     const touch = this._touchKeys[action] || false;
     const gamepad = this._gamepadKeys[action] || false;
     const strength = Math.max(keyboard, touch, gamepad);
+    // Preserve a fresh tug even if both pointer events arrive before
+    // updateChute. A held Ascend from the aircraft has no new edge.
+    if (action === 'up' && strength && !this.keys.up && this.entities.person.chute) {
+      this.entities.person.chute.pullPressed = true;
+    }
     // Preserve digital button values while allowing either analog source to be strongest.
     this.keys[action] = keyboard === true || touch === true || gamepad === true ? true : strength || false;
   }
@@ -788,6 +793,7 @@ class ThirdPersonControllerManager {
 
   resetInput() {
     this._pressedCodes.clear();
+    if (this.entities?.person?.chute) this.entities.person.chute.pullPressed = false;
     this._keyboardKeys = {};
     this._touchKeys = {};
     this._gamepadKeys = {};
@@ -814,7 +820,9 @@ class ThirdPersonControllerManager {
       if (person.rig) person.rig.ragdolling = false;
       if (person.sitting) this.releaseSeat(person);
       if (person.swing) this.leaveSwing(false);
-      this._personStanding?.clear();
+      // Keep the supporting roof when a skydive hands control back to
+      // the dog. Their paws and the handler's feet share this surface.
+      if (!(withDog && this.dog.companion.air && this.activeMode === 'person')) this._personStanding?.clear();
     } else person.riding = null;
     const before = this.activeMode;
     this.activeMode = mode;
@@ -1196,6 +1204,7 @@ class ThirdPersonControllerManager {
       // its own size against walls and other cars: the body's widest and its length bumper to bumper (cars.js)
       boxW: spec.halfWidth ? Math.max(...spec.halfWidth.map((p) => p[1])) : 0.86,
       boxL: Number.isFinite(spec.zFront - spec.zRear) ? (spec.zFront - spec.zRear) / 2 : 2.18,
+      bodySpec: spec,
       wheelRadius: spec.wheelRadius || 0.35,
       mesh: root,
       chassisPivot,
@@ -2483,7 +2492,13 @@ class ThirdPersonControllerManager {
       // out of the helicopter in the air: a jump, under a parachute from high up; out of a car on the move: thrown
       // out the door at its speed, and it rolls on without anyone (bailOut)
       const jump = this.exitJump();
-      if (jump) { p.riding = mode; return { mode: 'person', jump }; }
+      if (jump) {
+        p.riding = mode;
+        // Keep the same dog through the temporary person mode that owns
+        // the skydive controls. The F prompt (peek) never starts a jump.
+        if (mode === 'helicopter' && this.dog?.riding) this.dog.companion.jump();
+        return { mode: 'person', jump };
+      }
       const car = mode === 'car' && !v.train;
       if (this.dog?.riding && (v.airborne || v.tumble)) return null;
       const exit = car ? this.carExit(v) : null;
@@ -2682,6 +2697,7 @@ class ThirdPersonControllerManager {
       // Compare a shop floor or doorstep to the raised sidewalk. Adding
       // the curb to the finished floor lifted the player 22 cm indoors.
       return Math.max(baseY, this.walkIns?.top(x, z, feet) ?? -Infinity,
+        this.agilityTop?.(x, z) ?? -Infinity,
         this.pavilionTop?.(x, z, deck) ?? -Infinity,
         this.railways?.trackTop(x, z, feet) ?? -Infinity,
         this.bleachers?.top(x, z, feet) ?? -Infinity, this.houseSteps?.(x, z, feet) ?? -Infinity);
@@ -4060,6 +4076,7 @@ class ThirdPersonControllerManager {
     p.heading = h.heading;
     p.speed = h.speed * 0.9;
     p.verticalVel = Math.min(0, h.verticalSpeed);
+    p.swimming = false;
     p.grounded = false;
     // the canopy opens when the player pulls it (the jump button, pressed afresh: one held to climb doesn't count)
     p.chute = kind === 'chute' ? { t: 0, open: 0, pulled: false, held: !!this.keys.up, vx: sn * h.speed, vz: cs * h.speed, sway: 0 } : null;
@@ -4113,8 +4130,9 @@ class ThirdPersonControllerManager {
     ch.t += dt;
     if (!this.keys.up) ch.held = false;
     // each fresh press of jump opens the canopy, or folds it away to fall free again (a hidden trick: no hint says so)
-    if (this.keys.up && !ch.held && ch.t > 0.3) {
-      ch.held = true;
+    if ((ch.pullPressed || (this.keys.up && !ch.held)) && ch.t > 0.3) {
+      ch.pullPressed = false;
+      ch.held = !!this.keys.up;
       ch.pulled = !ch.pulled;
       log(ch.pulled ? '[parachute] opened' : '[parachute] folded away');
     }
@@ -5203,6 +5221,9 @@ class ThirdPersonControllerManager {
       const c = i < 0 ? own : list[i];
       if (c === skip || c.dogGate || c.knock?.down || pos.x+radius <= c.minX || pos.x-radius >= c.maxX ||
           pos.z+radius <= c.minZ || pos.z-radius >= c.maxZ) continue;
+      // Like the pilot, the dog can land inside the stadium's outer
+      // footprint. The field and seating already supply the floor.
+      if (isStadium(c) && carSurface(pos.x,pos.z) !== null) continue;
       if (c.stepOn && c.stepOn(pos.x, pos.z, pos.y, 'person', .3)) continue;
       if (!buildingContact(c, pos.x, pos.y, pos.z, body, dogHit)) continue;
       if (test) return c;
@@ -5230,6 +5251,7 @@ class ThirdPersonControllerManager {
       if (b.knock?.down || b.dogGate || b.stepOn || b.dogLog ||
           b.minX > Math.max(eye.x,p.x)+.13 || b.maxX < Math.min(eye.x,p.x)-.13 ||
           b.minZ > Math.max(eye.z,p.z)+.13 || b.maxZ < Math.min(eye.z,p.z)-.13) continue;
+      if (isStadium(b) && carSurface(p.x,p.z) !== null) continue;
       for (let i = 1; i <= clear; i++) {
         const t = i/count;
         if (buildingContact(b,p.x+dx*t,p.y+.39+dy*t,p.z+dz*t,body,null)) {

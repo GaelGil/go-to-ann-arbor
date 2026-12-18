@@ -31,6 +31,24 @@ export function drivingPosition(spec, shape) {
   };
 }
 
+// In units of a windscreen half-width. The blade describes a circle
+// in this frame. Its tip must clear the sloping pillar for the entire
+// stroke, including the curved corners of the driver's glass opening.
+export const WIPER = { pivot: .805, tip: .778, park: .014 };
+export function windscreenSweep(shape) {
+  const { cowl, roofFront } = shape.spec.cabin;
+  const width = shape.belt.cowl.x, span = cowl - roofFront;
+  const base = .056 / span;
+  const scale = (WIPER.tip + .008) / (1 - .071 / span - base);
+  const taper = 1 - shape.rail.front.x / width;
+  const slope = taper / scale;
+  // At angle a the tip is at (pivot - tip*cos(a), tip*sin(a)).
+  // Intersect with x + slope*y = 1 - taper*base, leaving seal clearance.
+  const room = 1 - taper * base - .052 / width - WIPER.pivot;
+  const stop = Math.min(1.61, Math.atan2(1, slope) + Math.asin(room / (WIPER.tip * Math.hypot(1, slope))));
+  return { base, scale, stop };
+}
+
 const ease = t => t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t);
 const contact = .68;
 export const hornPressure = t => ease((t - .92) / .08);
