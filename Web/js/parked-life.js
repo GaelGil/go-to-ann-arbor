@@ -413,7 +413,7 @@ function createParkedLife(group, { parked, traffic, blockedAt, playerAt }) {
     for (const s of stalls) {
       if (tries <= 0) break;
       const d = Math.hypot(s.x - cx, s.z - cz);
-      if (d < NEAR || jobs.some((j) => j.stall === s)) continue;
+      if (d < NEAR || reserved(s)) continue;
       // (a car driven off where the player can see it go; one comes in to park wherever near: it's seen coming)
       if (leaving && d > 50 && !traffic.inView(s.x, s.z, 3)) continue;
       if (leaving) {
@@ -764,10 +764,12 @@ function createParkedLife(group, { parked, traffic, blockedAt, playerAt }) {
     stats.tries++;
     start(cx, cz, still);
   }
+  const reserved = stall => jobs.some(j => j.stall === stall);
+
   function reset() {
     for (const j of [...jobs]) finish(j);
   }
-  return { update, reset, stats: () => ({ ...stats, now: jobs.map((j) => `${j.kind} ${j.stage}`) }) };
+  return { update, reset, reserved, stats: () => ({ ...stats, now: jobs.map((j) => `${j.kind} ${j.stage}`) }) };
 }
 
 export { createParkedLife };

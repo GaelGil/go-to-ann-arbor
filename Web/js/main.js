@@ -418,7 +418,7 @@ async function initApp() {
     await Promise.all([setOnTerrain(g.getObjectByName('CityGrid')), streamNear(made.yardLayers)]);
     return made;
   }, { cull: setupSceneCulling, still: true }), { inputs: [heights], from: [CITY_MAP, 'js/gallup-docks.js', 'js/cascades.js', 'js/argo-dam.js', 'js/river.js', 'js/water-reads.js', 'js/river-bed.js', 'js/river-finish.js', 'js/surface-tile.js', 'js/bridge-finishes.js', 'js/bridge-structure.js', 'js/timber.js', 'js/tsl-materials.js', 'js/playgrounds.js',
-    'js/yards.js', 'js/airport-district-data.js', 'js/transit-shelter.js', 'js/shelter-locations.js', 'data/yards/index.json', 'data/woods.bin.gz', 'data/curb-cuts.bin.gz', 'js/packed-data.js',
+    'js/yards.js', 'js/campus-grounds.js', 'js/diag-m.js', 'js/airport-district-data.js', 'js/transit-shelter.js', 'js/shelter-locations.js', 'data/yards/index.json', 'data/woods.bin.gz', 'data/curb-cuts.bin.gz', 'js/packed-data.js',
     'js/gas-stations.js', 'data/gas-stations.json'] });
   const cityGrid = grid.made;
   restoreCityGrid(cityGrid.shared);
@@ -3367,12 +3367,22 @@ async function initApp() {
   // bike racks and bus stops, as small dots once zoomed in (city-map.js drawSpots)
   mapSystem.workSites = (roadWork?.closures || []).map((e) => ({ x: e.sx + e.dx * e.len / 2, z: e.sz + e.dz * e.len / 2 }));
 
+  // Only take the car if we were actually driving when choosing this destination.
+  // Settle the visitor first so parking can't displace the activity's start.
+  function visit(x, z, heading, lookUp, mode = 'person') {
+    const cm = controllerManager;
+    const drove = cm.activeMode === 'car';
+    if (mode !== cm.activeMode || (mode === 'person' && cm.dog?.companion?.mode === 'person')) selectMode(mode);
+    const at = teleportTo(x, z, heading, lookUp);
+    if (drove) cm.parkForVisit(at, trafficSystem, parkedLife, stillBodies());
+    return at;
+  }
+
   // a fishing spot gone to from the map (its sign, or found by name): on foot, on the spot, facing its water
   function toFishingSpot(x, z) {
     const s = fishing.spotsHere().find((o) => Math.hypot(o.x - x, o.z - z) < 1);
     if (!s) return null;
-    if (controllerManager.activeMode !== 'person') selectMode('person');
-    return teleportTo(s.x, s.z, Math.atan2(Math.cos(s.faceA), Math.sin(s.faceA)), 0);
+    return visit(s.x, s.z, Math.atan2(Math.cos(s.faceA), Math.sin(s.faceA)), 0);
   }
 
   // The BMX stands at the skatepark's run-in, got on like any bike left parked (parked-cars.js). Ridden off and left
@@ -3399,9 +3409,8 @@ async function initApp() {
     if (golf.active) golf.quit();
     if (fishing.active) fishing.quit();
     if (hookGame.active) hookGame.quit();
-    if (cm.activeMode !== 'person') selectMode('person');
     if (cm.entities.person.swing) cm.leaveSwing(false);
-    teleportTo(hill.x, hill.z, hill.heading, 0);
+    visit(hill.x, hill.z, hill.heading, 0);
     sledding.start(hill);
     if (touchControls.available) showNotice('Push up to go · Pull back to brake · ↺ for the top', 4);
   }
@@ -3412,13 +3421,10 @@ async function initApp() {
       const loc = TELEPORT_LOCATIONS[key];
       if (loc?.hill) toSledHill(loc.hill);
       else if (loc) {
-        if (loc.foot) {
-          const mode = footArrivalMode(controllerManager.activeMode, key);
-          if (mode !== controllerManager.activeMode) selectMode(mode);
-        }
-        // a trail to ride (the Border to Border Trail): on the bike
-        if (loc.bike && controllerManager.activeMode !== 'cyclist') selectMode('cyclist');
-        const at = teleportTo(loc.x, loc.z, loc.heading, loc.lookUp);
+        const current = dog.companion?.mode === 'person' ? 'dog' : controllerManager.activeMode;
+        const mode = loc.bike ? 'cyclist' : loc.foot ? footArrivalMode(current, key) : null;
+        const at = mode ? visit(loc.x, loc.z, loc.heading, loc.lookUp, mode)
+          : teleportTo(loc.x, loc.z, loc.heading, loc.lookUp);
         // the place label names the landmark arrived at while the player stays at its viewpoint (city-config.js)
         if (LANDMARKS.some((l) => l.id === key)) arrival = { id: key, x: at.x, z: at.z };
       }
@@ -3433,11 +3439,10 @@ async function initApp() {
     btn.addEventListener('click', () => {
       const e = walkInsPart.made.entrances?.().find((s) => s.key === btn.dataset.hangout);
       if (e?.door) {
-        if (controllerManager.activeMode !== 'person') selectMode('person');
         // (out along the door's own wall's outward side, where it has one; else away from the middle of the rooms)
         const d = e.door, ox = d.nx ?? d.x - e.cx, oz = d.nz ?? d.z - e.cz, len = Math.hypot(ox, oz) || 1;
         const x = e.arrive?.x ?? d.x + ox / len * 3.5, z = e.arrive?.z ?? d.z + oz / len * 3.5;
-        teleportTo(x, z, Math.atan2(d.x - x, d.z - z));
+        visit(x, z, Math.atan2(d.x - x, d.z - z));
       }
       closePopovers();
     });

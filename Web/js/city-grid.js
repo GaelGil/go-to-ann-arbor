@@ -76,7 +76,8 @@ import { riverDepth, riverbedHeight, waterLevel, footbridgeTop, drawOver, stream
 import { LIFT } from './ground-lifts.js';
 import { CURB_DEPTH, flareWidth } from './driveway-cuts.js';
 import { landings, WALK_Y } from './transit-shelter.js';
-import { DIAG_M } from './diag-m.js';
+import { DIAG_M, buildDiagM } from './diag-m.js';
+import { MALL_LAWNS, MALL_BRICK, STADIUM_GATES, DIAG_BRICK, EAST_WALK, stadiumApproach } from './campus-grounds.js';
 import { nearFootballField } from './football-fields.js';
 import { nearLiveryDeck } from './gallup-docks.js';
 import { onB2B } from './b2b-route.js';
@@ -505,10 +506,6 @@ function offsetConvexPolygon(pts, d) {
 }
 
 /**
- * Tags every vertex of a mesh using the shared park paving material with its paving style (uv.x, see
- * createParkPavingMaterial: 0 hex asphalt pavers, 1 light granite plaza pavers, 2 bluestone slabs).
- */
-/**
  * A simple polygon ([{x, z}], either winding, convex or not) offset inward by d with mitred corners (miters clamped
  * to 3d); null if it collapses
  */
@@ -583,9 +580,10 @@ function offsetPolygon(pts, d) {
   return out;
 }
 
-function setPavingStyle(geo, style) {
+// UV carries the finish and the direction of its courses (see createParkPavingMaterial).
+function setPavingStyle(geo, style, angle = 0) {
   const uvAttr = geo.attributes.uv;
-  for (let i = 0; i < uvAttr.count; i++) uvAttr.setXY(i, style, 0);
+  for (let i = 0; i < uvAttr.count; i++) uvAttr.setXY(i, style, angle);
   uvAttr.needsUpdate = true;
   return geo;
 }
@@ -1693,7 +1691,7 @@ function gallupBanks(plant) {
 
 // `yards`: the whole city's lawns, driveways and curb cuts (yards.js allYards), or none to stream them square by square
 // (a change to how the yards are sorted into their looks raises YARDS_LOOK, so the tiles a play saved are made again)
-const YARDS_LOOK = 6; // 5: local paving coordinates and recessed driveway aprons; 6: fragments cut off the street keep their look
+const YARDS_LOOK = 8; // 8: separate brick courts and service asphalt from the streamed yard layers
 async function buildCityGrid(scene, yards = null) {
   streetGroundSurfaces = [];
   const group = new THREE.Group();
@@ -2274,8 +2272,14 @@ async function buildCityGrid(scene, yards = null) {
       const asphalt = big ? (wide || lot || Math.abs(area) / 2 > 800) && !web || (!web && hashDrive(r[0][0].x, r[0][0].z) < 0.25)
         : !apron && hashDrive(r[0][0].x, r[0][0].z) < 0.25;
       const dg = flatGeo(r, LIFT.paving);
-      // Lamp: a vast web of walks (the plazas around Michigan Stadium, its gates and concourses) in one flat pale gray
-      // read as a blank slab: it's laid in granite pavers, jointed and weathered, like the city's plazas
+      if (diag) {
+        out.concrete.push(setDriveFrame(dg, r[0], net / 2, false));
+        continue;
+      }
+      if (web && byBigHouse && Math.abs(area) > 10000 && stadiumApproach(r, pointInPolygonXZ)) {
+        out.plaza.push(setPavingStyle(dg, 6)); // stadium service drive
+        continue;
+      }
       // Lamp: but the paving round a high school's football field and track is its asphalt apron, not granite pavers
       let mx = 0, mz = 0;
       for (const p of r[0]) { mx += p.x; mz += p.z; }
@@ -2290,7 +2294,7 @@ async function buildCityGrid(scene, yards = null) {
         continue;
       }
       if (web && !stadium && Math.abs(area) / 2 > 5000) {
-        out.plaza.push(setPavingStyle(dg, diag ? 2 : 1)); // square stone on the Diag
+        out.plaza.push(setPavingStyle(dg, 1));
         continue;
       }
       const tar = asphalt || stadium;
@@ -2345,7 +2349,23 @@ async function buildCityGrid(scene, yards = null) {
     g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(bankLawn.length / 3 * 2), 2));
     mergeInto([g], cpLawnMat);
   }
-  if (railLawns.length) mergeInto(railLawns.map((r) => flatGeo([r], LAWN_Y)), cpLawnMat);
+  // Static block details are shared by streamed and whole-city builds.
+  buildDiagM(group, offsetPolygon);
+  const grass = railLawns.map((r) => flatGeo([r], LAWN_Y));
+  for (const flat of MALL_LAWNS) grass.push(flatGeo([toRing(flat)], LAWN_Y));
+  mergeInto(grass, cpLawnMat);
+  const campusPavers = [];
+  const pave = (rings, style, angle = -.026) => campusPavers.push(setPavingStyle(flatGeo(rings, LIFT.paving + .009), style, angle));
+  for (const rings of MALL_BRICK) pave(rings.map(toRing), 4);
+  pave([toRing(DIAG_BRICK)], 3);
+  pave([toRing(EAST_WALK)], 4);
+  for (const { outline, angle } of STADIUM_GATES) {
+    const border = offsetConvexPolygon(outline, -.46), field = offsetConvexPolygon(outline, -.82);
+    pave([outline, border], 1); // light stone perimeter
+    pave([border, field], 5, angle);
+    pave([field], 4, angle);
+  }
+  mergeInto(campusPavers, plazaLook());
   mergeInto([flatGeo([BAKER_BANK.map(([x, z]) => ({ x, z }))], LIFT.paving + .009)], cpLawnMat);
   const yardLooks = { lawn: cpLawnMat, concrete: drivewayConcreteMat, blacktop: drivewayBlacktopMat, cuts: cutMat };
   const yardLayers = [];

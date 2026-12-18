@@ -69,6 +69,7 @@ import { blockLift, fitBicycle, sampleTyres } from './wheel-support.js';
 import { axleContact, fitAxles, settleWheels } from './axle-contact.js';
 import { hasShaft, trunkContact, followTrunk, rideLogs } from './tree-contact.js';
 import { stepOut } from './vehicle-access.js';
+import { dogParkAt } from './dog-park-sites.js';
 import { doorLayout } from './car-door.js';
 import { PEDALLED, startPickup, mountPose } from './cycle-transfer.js';
 import { dropBike, standBike, updateBikeFall, liftPose } from './bike-fall.js';
@@ -2271,6 +2272,44 @@ class ThirdPersonControllerManager {
       if (!c.stepOn && buildingContact(c, x, y, z, body)) return false;
     }
     return true;
+  }
+
+  // A trip that ends on foot keeps the player's actual vehicle within walking
+  // distance. Leave oversized rigs and trailers where they are if they won't fit.
+  parkForVisit(at, traffic, life, still = []) {
+    const car = this.entities.car;
+    if (!car.leftEmpty || car.train || car.machine || car.trailer || car.lifted || car.boxL > 3.1 || car.boxW > 1.22) return false;
+    const bays = this.parkedCars.visitStalls(at.x, at.z);
+    const distance = s => (s.x - at.x) ** 2 + (s.z - at.z) ** 2;
+    bays.sort((a, b) => distance(a) - distance(b));
+    const test = Object.create(car);
+    for (const bay of bays) {
+      const { x, z, yaw } = bay;
+      if (bay.occ || life.reserved(bay) || distance(bay) < 25 || dogParkAt(x, z) || riverDepth(x, z) > .03) continue;
+      if (traffic.nearestCar(x, z, 4.8)) continue;
+      const y = this.getGroundHeight(x, z, 'car', -Infinity);
+      const body = collisionBody('car', .65, yaw, .1, car);
+      const reach = Math.hypot(body.hx, body.hz);
+      if (this.nearColliders(x, z, reach, false).some(c => !c.stepOn && buildingContact(c, x, y, z, body))) continue;
+      if (still.some(b => b !== car && b.position && Math.abs(b.position.y - y) < 2 &&
+        Math.hypot(b.position.x - x, b.position.z - z) < reach + Math.hypot(b.boxW || 1, b.boxL || 2))) continue;
+      test.position = { x, y, z };
+      test.heading = yaw;
+      if (!this.carExit(test)) continue;
+
+      if (car.fall) standBike(car);
+      car.position.set(x, y, z);
+      car.heading = yaw;
+      car.airborne = car.coasting = false;
+      car.tumble = null;
+      this.stopCar(car);
+      this._carStanding?.clear();
+      car.mesh.position.copy(car.position);
+      car.mesh.rotation.set(0, yaw, 0);
+      car.mesh.updateMatrixWorld(true);
+      return true;
+    }
+    return false;
   }
 
   // Try a normal exit before committing a mode change. Every sample

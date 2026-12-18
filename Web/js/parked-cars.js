@@ -997,14 +997,14 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
   // lot, aisle, curb, occ }: `occ` the car in it, or null for an empty one, as long as its cell is made.
   const driven = new Set();
   // The stalls at the curbs and in the lots within r of (x, z), full and empty, in the cells made
-  function stallsNear(x, z, r, out = []) {
+  function stallsNear(x, z, r, out = [], vacancies = false) {
     out.length = 0;
     const r2 = r * r;
     for (let i = Math.floor((x - r) / CELL); i <= Math.floor((x + r) / CELL); i++) {
       for (let j = Math.floor((z - r) / CELL); j <= Math.floor((z + r) / CELL); j++) {
         const k = i * 100000 + j;
         if (spotCells.has(k) && !builtCells.has(k)) continue;
-        for (const list of [spotCells.get(k), emptyCells.get(k)]) {
+        for (const list of [vacancies ? null : spotCells.get(k), emptyCells.get(k)]) {
           if (list) for (const s of list) if ((s.street || s.aisle) && !s.roofed && (s.x - x) ** 2 + (s.z - z) ** 2 < r2) out.push(s);
         }
       }
@@ -1012,6 +1012,13 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
     return out;
   }
   // The parked cars standing within r of (x, z) (their boxes: `collider.obb`, half sizes halfW, halfL)
+  // A trip can finish before the camera streams the neighbourhood. Check the
+  // cars it will draw and only use bays that stay vacant after a reload.
+  function visitStalls(x, z) {
+    if (streamed) streamCells(x, z);
+    return stallsNear(x, z, 300, [], true);
+  }
+
   function carsNear(x, z, r, out = []) {
     out.length = 0;
     for (const set of sets) for (const c of set.cars) {
@@ -1130,7 +1137,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
   const shade = (noSunShadows) => { strength.value = noSunShadows ? 1 : .74; };
   const leftRide = kind => sets.find(s => s.kind === kind)?.left.find(c => !c.gone) ?? null;
   return { group, colliders, shade, leftRide, update, step, wake, shake, tumble, spill, dropDeco, dropBike, unsave, forget, count: spots.length, nearest, take, replay, reset, loose, history,
-    streamed, stallsNear, carsNear, drive, stop, depart, arrive, isDriven,
+    streamed, stallsNear, visitStalls, carsNear, drive, stop, depart, arrive, isDriven,
     set onColliders(fn) { onColliders = fn; }, set onCargo(fn) { onCargo = fn; }, set near(fn) { near = fn; } };
 }
 

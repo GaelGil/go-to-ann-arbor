@@ -5,7 +5,6 @@ import { stadiumGround, groundHeight } from './terrain.js';
 import { GEO } from './city-geodata.js';
 import { buildCampusLandmarks, builder, landmarkGlass } from './campus-landmarks.js';
 import { buildMoreLandmarks } from './more-landmarks.js';
-import { buildDiagM } from './diag-m.js';
 import { buildGraffitiAlley } from './graffiti-alley.js';
 import { buildTheaterMarquees } from './theater-marquees.js';
 import { REAL_BUILDINGS } from './building-geodata.js';
@@ -496,8 +495,6 @@ function buildLandmarks(scene) {
   // (and the shops walked into: their rooms, doors and furniture made near the player, main.js buildWalkIns)
   const seats = [], walkIns = [], covered = [];
   campus.push(...buildMoreLandmarks(group, colliders, seats, walkIns, signBands, covered));
-  // the bronze block M where the Diag's walks meet
-  if (buildDiagM(group)) campus.push('the Diag M');
   // Graffiti Alley beside the theater, painted over every surface
   if (buildGraffitiAlley(group, colliders)) campus.push('Graffiti Alley');
   // the State Theatre's and the Michigan Theater's marquees, in place of the sheds the survey's outlines made

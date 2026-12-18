@@ -2394,6 +2394,8 @@ const pavingJoints = Fn(([style, wx, wz]) => {
  * - 0: NYC Parks hexagonal asphalt paver blocks (charcoal 8-inch hexes with sanded joints)
  * - 1: Light-grey granite plaza pavers in running bond with scattered dark pavers (Times Sq, Herald Sq, Flatiron)
  * - 2: Bluestone & granite square slabs (fountain & monument plazas)
+ * - 3–5: Campus clay pavers (panelled, plain and border). uv.y is the course angle in radians.
+ * - 6: The stadium's broad weathered asphalt service drive.
  */
 function createParkPavingMaterial() {
   const mat = new THREE.MeshStandardNodeMaterial({
@@ -2403,6 +2405,23 @@ function createParkPavingMaterial() {
   mat.userData.snowSurface = 'walk';
 
   mat.aoNode = groundSkyAONode();
+
+  // The course directions follow the four approaches. A full brick is
+  // 20 × 10 cm. A darker pair of header courses frames each 6 m panel.
+  const campus = step(2.5, uv().x), tar = step(5.5, uv().x);
+  const p = positionWorld.xz.sub(vec2(839.5, 300.5));
+  const axis = vec2(cos(uv().y), sin(uv().y));
+  const u = dot(p, axis), v = dot(p, vec2(axis.y.negate(), axis.x));
+  const band = max(gridLine(u, 6, .14), gridLine(v, 6, .14)).mul(step(3.5, uv().x).oneMinus());
+  const course = floor(v.mul(10));
+  const offset = u.add(mod(course, 2).mul(.1));
+  // Differentiate a continuous coordinate before the half-brick stagger.
+  const ends = mix(gridLine(u, .2, .003), gridLine(u.add(.1), .2, .003), mod(course, 2));
+  const joint = max(ends, gridLine(v, .1, .003));
+  // Filter the colour of individual bricks as well as the joint lines.
+  const near = smoothstep(.014, .14, max(fwidth(u), fwidth(v))).oneMinus();
+  const clay = hash2D(vec2(floor(offset.mul(5)), course)).sub(.5).mul(near);
+  const grain = asphaltGrain();
 
   mat.colorNode = Fn(() => {
     const wx = positionWorld.x;
@@ -2432,7 +2451,13 @@ function createParkPavingMaterial() {
 
     const isGranite = step(0.5, style).mul(float(1.0).sub(step(1.5, style)));
     const base = mix(mix(hexCol, granCol, isGranite), blueCol, step(1.5, style));
-    return base.mul(grime.mul(0.18).add(0.91)).add(grit).mul(float(1.0).sub(joints.mul(0.42)));
+    const stone = base.mul(grime.mul(0.18).add(0.91)).add(grit).mul(float(1.0).sub(joints.mul(0.42)));
+    const red = mix(color(0x8e503c), color(0x79503f), step(3.5, style));
+    const paver = mix(red, color(0x573832), max(band.mul(.64), step(4.5, style)))
+      .mul(grime.mul(.23).add(.885).add(grain.mul(.49)).add(clay.mul(.46)).sub(joint.mul(.44)));
+    // Low contrast across the whole concourse, with exposed aggregate up close.
+    const drive = color(0x535354).mul(grime.mul(.14).add(.93).add(grain.mul(.86)));
+    return mix(stone, mix(paver, drive, tar), campus);
   })();
 
   mat.roughnessNode = Fn(() => {
@@ -2445,8 +2470,10 @@ function createParkPavingMaterial() {
     const wz = positionWorld.z;
     const camDist = length(positionWorld.sub(cameraPosition));
     const detail = smoothstep(110.0, 10.0, camDist);
-    const grain = noise2D(vec2(wx.mul(5.0), wz.mul(5.0))).sub(0.5).mul(0.0025);
-    return bumpNormal(grain.sub(pavingJoints(uv().x, wx, wz).mul(0.006)).mul(detail));
+    const ripple = noise2D(vec2(wx.mul(5.0), wz.mul(5.0))).sub(0.5).mul(0.0025);
+    const stone = ripple.sub(pavingJoints(uv().x, wx, wz).mul(.006));
+    const paver = clay.mul(.002).sub(joint.mul(.004)).add(grain.mul(.0016));
+    return bumpNormal(mix(stone, mix(paver, grain.mul(.0035), tar), campus).mul(detail));
   })();
 
   return mat;
