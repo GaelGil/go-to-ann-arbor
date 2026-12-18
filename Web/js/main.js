@@ -1408,6 +1408,14 @@ async function initApp() {
     }
   } catch { /* Missing or unavailable storage does not prevent playing. */ }
 
+  // A dog walk is transient. Both a reload and a live edit return to
+  // the player waiting where the walk began, even during a ride.
+  function savedMode(entities) {
+    const walk = controllerManager.dog?.walk;
+    if (walk) entities.person = { x:walk.x, y:walk.y, z:walk.z, heading:walk.heading, speed:0 };
+    return walk || controllerManager.activeMode === 'dog' ? 'person' : controllerManager.activeMode;
+  }
+
   function savePlayerState() {
     try {
       // one sitting down is kept where they stood to sit
@@ -1417,7 +1425,7 @@ async function initApp() {
         x: entity.position.x, y: entity.position.y, z: entity.position.z, heading: entity.heading
       }]));
       const leftEmpty = Object.keys(controllerManager.entities).filter((mode) => controllerManager.entities[mode].leftEmpty);
-      save('player', { version: 2, activeMode: controllerManager.activeMode === 'dog' ? 'person' : controllerManager.activeMode, entities, carLook: controllerManager.carLook, leftEmpty,
+      save('player', { version: 2, activeMode: savedMode(entities), entities, carLook: controllerManager.carLook, leftEmpty,
         boat: controllerManager.entities.kayak.boat, boatHex: controllerManager.entities.kayak.boatHex,
         boatAshore: controllerManager.entities.kayak.beached || undefined, liveryTaken: liveryPart.made.taken, docksTaken: docksPart.made.taken,
         launchesTaken: kayakLaunches.taken, riverTaken: riverPeoplePart.made.taken });
@@ -1981,7 +1989,8 @@ async function initApp() {
       const m = p.sitting.motion;
       return m?.leaving ? 'Sit' : m && m.t < m.walk ? 'Cancel' : 'Stand up';
     }
-    if (dog.friends.cue) return dog.friends.cue;
+    const play = dog.playCue;
+    if (play) return play;
     if (sledding.launchAt(p.position)) return sledding.hill ? 'Sled again' : 'Sled';
     if (teeToPlay(p) >= 0) return 'Play golf';
     if (spotToFish(p) >= 0) return 'Fish';
@@ -2166,13 +2175,19 @@ async function initApp() {
   // it's already close by (the car the player just stepped out of), when the player simply takes it
   function travelBy(mode) {
     const cm = controllerManager;
-    // A park dog is only chosen on foot. While riding, return to that
+    // A dog is only chosen on foot. While riding, return to that
     // same dog through the normal exit, including the door hop for cars.
     if (mode === 'dog') {
       if (dog.riding) getInOrOut();
       return;
     }
     if (mode === 'car' && GROUND_KINDS.has(cm.entities.car.machine) && !airportPart.made.groundHeld) retakeGround();
+    if (mode === 'person' && dog.walk) {
+      dog.stop();
+      selectMode('person');
+      savePlayerState();
+      return;
+    }
     if (cm.activeMode === 'dog' && mode === 'person') { selectMode('person'); return; }
     if (mode === cm.activeMode || !cm.entities[mode]) { selectMode(mode); return; }
     // out of a car on the move or the helicopter in the air: on foot as F does it (thrown out, or a jump); into
@@ -4452,7 +4467,7 @@ async function initApp() {
     const entities = Object.fromEntries(Object.entries(controllerManager.entities).map(([mode, entity]) => [mode, {
       x: entity.position.x, y: entity.position.y, z: entity.position.z, heading: entity.heading, speed: entity.sled ? 0 : entity.speed || 0
     }]));
-    return { version: 2, activeMode: controllerManager.activeMode === 'dog' ? 'person' : controllerManager.activeMode, entities, camera: cameraSystem.activePresetId,
+    return { version: 2, activeMode: savedMode(entities), entities, camera: cameraSystem.activePresetId,
              zoom: cameraSystem.zoomMultiplier, time: lightingSystem.activePresetId,
              map: mapSystem.isFullMapOpen, hudHidden: document.body.classList.contains('hud-minimized'),
              golf: golf.snapshot(), fishing: fishing.snapshot(),

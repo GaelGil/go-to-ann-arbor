@@ -1,13 +1,12 @@
-// F selects a dog in a run. The owner is still the player's PersonRig;
-// this entity supplies the moving root, camera and choices while on paws.
+// F selects a park dog or a dog already out walking with its handler.
 import * as THREE from 'three/webgpu';
 import { waterLevel, riverDepth } from './terrain.js';
 import { TOWN_BOUNDS } from './city-config.js';
 import { dogRig, freeStride, stepDog } from './dog-stride.js';
 import { dressAs } from './dog-walking.js';
 import { dogParkAt } from './dog-park-sites.js';
-import { ParkDogs } from './dog-friends.js';
-import { DogPeople } from './dog-people.js';
+import { ParkDogs, playLabels } from './dog-friends.js';
+import { DogPeople, DogWalk } from './dog-people.js';
 import { DogPassenger } from './dog-passenger.js';
 import { DogCompanion } from './dog-companion.js';
 import { DogControl } from './dog-control.js';
@@ -46,6 +45,7 @@ export class PlayerDog {
     this.nose = new DogNose(this);
     this.control = new DogControl(this, scene);
     this.people = new DogPeople(this);
+    this.walk = null;
     this.passenger = new DogPassenger(this);
     this.companion = new DogCompanion(this, scene, rideMaterial);
     this.wet = false;
@@ -90,16 +90,27 @@ export class PlayerDog {
     return this.nose.cue;
   }
 
+  get playCue() {
+    if (this.active) return '';
+    const walker = !this.friends.near && this.people.nearbyWalker();
+    return walker ? playLabels[walker.dog.breed.index] : this.friends.cue;
+  }
+
   enter() {
+    if (this.active || this.cm.activeMode !== 'person') return false;
     const friend = this.friends.near;
-    if (!friend || this.active) return false;
-    const p = this.cm.entities.person;
+    const walker = !friend && this.people.nearbyWalker();
+    if (!friend && !walker) return false;
+    if (walker) this.walk = new DogWalk(this,walker);
+    else {
+      this.friends.choose(friend);
+      dressAs(this.rig, friend.breed.index);
+    }
+    const dog = friend || walker.dog;
     this.active = true;
     this.stamina.left = 1;
-    this.position.set(friend.x,friend.y,friend.z);
-    this.heading = p.heading;
-    this.friends.choose(friend);
-    dressAs(this.rig, friend.breed.index);
+    this.position.set(dog.x,dog.y,dog.z);
+    this.heading = walker ? dog.yaw : this.cm.entities.person.heading;
     this.breedChanged();
     this.teleported(true);
     this.select('dog');
@@ -136,7 +147,7 @@ export class PlayerDog {
     this.trail.end = 0;
     this.trail.record(p);
     this.owner.start();
-    this.shoulder = -1;
+    this.shoulder = this.owner.side;
     this.overShoulder = this.park ? 0 : 1;
     if (!this.park) this.owner.change('led');
     this.watchBall = 0;
@@ -180,7 +191,12 @@ export class PlayerDog {
     this.passenger.stop();
     this.companion.stop();
     this.friends.leave();
+    const swimming = this.owner.human.swimming;
     this.owner.stop();
+    if (this.walk) {
+      this.walk.finish(this,swimming);
+      this.walk = null;
+    }
     this.mesh.visible = false;
     this.active = this.riding = false;
     this.park = null;

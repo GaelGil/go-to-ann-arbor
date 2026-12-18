@@ -8,7 +8,9 @@ const { trunkRadius } = await import('../../Web/js/tree-contact.js');
 const { BODY_SPECS, carLayout } = await import('../../Web/js/cars.js');
 const { drivingPosition } = await import('../../Web/js/cockpit-layout.js');
 const { PEDALLED } = await import('../../Web/js/cycle-transfer.js');
+const { createPedestrianSystem } = await import('../../Web/js/pedestrian-system.js');
 const { PersonRig } = await import('../../Web/js/pedestrians.js');
+const { dogRig, stepDog } = await import('../../Web/js/dog-stride.js');
 const { dressAs, breeds } = await import('../../Web/js/dog-walking.js');
 const { footArrivalMode, TELEPORT_LOCATIONS } = await import('../../Web/js/city-config.js');
 const { buildDogParks } = await import('../../Web/js/dog-parks.js');
@@ -535,6 +537,142 @@ for (const b of breeds) {
   assert.ok(q.rig.pet);
   dog.stop();
   assert.ok(!q.rig.pet);
+}
+
+// On a sidewalk, either end of the lead offers the same dog. Take
+// over the actual rigs, including the walker’s handedness and the
+// dog's particular collar, then return to the same spot and heading.
+for (const b of breeds) {
+  const { dog, cm, p } = setup();
+  const me = p.rig, original = dog.rig;
+  const side = b.index % 2 ? -1 : 1;
+  const q = { x:10,z:118,placed:true,rig:new PersonRig({seed:3.72,scale:.96,female:true}),
+    dog:dressAs(dogRig(6),b.index,4) };
+  const pet = q.dog, lead = pet.lead;
+  q.rig.reset(q.x,q.z,0,dog.ground);
+  q.rig.leash = side;
+  stepDog(pet,.04,q.x,q.z,0,1,dog.ground,true,side,true);
+  dog.traffic.peds.push(q);
+  const start = v(q.x,0,q.z-2);
+  p.position.copy(start);
+  p.heading = .16;
+  const label = 'Play as '+b.name;
+  assert.equal(dog.playCue,label);
+  p.position.set(pet.x,0,pet.z+2);
+  assert.equal(dog.playCue,label);
+  p.position.set(pet.x,3,pet.z);
+  assert.equal(dog.playCue,'');
+  p.position.copy(start);
+  const blocked = cm.nearColliders;
+  cm.nearColliders = () => [{minX:5,maxX:15,minZ:116.9,maxZ:117,maxY:2}];
+  assert.equal(dog.playCue,'');
+  assert.ok(!dog.enter());
+  cm.nearColliders = blocked;
+  q.ragdoll = true;
+  assert.equal(dog.playCue,'');
+  q.ragdoll = false;
+  assert.ok(dog.enter());
+  assert.equal(dog.rig,pet);
+  assert.equal(dog.rig.lead,lead);
+  assert.equal(p.rig,q.rig);
+  assert.equal(cm.activeMode,'dog');
+  assert.ok(!q.placed && dog.owner.led && !dog.enter() && !dog.playCue);
+  assert.ok(Math.hypot(dog.position.x-pet.x,dog.position.z-pet.z) < .001);
+  cm.keys.forward = 1;
+  for (let i = 0; i < 52; i++) {
+    dog.update(.04);
+    p.rig.update(.04,p.position.x,p.position.z,p.heading,dog.ground,null,0,true);
+    dog.afterPose(.04);
+    dog.walk.wait(.04,p.crowd,dog.position.x,dog.position.z);
+    assert.equal(p.rig.leash,side);
+    assert.ok(dog.owner.grip().distanceTo(q.rig.handAt(side === 1 ? 0 : 1,v())) < 1e-5);
+    assert.ok(pet.pose.every(Number.isFinite) && q.rig.pose.every(Number.isFinite));
+  }
+  assert.ok(p.position.distanceTo(start)>4);
+  assert.ok(me.pose.every(Number.isFinite));
+  if (b.name === 'Black Lab Mix') {
+    const rider = new PersonRig(), paddler = new PersonRig();
+    const bike = cm.entities.cyclist = { position:v(20,0,120),heading:0,riderRig:rider };
+    const boat = cm.entities.kayak = { position:v(60,0,120),heading:0,boat:'kayak',paddlerRig:paddler,ripples:[] };
+    cm.updateRipples = () => {};
+    dog.board('cyclist');
+    cm.setMode('cyclist');
+    assert.equal(bike.riderRig,q.rig);
+    dog.board('kayak');
+    cm.setMode('kayak');
+    assert.equal(bike.riderRig,rider);
+    assert.equal(boat.paddlerRig,q.rig);
+    dog.stop();
+    assert.equal(boat.paddlerRig,paddler);
+    assert.ok(boat.leftEmpty && !p.riding);
+  }
+  cm.setMode('person');
+  assert.equal(p.rig,me);
+  assert.equal(p.heading,.16);
+  assert.ok(p.position.equals(start));
+  assert.ok(q.placed && !q.rig.pet && q.dog===pet && !pet.play && !dog.walk && dog.rig===original);
+}
+
+// Force a full crowd refresh both near and far from the meeting point.
+// The selected dog must not be released into the pool or submitted twice.
+{
+  const { dog, cm, p } = setup();
+  let inView = true;
+  const crowd = createPedestrianSystem({nodes:[],walkable:()=>true,onSidewalk:()=>true}, {
+    player:{active:false}, nearEdges:[],nearSignals:[],visible:()=>inView,nearView:()=>inView
+  });
+  const { dogs, peds } = crowd;
+  dogs.play = dog;
+  dog.traffic.dogs = dogs;
+  dog.traffic.peds = peds;
+  const q = peds[0], d = dogs.take(.58);
+  const start = v(1984,0,330);
+  p.position.copy(start);
+  q.dog = d;
+  q.placed = true;
+  q.x = start.x+1.5; q.z = start.z;
+  q.rig.reset(q.x,q.z,0,dog.ground);
+  q.rig.leash = 1;
+  stepDog(d,.04,q.x,q.z,0,1,dog.ground,true,1,true);
+  assert.ok(dog.enter());
+  const free = dogs.available;
+  for (let i=0; i<3; i++) {
+    // Outside all paths, so no unrelated spawns affect the dog count.
+    dog.position.set(20000+i*1000,0,20000);
+    dog.teleported();
+    dog.update(.04);
+    p.rig.update(.04,p.position.x,p.position.z,p.heading,dog.ground,null,0,true);
+    dog.afterPose(.04);
+    crowd.update(.04,i+1,dog.position.x,dog.position.z,true,true,'dog');
+    assert.equal(dogs.available,free);
+    assert.ok(!q.placed && q.dog===d && p.rig===q.rig);
+    assert.equal(dogs.meshes.reduce((n,m)=>n+(m.name.startsWith('Dogs-')?m.count:0),0),1);
+  }
+  dog.position.copy(start);
+  dog.position.z += 4;
+  dog.teleported();
+  crowd.setBusy(1);
+  for (let i=0; i<4; i++) crowd.update(.04,4+i*.04,start.x,start.z,true,true,'dog');
+  assert.ok(crowd.stats().out>30);
+  const end = p.position.clone();
+  cm.setMode('person');
+  assert.ok(p.position.equals(start));
+  assert.ok(q.placed && q.dog===d && !d.play);
+  assert.ok(Math.hypot(q.x-end.x,q.z-end.z)<.01);
+  crowd.update(.04,5,start.x,start.z,false,true,'person');
+  assert.ok(q.placed && q.dog===d && q.rig.leash && d.active);
+  assert.ok(Math.hypot(q.x-d.x,q.z-d.z)<2.4);
+  // Facing away from the pair must not immediately recycle them when
+  // the local crowd thins. Look back, then leave the neighbourhood.
+  inView = false;
+  crowd.setBusy(.05);
+  for (let i=0; i<20; i++) crowd.update(.04,6+i*.04,start.x,start.z,true,true,'person');
+  assert.ok(q.placed && q.dog===d);
+  inView = true;
+  crowd.update(.04,7,start.x,start.z,false,true,'person');
+  assert.ok(q.placed && q.dog===d && q.rig.leash && d.active);
+  crowd.update(.04,8,20000,20000,true,true,'person');
+  assert.ok(!q.placed && !q.dog);
 }
 
 // Running at a stranger can't carry the dog through their legs. Leave

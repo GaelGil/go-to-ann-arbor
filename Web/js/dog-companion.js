@@ -36,6 +36,13 @@ export class DogCompanion {
     this.packed = mode !== 'kayak';
     this.vehicle = g.cm.entities[mode];
     this.vehicle.dogRider = true;
+    // The car already draws the handler. The bicycle and kayak normally
+    // have their own copies of the player's rig, so seat the walker there.
+    if (g.walk && mode !== 'car') {
+      this.seat = mode === 'cyclist' ? 'riderRig' : 'paddlerRig';
+      this.usualRider = this.vehicle[this.seat];
+      this.vehicle[this.seat] = g.owner.human.rig;
+    }
     if (this.material) {
       this.gear = this.packed ? (this.pack ??= dogGear(this.scene,this.material,false))
         : (this.kit ??= dogGear(this.scene,this.material,true));
@@ -214,6 +221,10 @@ export class DogCompanion {
 
   stop() {
     if (this.vehicle) this.vehicle.dogRider = false;
+    if (this.seat) {
+      this.vehicle[this.seat] = this.usualRider;
+      this.seat = this.usualRider = null;
+    }
     if (this.gear) this.gear.base.visible = this.gear.wear.visible = false;
     this.gear = this.vehicle = this.mode = null;
     this.game.rig.play.ride = null;

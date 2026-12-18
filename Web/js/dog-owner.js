@@ -1,5 +1,5 @@
 // One human throughout the walk, the chase and the drive. Use the existing
-// player skeleton, including its planted feet and actual right-hand grip.
+// person skeleton, including its planted feet and the hand holding the lead.
 import { Vector3 } from 'three/webgpu';
 import { waterLevel, riverDepth } from './terrain.js';
 import { dogParkAt, nearDogPark, GATE_HALF, GATE_DEPTH } from './dog-park-sites.js';
@@ -91,12 +91,12 @@ export class DogOwner {
     this.t = this.age = this.speed = this.effort = this.clip = 0;
   }
 
-  // Try behind the right shoulder first (the opposite side to the
+  // Try behind the lead shoulder first (the opposite side to the
   // camera). Reject a destination if the lead would cross a barrier.
   landing(p,heading) {
     const park = dogParkAt(p.x,p.z);
     for (let i = 0; i < 16; i++) {
-      const angle = heading + (i&1 ? 1 : -1) * (.63 + (i>>1)*Math.PI/4);
+      const angle = heading + (i&1 ? -this.side : this.side) * (.63 + (i>>1)*Math.PI/4);
       const d = i < 8 ? 1.54 : .99;
       const x = p.x-Math.sin(angle)*d, z = p.z-Math.cos(angle)*d;
       const y = this.cm.getGroundHeight(x,z,'person',p.y,true);
@@ -128,6 +128,7 @@ export class DogOwner {
     this.clip = 0;
   }
 
+  get side() { return this.game.walk?.side ?? -1; }
   get loose() { return this.state === 'loose' || this.state === 'slip'; }
   get led() { return this.state === 'led'; }
   get distance() {
@@ -280,6 +281,7 @@ export class DogOwner {
     p.heading += wrap(want-p.heading)*(1-Math.exp(-dt*10));
     const ox = pos.x, oz = pos.z;
     pos.x += step * tx/dist; pos.z += step * tz/dist;
+    game.walk?.passBy(pos);
     if (!game.park) game.control.clearTraffic(pos,.245);
     this.cm.dogContact(pos, .245, 1.68);
     const h = game.ground(pos.x,pos.z);
@@ -295,7 +297,7 @@ export class DogOwner {
     pose.wave += ((this.loose && this.t < 1.75 ? 1 : 0)-pose.wave)*k;
     pose.kneel = this.state === 'clip' ? Math.sin(Math.PI * this.t/.96) : 0;
     pose.pat = pose.kneel;
-    p.rig.leash = this.clip > 0 ? -1 : 0;
+    p.rig.leash = this.clip > 0 ? this.side : 0;
     this.cm.groundShadow(p, h);
     if (p.swimming) p.shadow.visible = false;
 
@@ -307,10 +309,11 @@ export class DogOwner {
   constrain(sin, cos, dt) {
     const game = this.game, p = game.position, d = game.rig, scale = d.breed.scale;
     const a = this.position, yaw = this.human.heading;
-    // Right hand extends past the hip. Include the vertical separation
+    // The lead hand extends past the hip. Include the vertical separation
     // at the collar so a jump takes up slack too.
-    const dx = p.x + .18*sin*scale - (a.x + .38*Math.sin(yaw) - .3*Math.cos(yaw));
-    const dz = p.z + .18*cos*scale - (a.z + .38*Math.cos(yaw) + .3*Math.sin(yaw));
+    const side = this.side;
+    const dx = p.x + .18*sin*scale - (a.x + .38*Math.sin(yaw) + side*.3*Math.cos(yaw));
+    const dz = p.z + .18*cos*scale - (a.z + .38*Math.cos(yaw) - side*.3*Math.sin(yaw));
     const collar = game.swim ? .17 : .694+.389*(d.breed.leg-1);
     const dy = p.y + collar*scale - a.y - (this.human.swimming ? .87 : 1.02);
     const dist = Math.hypot(dx,dz), max = Math.sqrt(Math.max(1, LINE*LINE - dy*dy));
@@ -325,7 +328,7 @@ export class DogOwner {
   grip() {
     if (this.clip <= 0) return null;
     const game = this.game, d = game.rig;
-    this.human.rig.handAt(1,this.hand);
+    this.human.rig.handAt(this.side === 1 ? 0 : 1,this.hand);
     if (this.state === 'slip') {
       const y = game.ground(this.end.x,this.end.z) + .02;
       this.hand.y += (y-this.hand.y)*(1-this.clip)**2;

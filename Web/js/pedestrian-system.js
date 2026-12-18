@@ -388,6 +388,37 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
     return { ax: seat.x, az: seat.z, ux: Math.sin(seat.yaw), uz: Math.cos(seat.yaw), len: 1, node: null, side: 0, line: 0,
       trail: false, edge: null, block: null, before: null, after: null, chain: null };
   }
+  // Take the same first step back to a nearby path as a walker getting
+  // up from a bench. Keep their dog, coat and route direction.
+  let lastWalker = null;
+  dogs.resumeWalk = (p, human) => {
+    lastWalker = p;
+    if (!human) return; // the pair rejoin their original route after riding or swimming
+    const at = human.position;
+    const here = { x:at.x, z:at.z, yaw:human.heading,
+      approach:(x,z) => dogs.play.trail.clear(at, {x,y:at.y,z}, .22) };
+    const home = homeFor(here);
+    const route = home ? home.track : seatTrack(here);
+    if (p.conversation) endConversation(p.conversation);
+    Object.assign(p,route);
+    p.route = route;
+    p.homeless = !home;
+    p.t = home ? home.t : 0;
+    p.dir = route.ux*Math.sin(human.heading) + route.uz*Math.cos(human.heading) < 0 ? -1 : 1;
+    p.x = at.x; p.z = at.z;
+    p.bx = p.bz = p.keep = p.shift = p.shiftTarget = 0;
+    p.dodge = home ? home.off : 0;
+    p.dodgeTarget = 0;
+    p.returning = true;
+    p.v = p.blocked = p.avoidUntil = p.resumeDir = 0;
+    p.pause = .45;
+    if (!home) p.speed = 0;
+    p.waiting = false;
+    p.nextRoute = p._curbNode = null;
+    p.nextLeg = p.goalTime = p.steerAt = 0;
+    p.steerRoom = p.steerCap = Infinity;
+  };
+
   function releaseSeat(p) {
     if (p.seat && p.seat.taken === p) p.seat.taken = null;
     p.seat = null;
@@ -1684,7 +1715,16 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
     const wanted = Math.round(NUM_PEDS * clamp(crowdShare * 1.5, 0.05, 1) * busy * perf);
     placedCount = 0;
     sitting = 0;
+    // Both rigs are in Dog Mode until the player returns. Keep their
+    // slot out of both recycling passes, even during a teleport.
+    const outing = dogs.play?.walk, handler = outing?.handler;
+    if (handler?.conversation) endConversation(handler.conversation);
+    // Turning back to the waiting player can put the pair just behind
+    // the camera. Don't repopulate their slot until out of dog range.
+    if (lastWalker && (!lastWalker.placed || !lastWalker.dog ||
+        (lastWalker.x-x)**2+(lastWalker.z-z)**2 > DOG_RANGE*DOG_RANGE)) lastWalker = null;
     for (const p of peds) {
+      if (p === handler) continue;
       if (p.placed) { placedCount++; if (p.seat) sitting++; continue; }
       // gone home: their seat and their dog freed
       if (p.seat) releaseSeat(p);
@@ -1696,6 +1736,7 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
     for (let scanned = 0; scanned < NUM_PEDS && pedBudget > 0; scanned++) {
       const p = peds[pedCursor];
       pedCursor = (pedCursor + 1) % NUM_PEDS;
+      if (p === handler || p === lastWalker) continue;
       // too many out for the place and hour: one out of sight goes home
       if (p.placed && placedCount > wanted && (jump || !nearView(p.x, p.z, 2, PED_SPAWN_DISTANCE))) {
         if (p.conversation) endConversation(p.conversation);
@@ -1718,7 +1759,7 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
       sitCheck = clock + 0.5;
       for (let k = 0; k < 2; k++) {
         const p = peds[Math.floor(Math.random() * NUM_PEDS)];
-        if (!p.placed || p.seat || p.ragdoll || p.node || clock - p.diveStart < PEDESTRIAN_DIVE_DURATION || nearView(p.x, p.z, 2, PED_SPAWN_DISTANCE)) continue;
+        if (!p.placed || p === lastWalker || p.seat || p.ragdoll || p.node || clock - p.diveStart < PEDESTRIAN_DIVE_DURATION || nearView(p.x, p.z, 2, PED_SPAWN_DISTANCE)) continue;
         if (!sitDown(p, PLACE_MIN * PLACE_MIN, PLACE_MAX * PLACE_MAX, true)) continue;
         if (p.dog) { dogs.release(p.dog); p.dog = null; }
       }
@@ -1743,7 +1784,7 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
       if (!p.ragdoll && !p.seat) { react(p); avoidPlayer(p); }
     }
     meet(dt);
-    bumpPeople(activeMode);
+    bumpPeople(activeMode, outing);
     gatherCurbs();
     pedCrowd.begin();
     umbrellas.begin();
@@ -1764,10 +1805,11 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
           continue;
         }
         standUp(p);
-      } else if (p.homeless && hasView && !visible(p.x, p.z, 7) && !p.ragdoll) { p.placed = false; continue; }
+      } else if (p.homeless && p !== lastWalker && hasView && !visible(p.x, p.z, 7) && !p.ragdoll) { p.placed = false; continue; }
       walk(p, dt);
       renderPed(p, dt);
     }
+    outing?.wait(dt,pedCrowd,x,z);
     pedCrowd.end();
     umbrellas.end();
     dogs?.end();
@@ -1785,7 +1827,7 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
     if (l > 1.2) { p.bx *= 1.2 / l; p.bz *= 1.2 / l; }
     p.x += x * share; p.z += z * share;
   }
-  function bumpPeople(activeMode) {
+  function bumpPeople(activeMode, waiting) {
     bumpGrid.clear();
     let order = 0;
     for (const p of peds) {
@@ -1818,13 +1860,17 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
         shoulder(q, -nx * o, -nz * o, 1);
       });
     }
-    // the player on foot
-    if (player.active && activeMode === 'person' && !player.entity.fallen) {
-      const pe = player.entity.position;
+    // A waiting player keeps the meeting spot even if the crowd passes.
+    if (waiting || (player.active && activeMode === 'person' && !player.entity.fallen)) {
+      const pe = waiting || player.entity.position;
       near(pe.x, pe.z, (q) => {
         const dx = q.x - pe.x, dz = q.z - pe.z, d = Math.hypot(dx, dz), min = BUMP_R + 0.32;
         if (d >= min || d < 1e-4) return;
         const o = min - d, nx = dx / d, nz = dz / d;
+        if (waiting) {
+          if (Math.abs(pe.y-q.rig.feet[0].py) < 1.4) shoulder(q, nx * o, nz * o, 1);
+          return;
+        }
         shoulder(q, nx * o, nz * o, 0.8);
         pe.x -= nx * o * 0.2; pe.z -= nz * o * 0.2;
       });

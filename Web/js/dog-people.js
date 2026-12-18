@@ -8,7 +8,7 @@ const feet = p => (p.rig.feet[0].py+p.rig.feet[1].py)*.5;
 export class DogPeople {
   constructor(game) {
     this.game = game;
-    this.near = new Array(game.traffic.peds.length);
+    this.near = new Array(game.traffic.peds.length + 1);
     this.spot = new Vector3();
     this.pose = { brace:0, wave:0, kneel:0, hold:0, toss:0, pat:0, target:new Vector3(), yaw:0 };
     this.reset();
@@ -21,10 +21,34 @@ export class DogPeople {
     this.count = 0;
   }
 
+  // Either end of a short lead is within reach when walking up to
+  // the pair. A fence or a different deck still separates you.
+  nearbyWalker() {
+    const g = this.game, person = g.cm.entities.person, p = person.position;
+    if (g.active || g.cm.activeMode !== 'person' || person.fallen || person.jumping || person.swimming ||
+        person.onBus || person.chute || person.sitting || person.swing || g.cm.doorMove) return null;
+    const crowd = g.traffic.peds;
+    let best = null, reach = 2.36**2;
+    for (let i = 0; i < crowd.length; i++) {
+      const q = crowd[i], d = q.dog;
+      if (!d || !q.placed || !d.placed || !q.rig.placed || !q.rig.leash || q.ragdoll ||
+          q.rig.diving || q.seat || Math.abs(d.y-p.y)>1.3) continue;
+      const dist = Math.min((q.x-p.x)**2+(q.z-p.z)**2,(d.x-p.x)**2+(d.z-p.z)**2);
+      if (dist >= reach || Math.abs(feet(q)-p.y)>1.3 || !g.trail.clear(p,d,.18)) continue;
+      this.spot.set(q.x,feet(q),q.z);
+      if (!g.trail.clear(this.spot,d,.16)) continue;
+      best = q;
+      reach = dist;
+    }
+    return best;
+  }
+
   collect() {
     const g = this.game, p = g.position, all = g.traffic.peds;
     this.blocked = false;
     let n = 0;
+    const me = g.walk;
+    if (me && Math.abs(me.x-p.x)<2.6 && Math.abs(me.z-p.z)<2.6) this.near[n++] = me;
     for (let i = 0; i < all.length; i++) {
       const q = all[i];
       if (!q.placed || q.ragdoll || Math.abs(q.x-p.x)>2.6 || Math.abs(q.z-p.z)>2.6 ||
@@ -67,7 +91,7 @@ export class DogPeople {
           at.copy(this.spot);
           continue;
         }
-      } else if (!q.seat && !q.node && q !== this.walker) {
+      } else if (q !== g.walk && !q.seat && !q.node && q !== this.walker) {
         const share = push*.32, ax = nx*share, az = nz*share;
         const bx = (q.bx || 0)+ax, bz = (q.bz || 0)+az;
         this.spot.set(q.x+ax,y,q.z+az);
@@ -148,5 +172,81 @@ export class DogPeople {
     a.y += .009 + .016*(1-Math.cos(this.elapsed*8.8));
     a.z += Math.cos(g.heading)*stroke*.055;
     if (this.elapsed > .38 && this.elapsed < .38+dt) q.rig.lookAtDog(a.x,a.z);
+  }
+}
+
+const waitingFloor = person => person.y;
+
+// The two rigs already dressed by the crowd keep their identity. While
+// they are player-controlled, use their crowd slot for the human who
+// stayed behind. Only the meeting point belongs in a saved game.
+export class DogWalk {
+  constructor(g, handler) {
+    const p = g.owner.human;
+    this.handler = handler;
+    this.side = handler.rig.leash;
+    this.soleFloor = handler.rig.soleFloor;
+    this.x = p.position.x; this.y = p.position.y; this.z = p.position.z;
+    this.heading = p.heading;
+    this.rig = p.rig;
+    this.parkDog = g.rig;
+
+    handler.placed = false;
+    p.rig = handler.rig;
+    p.rig.soleFloor = this.rig.soleFloor;
+    p.rig.hold = 0;
+    p.heading = p.rig.yaw;
+    p.position.set(handler.x, feet(handler), handler.z);
+    p.prevX = handler.x; p.prevZ = handler.z;
+    g.rig = handler.dog;
+    g.rig.play = this.parkDog.play;
+    g.rig.answerIn = g.rig.reply = g.rig.hello = 0;
+  }
+
+  wait(dt, crowd, x, z) {
+    const d = (this.x-x)**2 + (this.z-z)**2;
+    if (d > 90*90) return;
+    this.rig.update(dt,this.x,this.z,this.heading,waitingFloor,this);
+    crowd.add(this.rig,Math.sqrt(d));
+  }
+
+  // The handler can pass beside the player just like other walkers.
+  passBy(pos) {
+    const x = pos.x-this.x, z = pos.z-this.z, d2 = x*x+z*z;
+    if (d2 >= .61*.61 || Math.abs(pos.y-this.y)>1.4) return;
+    const d = Math.sqrt(d2);
+    pos.x = this.x + .61*(d ? x/d : Math.cos(this.heading));
+    pos.z = this.z + .61*(d ? z/d : -Math.sin(this.heading));
+  }
+
+  finish(g, swimming) {
+    const p = g.owner.human, q = this.handler;
+    q.rig.soleFloor = this.soleFloor;
+    q.rig.ragdolling = false;
+    q.rig.hold = q.hold || 0;
+    q.rig.leash = this.side;
+    const d = q.dog;
+    d.play = null;
+    d.speed = d.vx = d.vz = d.turn = 0;
+    d.active = false;
+    d.placed = !g.riding && !swimming && !g.swim && g.owner.distance < 2.4;
+    // If still on foot the pair can walk on from here. A ride or swim
+    // has no sidewalk position, so resume their original route together.
+    g.traffic.dogs.resumeWalk?.(q, g.riding || swimming ? null : p);
+    q.placed = true;
+    g.rig = this.parkDog;
+    if (p.riding) g.cm.entities[p.riding].leftEmpty = true;
+    p.riding = p.fallen = null;
+    p.rig = this.rig;
+    p.position.set(this.x,this.y,this.z);
+    p.prevX = this.x; p.prevZ = this.z;
+    p.heading = this.heading;
+    p.verticalVel = p.jumpPrep = p.speed = 0;
+    p.jumping = p.swimming = false;
+    p.grounded = true;
+    if (p.shadow) p.shadow.visible = true;
+    g.cm.finishDoor();
+    g.traffic.onPlayerTeleport?.();
+    g.camera.resetForTeleport();
   }
 }

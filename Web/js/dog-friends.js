@@ -4,7 +4,7 @@ import { DOG_PARKS, dogParkAt, nearDogPark } from './dog-park-sites.js';
 import { dogRig, freeStride, stepDog } from './dog-stride.js';
 import { breeds, dressAs } from './dog-walking.js';
 
-const playLabels = breeds.map(b => 'Play as ' + b.name);
+export const playLabels = breeds.map(b => 'Play as ' + b.name);
 const angle = a => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
 
 export class ParkDogs {
@@ -189,13 +189,14 @@ export class ParkDogs {
       if (site) for (let i = 0; i < this.pack.length; i++) {
         const d = this.pack[i];
         this.reset(d,site);
-        if (d.breed === pet?.breed) this.away = d;
       }
     }
     if (!site) return;
     let nearest = 2.36;
     for (let i = 0; i < this.pack.length; i++) {
       const d = this.pack[i];
+      // A walker's dog can join while the pack is already in view.
+      if (!this.away && d.breed === pet?.breed) this.away = d;
       if (d === this.away) continue;
       this.romp(d, Math.min(dt,.08), eye, pet, sound);
       if (!canChoose || d.range >= nearest || Math.abs(eye.y-d.y)>1.7) continue;

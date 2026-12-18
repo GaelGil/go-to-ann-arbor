@@ -2805,7 +2805,7 @@ class PersonRig {
       // in, the forearm bent up before the chest, steady through the stride
       const hold = i === 1 ? this.hold : 0;
       const lead = this.leash === side ? .83 : 0;
-      const gesture = i === 1 && pet;
+      const gesture = pet && side === (this.leash || -1);
       let flex = lerp(lerp(lerp(groundFlex, airFlex, airB), 0.42, hold), .025, lead);
       if (gesture) {
         flex += .89*pet.brace + 1.79*pet.wave + .29*pet.hold + .29*pet.pat;
