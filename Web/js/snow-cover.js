@@ -4,6 +4,7 @@ import { cityUniforms } from './tsl-materials.js';
 import { TIER } from './device-tier.js';
 import { settleSnow, powderTile } from './snow-surface.js';
 import { laneWearAt } from './lane-wear.js';
+import { TILE, WIDTH } from './lane-field.js';
 import { surveyAt } from './road-map.js';
 
 // Lamp: snow lying on Ann Arbor after real snowfall. Open-Meteo's snow depth for the town at this hour (its forecast
@@ -79,6 +80,8 @@ function plowedSlush(frame, street) {
   const far = smoothstep(48, 200, positionWorld.sub(cameraPosition).length());
   const broad = vnoise(wp.mul(0.07)).mul(0.55).add(vnoise(wp.mul(0.31).add(17.3)).mul(0.3)).add(vnoise(wp.mul(1.7).add(5.1)).mul(0.15));
   let lie = float(0.55);
+  // where this street's own lanes are worn and its gutters banked, for past the wheel-path map
+  let paths = float(.35), gutters = float(0);
   if (frame) {
     const l = abs(frame.x), half = frame.y;
     const gutter = smoothstep(half.sub(1.6), half.sub(0.2), l);
@@ -88,14 +91,22 @@ function plowedSlush(frame, street) {
     const track = max(float(1).sub(smoothstep(0.25, 0.55, abs(lane.sub(0.85)))), float(1).sub(smoothstep(0.25, 0.55, abs(lane.sub(2.55)))));
     const shaped = clamp(gutter.mul(0.95).add(middle.mul(0.3)).add(float(1).sub(track).mul(0.24)).sub(track.mul(0.35)), 0, 1);
     lie = mix(lie, shaped, frame.z);
+    paths = mix(paths, track, frame.z);
+    gutters = gutter.mul(frame.z);
   }
   // The same continuous treatment field feeds the tyres in road-feel.
   // Leave snow at the curb on a salted road and worn tracks on a local.
   const route = (street || surveyAt(wp)).r;
   const packing = max(0, route.negate()).mul(.16);
   const clearing = max(0, route).mul(.15);
-  const lane = laneWearAt(wp);
-  if (lane) {
+  const near = laneWearAt(wp);
+  if (near) {
+    // The wheel-path map covers 32 to 72 m round the eye and fades out past that, which left the street beyond in
+    // unbroken snow, with the tracks flowing in ahead of the car as it went. Carry on there with the wheel paths and
+    // gutters each lane's cross-section gives, fading across as the map does (laneWearAt), so the tracks are there
+    // all the way down the street.
+    const beyond = smoothstep(32, WIDTH / 2 - TILE, wp.sub(cameraPosition.xz).length());
+    const lane = vec2(near.x.add(beyond.mul(paths)), near.y.add(beyond.mul(gutters)));
     // Distort both reads in world space. A straight repeat of the larger
     // tile made a 14.5 m checkerboard across every lot seen from the air.
     const bend = texture(powderTile(), vec2(wp.x.add(wp.y.mul(.47)), wp.y.sub(wp.x.mul(.47))).mul(.0054)).rg.sub(.5);

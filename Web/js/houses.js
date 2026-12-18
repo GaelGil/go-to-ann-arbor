@@ -1576,6 +1576,7 @@ function addressGrid(addresses) {
 }
 
 function buildHouses(records, addresses = null, { quiet = false, streamed = false } = {}) {
+  if (!streamed) indexHomes(records);
   const addrGrid = addressGrid(addresses);
   // the house's number: an address point inside its footprint, else the nearest within a few metres of it
   const numberFor = (ring, cx, cz, reach) => {
@@ -1702,7 +1703,11 @@ function buildHouses(records, addresses = null, { quiet = false, streamed = fals
     // the walls and their color as the photo shows them
     if (look & 7) matKind = (look & 7) - 1;
     const seen = look >> 3 & 63;
-    const sidingHex = seen ? LOOK_PALETTES[matKind][seen - 1]
+    // (a garage with nothing to say otherwise: its house's walls and trim, homeWalls)
+    const home = garage && !seen && homeOf(r);
+    const homeLook = home ? homeWalls(home) : null;
+    if (homeLook) matKind = homeLook.matKind;
+    const sidingHex = homeLook ? homeLook.hex : seen ? LOOK_PALETTES[matKind][seen - 1]
       : matKind === M_BRICK ? pick(modern ? MODERN_BRICKS : BRICKS, id(3)) : matKind === M_STONE ? pick(STONES, id(3))
       : matKind === M_STUCCO ? pick(STUCCO, id(3)) : matKind === M_SHAKE ? pick(SHAKES, id(3))
       : pick(historic && id(12) < 0.5 ? HERITAGE : modern ? MODERN_SIDING : SIDING_PICK, id(3));
@@ -1715,6 +1720,7 @@ function buildHouses(records, addresses = null, { quiet = false, streamed = fals
     if (historic && matKind === M_CLAP) trim = tr < 0.4 ? 0 : tr < 0.6 ? 1 : pick([2, 4, 6, 3], (tr - 0.6) / 0.4);
     else if (light && matKind === M_CLAP) trim = tr < 0.6 ? 0 : pick([2, 3, 5, 7], (tr - 0.6) / 0.4);
     else trim = tr < 0.72 ? 0 : tr < 0.92 ? 1 : 6;
+    if (homeLook) trim = homeLook.trim;
     const accent = Math.floor(id(10) * ACCENT.length);
     const trimRGB = lin(TRIM[trim]);
     // the wall shader gives shutters to houses whose seed's fract(seed * 2.713) is 0.68 or more: nudge the seed until
@@ -2824,6 +2830,7 @@ function buildHouses(records, addresses = null, { quiet = false, streamed = fals
 // square are hidden beyond their own distances (`cullDistance`, scaled by `farCut`), as the scene's culling would.
 const STREAM_CELL = 250;
 async function streamHouses(records, addresses, { radius, x, z, farCut = 1 }) {
+  indexHomes(records);
   const cells = new Map();
   for (const r of records) {
     const key = Math.floor(r.cx / STREAM_CELL) * 100000 + Math.floor(r.cz / STREAM_CELL);
@@ -2919,6 +2926,85 @@ async function streamHouses(records, addresses, { radius, x, z, farCut = 1 }) {
 
 export { buildHouses, streamHouses, loadDriveways, setEntrySolids, entryTop, onEntryStair, paved, onParkingLot };
 
+// Lamp: a detached garage is painted like its house unless something says otherwise (nothing yet does: the photos
+// tag houses, not garages). Its house is the nearest one whose walls are within 25 m of the garage's middle, found
+// once over every house record (streamHouses or buildHouses with all of them, before the far city asks) and kept on
+// the garage as `home`. The house's walls and trim are picked as buildHouses picks them: its photo look where
+// there is one, else from its own seeds.
+const HOME_REACH = 25, HOME_CELL = 50;
+let homeGrid = null;
+function indexHomes(records) {
+  if (homeGrid) return;
+  homeGrid = new Map();
+  for (const r of records) {
+    if (r.garage || detachedGarage(r)) continue;
+    const ring = r.polygons[0]?.outer;
+    if (!ring || ring.length < 3 || Math.abs(ringArea(ring)) < 45) continue;
+    const key = Math.floor(r.cx / HOME_CELL) * 100000 + Math.floor(r.cz / HOME_CELL);
+    if (!homeGrid.has(key)) homeGrid.set(key, []);
+    homeGrid.get(key).push(r);
+  }
+}
+const wallDistance = (ring, x, z) => {
+  let best = Infinity, inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const a = ring[j], b = ring[i], dx = b.x - a.x, dz = b.z - a.z;
+    const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / (dx * dx + dz * dz || 1)));
+    best = Math.min(best, Math.hypot(a.x + dx * t - x, a.z + dz * t - z));
+    if ((a.z > z) !== (b.z > z) && x < a.x + (z - a.z) / (b.z - a.z) * (b.x - a.x)) inside = !inside;
+  }
+  return inside ? 0 : best;
+};
+function homeOf(r) {
+  if (r.home !== undefined || !homeGrid) return r.home ?? null;
+  let best = HOME_REACH, home = null;
+  const i0 = Math.floor(r.cx / HOME_CELL), j0 = Math.floor(r.cz / HOME_CELL);
+  for (let i = i0 - 1; i <= i0 + 1; i++) {
+    for (let j = j0 - 1; j <= j0 + 1; j++) {
+      for (const h of homeGrid.get(i * 100000 + j) || []) {
+        const d = wallDistance(h.polygons[0].outer, r.cx, r.cz);
+        if (d < best) { best = d; home = h; }
+      }
+    }
+  }
+  r.home = home;
+  return home;
+}
+function homeWalls(r) {
+  if (r.homeWalls) return r.homeWalls;
+  const ring0 = r.polygons[0].outer;
+  const ring = ringArea(ring0) < 0 ? [...ring0].reverse() : ring0;
+  const area = Math.abs(ringArea(ring));
+  const id = (k) => hash(r.cx, r.cz, k);
+  const look = taggedRoof(ring, r.cx, r.cz, houseLooks);
+  const year = look >> 21 & 127 ? (look >> 21 & 127) * 2 + 1800 : 0;
+  const historic = historicDistrictAt(r.cx, r.cz) !== null || (year > 0 && year < 1915);
+  const h = Math.max(3, r.height);
+  const said = [0, 1, 1.5, 2, 0][look >> 18 & 7] || 0;
+  const apt = !historic && (!year || year >= 1940) && area >= APARTMENT_AREA;
+  const modern = modernHouse(r, year, historic, false);
+  const storeys = said || (apt ? apartmentStoreys(h) : modern ? postwarStoreys(h) : h < 4.6 ? 1 : h < 6.6 ? 1.5 : h < 10 ? 2 : 3);
+  const ranch = storeys === 1 && (said === 1 || !historic);
+  const m = id(2);
+  const brickP = apt ? 0.5 : historic ? 0.22 : modern ? 0.28 : ranch ? 0.25 : 0.18;
+  let matKind = M_CLAP;
+  if (m < brickP) matKind = M_BRICK;
+  else if (m < brickP + 0.03) matKind = M_STONE;
+  else if (m < brickP + 0.07) matKind = M_STUCCO;
+  else if (m < brickP + 0.07 + (storeys === 1.5 ? 0.15 : 0.05)) matKind = M_SHAKE;
+  if (look & 7) matKind = (look & 7) - 1;
+  const seen = look >> 3 & 63;
+  const hex = seen ? LOOK_PALETTES[matKind][seen - 1]
+    : matKind === M_BRICK ? pick(modern ? MODERN_BRICKS : BRICKS, id(3)) : matKind === M_STONE ? pick(STONES, id(3))
+    : matKind === M_STUCCO ? pick(STUCCO, id(3)) : matKind === M_SHAKE ? pick(SHAKES, id(3))
+    : pick(historic && id(12) < 0.5 ? HERITAGE : modern ? MODERN_SIDING : SIDING_PICK, id(3));
+  const tr = id(9), light = luma(hex) > 0.7;
+  const trim = historic && matKind === M_CLAP ? (tr < 0.4 ? 0 : tr < 0.6 ? 1 : pick([2, 4, 6, 3], (tr - 0.6) / 0.4))
+    : light && matKind === M_CLAP ? (tr < 0.6 ? 0 : pick([2, 3, 5, 7], (tr - 0.6) / 0.4))
+    : tr < 0.72 ? 0 : tr < 0.92 ? 1 : 6;
+  return (r.homeWalls = { matKind, hex, trim });
+}
+
 // Lamp: the far city's stand-in for a house (far-city.js): its oriented box, its walls' and roof's colours as
 // buildHouses picks them (the same seeds and photo looks), where its eaves are over its floor and how high its roof
 // rises, a gable along its length or a flat top; no wings, porches or dormers. And its streamed square's key, which
@@ -2953,7 +3039,8 @@ export function houseFarLook(r) {
   }
   if (look & 7) matKind = (look & 7) - 1;
   const seen = look >> 3 & 63;
-  const wall = seen ? LOOK_PALETTES[matKind][seen - 1]
+  const home = garage && !seen && homeOf(r);
+  const wall = home ? homeWalls(home).hex : seen ? LOOK_PALETTES[matKind][seen - 1]
     : matKind === M_BRICK ? pick(modern ? MODERN_BRICKS : BRICKS, id(3)) : matKind === M_STONE ? pick(STONES, id(3))
     : matKind === M_STUCCO ? pick(STUCCO, id(3)) : matKind === M_SHAKE ? pick(SHAKES, id(3))
     : pick(historic && id(12) < 0.5 ? HERITAGE : modern ? MODERN_SIDING : detached ? SIDING_PICK : SIDING, id(3));
