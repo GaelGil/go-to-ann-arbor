@@ -195,13 +195,38 @@
         { src: 'img/loading/river-tubing.jpg', label: 'River Tubing · Huron River', pos: '46% 56%' },
         { src: 'img/loading/airport-takeoff.jpg', label: 'Ann Arbor Municipal Airport', pos: '52% 48%' }
       ];
-      for (let i = slides.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [slides[i], slides[j]] = [slides[j], slides[i]];
+      // One shuffled deck kept across loads, so every picture is seen once before any comes round again. Each load
+      // deals the next four (a slow load shows those four round and round: over a slow connection a long load fetched
+      // a new picture, about 200 KB, every six seconds alongside the city's own files; these four come from the
+      // browser's cache again). A spent deck is shuffled anew, with the last four kept out of the next deal's start.
+      const DEAL = 4, DECK_KEY = 'loadingDeck';
+      const shuffled = (list) => {
+        for (let i = list.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [list[i], list[j]] = [list[j], list[i]];
+        }
+        return list;
+      };
+      const names = slides.map((s) => s.src);
+      const stored = (key) => {
+        try { const v = JSON.parse(localStorage.getItem(key) || '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
+      };
+      let deck = stored(DECK_KEY).filter((src, i, all) => names.includes(src) && all.indexOf(src) === i);
+      const last = stored(DECK_KEY + 'Last');
+      const dealt = [];
+      while (dealt.length < Math.min(DEAL, names.length)) {
+        if (!deck.length) {
+          const unseen = names.filter((src) => !dealt.includes(src));
+          const recent = (src) => last.includes(src);
+          deck = shuffled(unseen.filter((src) => !recent(src))).concat(shuffled(unseen.filter(recent)));
+        }
+        dealt.push(deck.shift());
       }
-      // (four of them a start, shown round and round: over a slow connection a long load fetched a new picture, about
-      // 200 KB, every six seconds alongside the city's own files; these four come from the browser's cache again)
-      slides.length = Math.min(slides.length, 4);
+      try {
+        localStorage.setItem(DECK_KEY, JSON.stringify(deck));
+        localStorage.setItem(DECK_KEY + 'Last', JSON.stringify(dealt));
+      } catch {}
+      slides.splice(0, slides.length, ...dealt.map((src) => slides.find((s) => s.src === src)));
 
       const slots = [0, 1].map(() => {
         const img = document.createElement('img');
