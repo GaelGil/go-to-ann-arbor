@@ -30,11 +30,14 @@ import {
   clamp,
   mix,
   step,
-  smoothstep
+  smoothstep,
+  select
 } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
-import { portrait, sculptHead } from './portrait.js';
+import { prepareShape, sculptAvatar, HAIR_SLICES, DRAPE_SLICES } from './avatar-shape.js';
+import { paintPortrait, avatarPortrait } from './avatar-skin.js';
+import { portrait, roundHead, sculptHead } from './portrait.js';
 import { drivingHand } from './driving-hands.js';
 import { bumpNormal } from './surface-tile.js';
 import { hairSurface, jacket, sleeve, trousers, collar, bag, shoe } from './wardrobe.js';
@@ -310,7 +313,7 @@ class BodyBuilder {
           extra[v * 3 + 1] = lo.uvs[v * 2] ** 2 * fore * (.018 - .012 * Math.cos(angle * 4) + .008 * Math.cos(angle));
         }
       }
-      if (!grip) extra[v * 3 + 2] = lo.uvs[v * 2];
+      if (!grip) extra[v * 3 + 2] = row.strand ?? lo.uvs[v * 2];
       for (let k = 0; k < 3; k++) {
         if (fem) femaleDelta[v * 3 + k] = fem[v * 3 + k] - pos[v * 3 + k];
         if (hair) hairDelta[v * 3 + k] = hair[v * 3 + k] - pos[v * 3 + k];
@@ -623,26 +626,24 @@ const _geometryCache = new Map();
  * pose), skin (two bones & the weight of the second, part id), extra (girth direction, u along the loft) and the
  * femaleDelta & hairDelta morph targets.
  */
-function buildPersonGeometry(detail = 1, driving = false) {
-  const key = driving ? 'driver' : detail;
+function buildPersonGeometry(detail = 1, driving = false, personal = false) {
+  const key = personal ? (driving ? 'avatar-driver' : 'avatar') : driving ? 'driver' : detail;
   if (_geometryCache.has(key)) return _geometryCache.get(key);
   const hi = detail > 0;
   const close = detail === 1;
   const keep = (row, flagIndex) => close || row[flagIndex] === 1;
   const B = new BodyBuilder();
-  const nTorso = close ? 24 : hi ? 12 : 8;
-  const nLeg = close ? 12 : hi ? 8 : 6;
-  const nArm = driving ? 22 : close ? 12 : hi ? 8 : 6;
+  const nTorso = personal ? 40 : close ? 24 : hi ? 12 : 8;
+  const nLeg = personal ? 16 : close ? 12 : hi ? 8 : 6;
+  const nArm = driving ? 22 : personal ? 20 : close ? 12 : hi ? 8 : 6;
   const nHand = close ? 8 : 4;
-  const nHead = close ? 40 : hi ? 20 : 8;
+  const nHead = personal ? HAIR_SLICES : close ? 40 : hi ? 20 : 8;
   const nShoe = close ? 12 : 6;
 
   // Torso & neck: a soft-cornered chest (superellipse), with a hint of bust on the female target
   const bust = (a) => 0.011 * (lobe(a, Math.PI / 2 - 0.5, 0.38) + lobe(a, Math.PI / 2 + 0.5, 0.38));
   const torsoRows = [];
-  TORSO.m.forEach((m, i) => {
-    if (!keep(m, 5) && !(hi && (m[0] === .944 || m[0] === 1.5 || m[0] === .99))) return;
-    const f = TORSO.f[i];
+  function chestRing(m, f) {
     const ex = m[0] > 1.5 ? 2 : m[0] > 1.0 ? 2.35 : 2.15;
     const folds = (a) => hi ? jacketFold(m[0], a) : 0;
     const fBump = (a) => folds(a) + (m[0] < 1.37 && m[0] > 1.25 ? bust(a) : 0);
@@ -652,6 +653,13 @@ function buildPersonGeometry(detail = 1, driving = false) {
       skin: torsoSkin(m[0]),
       axis: new THREE.Vector3(0, m[0], m[4])
     });
+  }
+  TORSO.m.forEach((m, i) => {
+    if (!keep(m, 5) && !(hi && (m[0] === .944 || m[0] === 1.5 || m[0] === .99))) return;
+    // Round the slope into the sleeve on the player's close-up mesh.
+    if (personal && m[0] === 1.47) chestRing([1.484, .126, .072, .075, -.019], [1.484, .111, .063, .067, -.017]);
+    if (personal && m[0] === 1.44) chestRing([1.459, .179, .087, .085, -.019], [1.459, .156, .078, .077, -.017]);
+    chestRing(m, TORSO.f[i]);
   });
   B.loft(torsoRows, PART.BODY, { capEnd: true, flattenBelow: 0.95 });
 
@@ -742,7 +750,7 @@ function buildPersonGeometry(detail = 1, driving = false) {
   });
 
   if (hi) {
-    sculptHead(B, PART.HEAD, BONE.HEAD, HEAD, headAt, close);
+    sculptHead(B, PART.HEAD, BONE.HEAD, HEAD, headAt, close, personal);
   } else {
     const headRows = [];
     HEAD.m.forEach((m, i) => {
@@ -758,7 +766,8 @@ function buildPersonGeometry(detail = 1, driving = false) {
   }
 
   // Hair shell (volume morph) & long hair (length morph, folded away inside the head when short)
-  const shell = (close ? [.01, .11, .23, .37, .51, .64, .75, .84, .93, 1] : hi ? [.01, .26, .55, .79, 1] : [.04, .45, 1]).map((f) => ({
+  const shell = (personal ? Array.from({ length: 33 }, (_, i) => i / 32) : close ? [.01, .11, .23, .37, .51, .64, .75, .84, .93, 1] : hi ? [.01, .26, .55, .79, 1] : [.04, .45, 1]).map((f) => ({
+    strand: personal ? f : undefined,
     pts: hairShellRing(HEAD.m, f, 0.006, nHead),
     ptsF: hairShellRing(HEAD.f, f, 0.006, nHead),
     ptsH: hairShellRing(HEAD.m, f, 0.022, nHead),
@@ -766,7 +775,7 @@ function buildPersonGeometry(detail = 1, driving = false) {
     axis: null
   }));
   B.loft(shell, PART.HAIR, { capStart: true });
-  const nLong = close ? 32 : hi ? 12 : 6;
+  const nLong = personal ? DRAPE_SLICES : close ? 32 : hi ? 12 : 6;
   const locks = (y, rx, rzF, rzB, cz) => {
     if (!close) return ringY(y, rx, rzF, rzB, cz, nLong, 2.2);
     const end = (1.635 - y) / .275;
@@ -776,13 +785,17 @@ function buildPersonGeometry(detail = 1, driving = false) {
       return p;
     });
   };
-  const longRows = (close ? LONG_HAIR : LONG_HAIR.filter((r, i) => i % 2 === 0)).map(([y, rx, rzF, rzB, cz]) => ({
+  const sections = personal ? Array.from({ length: 25 }, (_, i) => headAt(LONG_HAIR, 1.635 - .275 * i / 24))
+    : close ? LONG_HAIR : LONG_HAIR.filter((r, i) => i % 2 === 0);
+  const longRows = sections.map(([y, rx, rzF, rzB, cz], i) => ({
+    strand: personal ? i / 24 : undefined,
     pts: ringY(1.64, 0.02, 0.02, 0.02, -0.03, nLong),
     ptsL: locks(y, rx, rzF, rzB, cz),
-    skin: y > 1.56 ? [BONE.HEAD, BONE.HEAD, 0] : y > 1.47 ? [BONE.HEAD, BONE.CHEST, 0.4] : [BONE.HEAD, BONE.CHEST, 0.8],
+    skin: personal ? [BONE.HEAD, BONE.CHEST, smooth(.18, .91, i / 24) * .8]
+      : y > 1.56 ? [BONE.HEAD, BONE.HEAD, 0] : y > 1.47 ? [BONE.HEAD, BONE.CHEST, 0.4] : [BONE.HEAD, BONE.CHEST, 0.8],
     axis: null
   }));
-  B.loft(longRows, PART.LONG_HAIR, { capEnd: true });
+  B.loft(longRows, PART.LONG_HAIR, { capEnd: !personal });
 
   // A backpack on the upper back, rounded and boxy; folded away inside the chest on those without one
   const nPack = hi ? 10 : 6;
@@ -821,6 +834,7 @@ function buildPersonGeometry(detail = 1, driving = false) {
   });
 
   const geo = B.build();
+  if (personal) prepareShape(geo, HEAD.m, roundHead);
   _geometryCache.set(key, geo);
   return geo;
 }
@@ -838,6 +852,47 @@ const LEG_COLORS = [0x22242c, 0x35485b, 0x51473d, 0x7c7160, 0x252526];
 const LEG_COLORS_F = [0x1c1c22, 0x2f4a6e, 0x46413b, 0xcfc8bb, 0x5a2a2e];
 const SKIN_COLORS = [0xc68863, 0xa96f4c, 0x8a5535, 0x6b3d24, 0xd9a077];
 const HAIR_COLORS = [0x1a1512, 0x3a2a1a, 0x584022, 0x6e6862, 0x2a2624, 0x8f6d43, 0x5e3020];
+
+// Lamp: the player's own look from the avatar creator (avatar-looks.js), as uniforms every person material reads but
+// only an instance whose seed is AVATAR_SEED (-1) wears: no NPC, rider or the Animal Control officer has a negative
+// seed, so they all keep their hashed clothes, and each crowd keeps its one program. The face, blink and fringe of a
+// customized player are still hashed, from AVATAR_FACE_SEED (the player's default seed), so only what the creator
+// edits changes. Set on an edit (setAvatarLook), never per frame.
+const AVATAR_SEED = -1;
+const AVATAR_FACE_SEED = 4.2;
+const avatarLook = {
+  gray: uniform(0),
+  skin: uniform(new THREE.Color(0xc68863)),
+  hair: uniform(new THREE.Color(0x3a2a1a)),
+  top: uniform(new THREE.Color(0x6a6a66)),
+  shirt: uniform(new THREE.Color(0xe8e6e0)),
+  legs: uniform(new THREE.Color(0x252526)),
+  upper: uniform(new THREE.Color(0xc8c3b8)),
+  sole: uniform(new THREE.Color(0xd5d1c8)),
+  pack: uniform(new THREE.Color(0x1f2a44)),
+  cut: uniform(new THREE.Vector4(0, 0, 0, 1)), // bald, tailored, hood, quilt
+  wear: uniform(new THREE.Vector4(0, 1, 0, .35)), // maize and blue trim, sneaker, backpack, stubble
+  style: uniform(new THREE.Vector4(.3, .5, .955, 0)) // hair curl, hair wave, jacket hem height, hair pressed flat by headwear
+};
+for (const [name, u] of Object.entries(avatarLook)) u.setName(`avatar_${name}`);
+// r: a resolved look (avatar-looks.js resolveLook): colours as hex numbers, flags 0/1
+function setAvatarLook(r) {
+  const u = avatarLook;
+  u.skin.value.setHex(r.skin);
+  u.hair.value.setHex(r.hair);
+  u.gray.value = r.look.gray / 100;
+  u.top.value.setHex(r.top);
+  u.shirt.value.setHex(r.shirt);
+  u.legs.value.setHex(r.legs);
+  u.upper.value.setHex(r.upper);
+  u.sole.value.setHex(r.sole);
+  u.pack.value.setHex(r.pack);
+  u.cut.value.set(r.bald, r.tailored, r.hood, r.quilt);
+  u.wear.value.set(r.maizeBlue, r.sneaker, r.hasPack, r.stubble);
+  sculptAvatar(r);
+  paintPortrait(r);
+  u.style.value.set(r.curl, r.wave, r.hem, r.flat || 0);
+}
 
 // Branchless TSL palette selector from an array of hex colors and a [0..1) hash value
 function pickColorFromPalette(hexArray, tNode) {
@@ -859,7 +914,7 @@ const qrot = (q, v) => v.add(cross(q.xyz, cross(q.xyz, v).add(v.mul(q.w))).mul(2
  * the near LOD (`detail = 1`) adds fine procedural facial/jacket/shoe detail per body part in the fragment stage,
  * while the far LOD (`detail = 0`) shades its part colours directly in the vertex stage.
  */
-function createPersonMaterial(pose, detail = 1, driver = uniform(new THREE.Vector4(0, 0, 0, -1)), leftOpen = uniform(0)) {
+function createPersonMaterial(pose, detail = 1, driver = uniform(new THREE.Vector4(0, 0, 0, -1)), leftOpen = uniform(0), personal = false) {
   const mat = new THREE.MeshStandardNodeMaterial({ metalness: 0 });
   const base = int(instanceIndex).mul(STRIDE);
   const info = pose.element(base.add(STRIDE - 1)); // seed, female (+ style flags: STYLE), girth, hair
@@ -869,12 +924,17 @@ function createPersonMaterial(pose, detail = 1, driver = uniform(new THREE.Vecto
   // Only the driver's hands have a grip as their primary bone. Store
   // their skin shading in the unused body-shape channel.
   const fitted = detail === 1 ? step(BONE.GRIP_L - .5, attribute('skin', 'vec4').x) : float(0);
+  // Lamp: the player as dressed in the avatar creator (avatarLook), only for seed AVATAR_SEED
+  const isCustom = step(info.x, AVATAR_SEED + .5);
+  const av = (hashed, own) => mix(hashed, own, isCustom);
 
   mat.positionNode = Fn(() => {
     const skin = attribute('skin', 'vec4');
     const extra = attribute('extra', 'vec3');
     // hair volume on the shell (part 6), hair length on the long hair (part 7)
-    const hairAmount = mix(clamp(info.w.mul(2.0), 0.0, 1.0), clamp(info.w.mul(2.0).sub(1.0), 0.0, 1.0), step(PART.LONG_HAIR - 0.5, skin.w));
+    const isLong = step(PART.LONG_HAIR - 0.5, skin.w);
+    // the avatar's headwear presses the shell's volume down (style.w), never the long hair's length
+    const hairAmount = mix(clamp(info.w.mul(2.0), 0.0, 1.0).mul(isCustom.mul(avatarLook.style.w).oneMinus()), clamp(info.w.mul(2.0).sub(1.0), 0.0, 1.0), isLong);
     const hair = step(abs(skin.w.sub(6.5)), .51);
     const headShape = mix(hairAmount, lane(11).mul(1.6).sub(.51), isHead);
     const grip = detail === 1 ? isHand : float(0);
@@ -884,16 +944,23 @@ function createPersonMaterial(pose, detail = 1, driver = uniform(new THREE.Vecto
       .add(attribute('femaleDelta', 'vec3').mul(femaleOf).mul(fitted.oneMinus()))
       .add(variant.mul(detail ? mix(headShape, hood, isCollar).mul(grip.oneMinus()) : hairAmount))
       .toVar();
+    // The model and its normals are fitted once per edit, in bind space. A second
+    // person in the same draw (Animal Control) keeps the standard shape and ink.
+    const portraitPart = isHead.add(hair).mul(isCustom);
+    if (personal) {
+      p.assign(p.mul(portraitPart.oneMinus()).add(attribute('avatarShape', 'vec3').mul(isCustom)));
+    }
     const noPack = isPack.mul(hasPack.oneMinus());
     p.assign(mix(p, vec3(0.0, 1.3, -0.05), noPack));
     if (detail) {
       const waist = smoothstep(.002, .104, abs(p.y.sub(.94))).oneMinus().mul(isPart(PART.BODY));
       p.y.addAssign(hemY.sub(.94).mul(waist));
       const fringe = hair.mul(extra.y).mul(lane(53).mul(1.88).sub(1));
-      p.addAssign(vec3(0, fringe, fringe.mul(-.35)));
+      p.addAssign(vec3(0, fringe, fringe.mul(-.35)).mul(personal ? isCustom.oneMinus() : 1));
       p.assign(mix(p, vec3(0, 1.62, -.01), hair.mul(bald)));
     }
-    const n = attribute('normal', 'vec3');
+    const normal = attribute('normal', 'vec3');
+    const n = personal ? mix(normal, attribute('avatarNormal', 'vec3'), portraitPart) : normal;
     const ia = base.add(int(skin.x).mul(2));
     const ib = base.add(int(skin.y).mul(2));
     const qa = pose.element(ia);
@@ -941,42 +1008,45 @@ function createPersonMaterial(pose, detail = 1, driver = uniform(new THREE.Vecto
   const isHairPart = isPart(PART.HAIR).add(isPart(PART.LONG_HAIR)).add(isPack);
 
   const female = femaleOf;
-  const maizeBlue = fract(info.y.mul(0.5).floor().mul(0.5)).mul(2.0);
+  const maizeBlue = av(fract(info.y.mul(0.5).floor().mul(0.5)).mul(2.0), avatarLook.wear.x);
   // Upper bits carry a short smile. No extra pose rows, material or atlas.
   const smile = info.y.mul(.125).floor().mul(.0625);
   const casual = step(3.5, fract(info.y.mul(.125)).mul(8));
-  const lane = (salt) => fract(sin(info.x.add(salt).mul(12.9898)).mul(43758.5453));
-  const skinCol = vertexStage(pickColorFromPalette(SKIN_COLORS, lane(17.0))).toVar();
-  const hairCol = vertexStage(pickColorFromPalette(HAIR_COLORS, lane(3.0))).toVar();
+  const laneSeed = isCustom.greaterThan(.5).select(float(AVATAR_FACE_SEED), info.x);
+  const lane = (salt) => fract(sin(laneSeed.add(salt).mul(12.9898)).mul(43758.5453));
+  const skinCol = vertexStage(av(pickColorFromPalette(SKIN_COLORS, lane(17.0)), avatarLook.skin)).toVar();
+  const hairCol = vertexStage(av(pickColorFromPalette(HAIR_COLORS, lane(3.0)), avatarLook.hair)).toVar();
   // (a maize or Michigan-blue jacket or hoodie: about two blue to every maize)
-  const coatCol = vertexStage(mix(
+  const coatCol = vertexStage(av(mix(
     mix(pickColorFromPalette(COAT_COLORS, lane(29.0)), pickColorFromPalette(COAT_COLORS_F, lane(29.0)), female),
     mix(color(MAIZE), color(MICHIGAN_BLUE), step(0.36, lane(97.0))),
     maizeBlue
+  ), avatarLook.top)).toVar();
+  const shirtCol = vertexStage(av(pickColorFromPalette(SHIRT_COLORS, lane(71.0)), avatarLook.shirt)).toVar();
+  const legsCol = vertexStage(av(
+    mix(pickColorFromPalette(LEG_COLORS, lane(47.0)), pickColorFromPalette(LEG_COLORS_F, lane(47.0)), female),
+    avatarLook.legs
   )).toVar();
-  const shirtCol = vertexStage(pickColorFromPalette(SHIRT_COLORS, lane(71.0))).toVar();
-  const legsCol = vertexStage(
-    mix(pickColorFromPalette(LEG_COLORS, lane(47.0)), pickColorFromPalette(LEG_COLORS_F, lane(47.0)), female)
-  ).toVar();
-  const bald = vertexStage(step(lane(41.0), 0.08).mul(float(1.0).sub(female))).toVar();
+  const bald = vertexStage(av(step(lane(41.0), 0.08).mul(float(1.0).sub(female)), avatarLook.cut.x)).toVar();
   // Lamp: a tailored jacket (lapels, shirt V) on about three in ten (the New York original's 58% was a Manhattan
   // office crowd's), on none in maize and blue, and on fewer on campus and in the neighbourhoods (`casual`)
-  const tailored = vertexStage(step(0.7, lane(89.0)).mul(float(1.0).sub(maizeBlue)).mul(float(1.0).sub(casual))).toVar();
-  const hood = vertexStage(step(.58, lane(91)).mul(tailored.oneMinus())).toVar();
-  const quilt = vertexStage(step(.37, lane(9)).mul(hood.oneMinus()).mul(tailored.oneMinus()).mul(maizeBlue.oneMinus())).toVar();
-  const hemY = vertexStage(mix(mix(.930, .908, female), .982, lane(61))).toVar();
-  const sneaker = vertexStage(step(0.4, lane(5.0))).toVar();
-  const upperCol = vertexStage(
+  const tailored = vertexStage(av(step(0.7, lane(89.0)).mul(float(1.0).sub(maizeBlue)).mul(float(1.0).sub(casual)), avatarLook.cut.y)).toVar();
+  const hood = vertexStage(av(step(.58, lane(91)).mul(tailored.oneMinus()), avatarLook.cut.z)).toVar();
+  const quilt = vertexStage(av(step(.37, lane(9)).mul(hood.oneMinus()).mul(tailored.oneMinus()).mul(maizeBlue.oneMinus()), avatarLook.cut.w)).toVar();
+  const hemY = vertexStage(av(mix(mix(.930, .908, female), .982, lane(61)), avatarLook.style.z)).toVar();
+  const sneaker = vertexStage(av(step(0.4, lane(5.0)), avatarLook.wear.y)).toVar();
+  const upperCol = vertexStage(av(
     mix(
       mix(color(0x201e1c), color(0x4a3524), lane(23.0)),
       mix(color(0x252b32), color(0xc8c3b8), step(0.55, lane(31.0))),
       sneaker
-    )
-  ).toVar();
-  const soleCol = vertexStage(mix(color(0x191816), color(0xd5d1c8), sneaker)).toVar();
+    ),
+    avatarLook.upper
+  )).toVar();
+  const soleCol = vertexStage(av(mix(color(0x191816), color(0xd5d1c8), sneaker), avatarLook.sole)).toVar();
   // Lamp: backpacks (their straps over the shoulders, front and back)
-  const hasPack = vertexStage(step(lane(83.0), PACK_SHARE)).toVar();
-  const packCol = vertexStage(pickColorFromPalette(PACK_COLORS, lane(59.0))).toVar();
+  const hasPack = vertexStage(av(step(lane(83.0), PACK_SHARE), avatarLook.wear.z)).toVar();
+  const packCol = vertexStage(av(pickColorFromPalette(PACK_COLORS, lane(59.0)), avatarLook.pack)).toVar();
   const cuffCol = vertexStage(mix(coatCol.mul(0.72), shirtCol, tailored)).toVar();
   const roughnessVal = vertexStage(
     mix(
@@ -1030,23 +1100,23 @@ function createPersonMaterial(pose, detail = 1, driver = uniform(new THREE.Vecto
     vertexStage(
       vec4(
         mix(mix(mix(mix(mix(coatCol, legsCol, isLeg), upperCol, isShoe), skinCol, max(isHand, isHead)), hairCol, isHairPart), packCol, isPack),
-        mix(mix(mix(tailored, sneaker, isShoe), bald, max(isHead, isHairPart)), fitted, isHand)
+        mix(mix(mix(mix(tailored, sneaker, isShoe), bald, isHairPart), isCustom, isHead), fitted, isHand)
       )
     ),
     'vPersonPartA'
   );
   const vPartB = varying(
     vertexStage(
-      vec4(mix(mix(mix(mix(shirtCol, soleCol, isShoe), cuffCol, isArm), hairCol, isHead), skinCol, isHairPart), mix(hemY, smile, isHead))
+      vec4(mix(mix(mix(mix(shirtCol, soleCol, isShoe), cuffCol, isArm), hairCol, isHead), skinCol, isHairPart), personal ? mix(mix(hemY, smile, isHead), mix(-1, avatarLook.gray, isCustom), isHairPart) : mix(hemY, smile, isHead))
     ),
     'vPersonPartB'
   );
-  const stubble = mix(.22, .92, smoothstep(.24, .88, lane(77))).mul(female.oneMinus());
+  const stubble = av(mix(.22, .92, smoothstep(.24, .88, lane(77))).mul(female.oneMinus()), avatarLook.wear.w);
   const blink = step(.968, fract(time.mul(lane(33).mul(.11).add(.19)).add(lane(61))));
   const features = vec3(stubble, lane(43), blink);
   const hairId = isHairPart.sub(isPack);
   const style = mix(mix(legsCol, skinCol, step(1.18, posAttr.y)), features, isHead);
-  const accent = mix(style, vec3(lane(31), lane(47), info.w), hairId);
+  const accent = mix(style, vec3(av(lane(31), avatarLook.style.x), av(lane(47), avatarLook.style.y), info.w), hairId);
   const held = step(.001, pose.element(base.add(int(skinAttr.y).mul(2)).add(1)).w);
   const handDetail = mix(attribute('hairDelta', 'vec3').mul(held), attribute('femaleDelta', 'vec3'), fitted);
   const across = mix(accent, handDetail, isHand);
@@ -1054,7 +1124,10 @@ function createPersonMaterial(pose, detail = 1, driver = uniform(new THREE.Vecto
   const vCut = varying(vertexStage(vec4(hood, quilt, maizeBlue, hasPack)), 'vPersonCut');
   const sleeveAxis = abs(posAttr.x).sub(.185).sub(float(1.43).sub(posAttr.y).mul(.14));
   const armCoords = vec3(extraAttr.z, sleeveAxis, posAttr.z.add(.015));
-  const strandCoords = vec3(extraAttr.x, extraAttr.z, posAttr.y);
+  const strandCoords = personal
+    ? vec3(mix(extraAttr.x, float(.75).sub(abs(extraAttr.x.sub(.5)).sub(.25).mul(4/3)), step(6.5, partId).mul(isCustom)),
+      extraAttr.z, mix(posAttr.y, attribute('avatarShape', 'vec3').y, isCustom))
+    : vec3(extraAttr.x, extraAttr.z, posAttr.y);
   const bind = mix(mix(posAttr, armCoords, isArm), strandCoords, hairId);
   const shell = isArm.add(isPart(PART.BODY)).add(isCollar);
   const finish = roughnessVal.sub(shell.mul(quilt).mul(.145)).sub(fitted.mul(handDetail.z).mul(.29));
@@ -1072,7 +1145,7 @@ function createPersonMaterial(pose, detail = 1, driver = uniform(new THREE.Vecto
     const px = max(length(dx), length(dy)).max(.0002).toVar();
 
     If(pId.lessThan(0.5), () => {
-      outCol.assign(jacket(q, colA, colB, vPartC.xyz, param0, vCut, dx, dy, px, height));
+      outCol.assign(jacket(q, colA, colB, vPartC.xyz, param0, vCut, dx, dy, px, height, personal));
     })
       .ElseIf(pId.lessThan(1.5), () => {
         outCol.assign(trousers(q, colA, param0, dx, dy, px, height));
@@ -1107,10 +1180,11 @@ function createPersonMaterial(pose, detail = 1, driver = uniform(new THREE.Vecto
         outCol.assign(bag(q, colA, step(9.5, pId), dx, dy, px, height));
       })
       .ElseIf(pId.greaterThan(5.5), () => {
-        outCol.assign(hairSurface(q, colA, colB, vPartC.xyz, step(6.5, pId), dx, dy, height));
+        outCol.assign(hairSurface(q, colA, colB, vPartC.xyz, step(6.5, pId), dx, dy, height, personal ? vPartB.w : null));
       })
       .ElseIf(pId.greaterThan(4.5), () => {
-        outCol.assign(portrait(q, colA, colB, vPartC.xyz, dx.xy, dy.xy, vPartB.w));
+        const regular = portrait(q, colA, colB, vPartC.xyz, dx.xy, dy.xy, vPartB.w);
+        outCol.assign(personal ? mix(regular, avatarPortrait(q, colA, vPartC.z, dx.xy, dy.xy, vPartB.w), param0) : regular);
       });
     return vec4(outCol, height);
   })();
@@ -1128,9 +1202,10 @@ function createPersonMaterial(pose, detail = 1, driver = uniform(new THREE.Vecto
 class PersonCrowd {
   /**
    * @param {number} maxCount - most people drawn at once
-   * @param {{ farDistance?: number, castShadow?: boolean }} options - beyond farDistance (m) people use the far LOD
+   * @param {{ farDistance?: number, castShadow?: boolean, player?: boolean }} options - beyond farDistance (m) people use the far LOD
    */
-  constructor(maxCount, { farDistance = 34, castShadow = true } = {}) {
+  constructor(maxCount, { farDistance = 34, castShadow = true, player = false } = {}) {
+    this.player = player;
     this.farDistance = farDistance;
     this.updates = 0;
     const levels = Number.isFinite(farDistance) ? [1, .5, 0] : [1];
@@ -1142,7 +1217,8 @@ class PersonCrowd {
       // Head position and right hand opening. Negative w for normal views, 2 for a helmet.
       const driver = uniform(new THREE.Vector4(0, 0, 0, -1));
       const leftOpen = uniform(0);
-      const mesh = new THREE.Mesh(buildPersonGeometry(detail), createPersonMaterial(pose, detail, driver, leftOpen));
+      const personal = player && detail === 1;
+      const mesh = new THREE.Mesh(buildPersonGeometry(detail, false, personal), createPersonMaterial(pose, detail, driver, leftOpen, personal));
       mesh.name = detail === 1 ? 'PeopleNear' : detail ? 'PeopleMiddle' : 'PeopleFar';
       mesh.count = 1; // one (degenerate) person until warm-up finishes, so the pipelines compile up front
       mesh.frustumCulled = false;
@@ -1161,7 +1237,7 @@ class PersonCrowd {
       const l = this.lods[0];
       if (this.driving !== !!driver) {
         this.driving = !!driver;
-        l.mesh.geometry = buildPersonGeometry(1, this.driving);
+        l.mesh.geometry = buildPersonGeometry(1, this.driving, this.player);
       }
       this.riding = !!riderHead;
       if (riderHead) l.driver.value.set(riderHead.x, riderHead.y, riderHead.z, 2);
@@ -1473,6 +1549,56 @@ class PersonRig {
     this.hold = 0; // Lamp: 1 holds an umbrella up in the right hand (solve)
   }
 
+  // Lamp: the player's look from the avatar creator (avatar-looks.js rigLook): seed (AVATAR_SEED to wear avatarLook),
+  // height scale, girth, body shape and hair, into the rig and the look vec4 at the end of its pose (any smile kept).
+  // `fit` has a short player (under 1) slide forward on a seat till their hands reach (fitReach, grip). A new height stands
+  // them up again (`placed`) so their feet start on the ground.
+  applyLook({ seed = 0, scale = 1, girth = 1, female = false, hair = 0.2, clearance = 0 }) {
+    const i = (STRIDE - 1) * 4;
+    this.seed = seed;
+    if (this.s !== scale) this.placed = false;
+    this.s = scale;
+    this.girth = girth;
+    this.female = female ? 1 : 0;
+    this.bind = BIND[this.female];
+    this.clearance = clearance;
+    this.fit = scale < 1;
+    const y = this.pose[i + 1];
+    this.pose[i] = seed;
+    this.pose[i + 1] = y - (y % 2) + this.female;
+    this.pose[i + 2] = girth;
+    this.pose[i + 3] = hair;
+  }
+
+  // Lamp: a held smile (0..1) on the face alone, in the upper bits of the look's info.y (the avatar preview)
+  showSmile(v) {
+    const i = (STRIDE - 1) * 4 + 1;
+    this.pose[i] = (this.pose[i] & 7) + 8 * Math.round(16 * Math.min(1, Math.max(0, v)));
+  }
+
+  // Lamp: a short player (`fit`) on a seat whose hands (world targets t0, t1) are out of their arms' reach slides
+  // forward (and up a little, on a cushion) by as much as the farther hand is short: the pelvis and chest are written
+  // again there, and the caller goes on from _pelvis / _chest
+  fitReach(t0, t1, pitchQ, chestQ, most = .22) {
+    if (!this.fit || this.s >= 1) return;
+    const reach = (UPPER_ARM + FOREARM + .07) * this.s * .985;
+    let short = 0;
+    _dir.set(0, 0, 0);
+    for (let i = 0; i < 2; i++) {
+      this.jointFrom(BONE.CHEST, LIMB.upperArm[i], chestQ, _chest, _shoulder);
+      _v.subVectors(i ? t1 : t0, _shoulder);
+      const d = _v.length() - reach;
+      if (d > 0) _dir.addScaledVector(_v, d / (_v.length() || 1));
+      short = Math.max(short, d);
+    }
+    if (short <= 0 || _dir.lengthSq() < 1e-10) return;
+    _dir.normalize().multiplyScalar(Math.min(most, short));
+    _dir.y = Math.min(.08, Math.max(0, _dir.y));
+    _pelvis.add(_dir);
+    this.writeBone(BONE.PELVIS, pitchQ, _pelvis);
+    this.writeBone(BONE.CHEST, chestQ, this.jointFrom(BONE.PELVIS, BONE.CHEST, pitchQ, _pelvis, _chest));
+  }
+
   // Lamp: dressed by the PERSON_STYLE flags (maize and blue, casual), kept beside the female bit in the pose's info
   setStyle(flags) {
     this.pose[(STRIDE - 1) * 4 + 1] = this.female + flags;
@@ -1545,6 +1671,11 @@ class PersonRig {
   }
 
   restPoint(foot, x, z, yaw, out) {
+    // The studio pose plants the feet a little wider and one shoe forward.
+    if (this.portraitPose) {
+      const d = foot.side * this.s;
+      return out.set(x + .123 * d, 0, z + .043 * d);
+    }
     const d = foot.side * GAIT.spread * this.s;
     return out.set(x + Math.cos(yaw) * d, 0, z - Math.sin(yaw) * d);
   }
@@ -2245,6 +2376,8 @@ class PersonRig {
     _wrist.copy(target).addScaledVector(_by, .07 * this.s);
     this.limb(LIMB.upperArm[i], LIMB.forearm[i], _shoulder, _wrist,
       UPPER_ARM * this.s, FOREARM * this.s, _pole, _fwd, SIDES[i] * ARM_BIND_ABDUCTION);
+    // (Lamp: a fitted player's hand stays at the end of their forearm where the grip is out of its reach)
+    if (this.fit) target = _target2.copy(target).add(_ankle).sub(_wrist);
     this.writeBone(LIMB.grip[i], _qa, target);
   }
 
@@ -2766,7 +2899,7 @@ class PersonRig {
       .multiply(qX(_q, chestLean + breathe + (pet ? (pet.target ? .93 : .75)*pet.kneel - .38*pet.brace : 0)))
       .multiply(qZ(_q, -0.8 * this.pelvisRoll));
     this.writeBone(BONE.CHEST, _qChest, this.jointFrom(BONE.PELVIS, BONE.CHEST, _qPelvis, _pelvis, _chest));
-    const look = Math.sin(this.time * 0.37 + this.seed) * 0.22 * idle * idle;
+    const look = this.portraitPose ? 0 : Math.sin(this.time * 0.37 + this.seed) * 0.22 * idle * idle;
     const headPitch = 0.015 * idle - 0.02 * run * (1 - this.back) - 0.16 * prepSquat - 0.04 * airB * clamp01(vyNorm) - 0.38 * landNorm;
     qY(_qa, yaw + this.headTurn + look + this.smile*this.glanceYaw)
       .multiply(qX(_q, headPitch + this.smile*.24 + (pet ? .22 + .17*pet.brace + (pet.target ? .31*pet.pat : 0) : 0)));
@@ -2815,7 +2948,7 @@ class PersonRig {
       }
 
       const jumpAbd = 0.14 + 0.2 * Math.sin(Math.PI * jumpProg) + (oppLead < 0 ? 0.08 * moveJump : 0);
-      const abduction0 = 0.095 + (this.girth - 1) * 0.35 + run * (0.06 + 0.03 * sprint) + this.back * run * 0.05
+      const abduction0 = 0.095 + (this.clearance || 0) + (this.girth - 1) * 0.35 + run * (0.06 + 0.03 * sprint) + this.back * run * 0.05
         + 0.1 * prepSquat + airB * jumpAbd + landNorm * 1.65;
       const abduction = lerp(lerp(abduction0, 0.16, hold), .244, lead)
         + (gesture ? (.66 + .34*Math.sin(this.time*14))*pet.wave - .12*pet.pat : 0);
@@ -2908,6 +3041,7 @@ class PersonRig {
     this.writeBone(BONE.PELVIS, _qPelvis, _pelvis);
     _qChest.copy(_qPelvis).multiply(qX(_q, 0.2));
     this.writeBone(BONE.CHEST, _qChest, this.jointFrom(BONE.PELVIS, BONE.CHEST, _qPelvis, _pelvis, _chest));
+    if (!mount) this.fitReach(toWorld(_hand0.set(gripHalf, bars.y, bars.z)), toWorld(_hand1.set(-gripHalf, bars.y, bars.z)), _qPelvis, _qChest, .1);
     _qa.copy(body).multiply(qX(_q, mount ? lerp(.13, -.12, mount.seated) : -.12));
     if (counterLean) _qa.multiply(qZ(_q, counterLean));
     this.jointFrom(BONE.CHEST, BONE.HEAD, _qChest, _chest, _v);
@@ -2974,6 +3108,7 @@ class PersonRig {
     this.writeBone(BONE.PELVIS, _qPelvis, _pelvis);
     _qChest.copy(_qPelvis).multiply(qY(_q, twist)).multiply(qX(_q2, 0.06));
     this.writeBone(BONE.CHEST, _qChest, this.jointFrom(BONE.PELVIS, BONE.CHEST, _qPelvis, _pelvis, _chest));
+    this.fitReach(toWorld(_hand0.copy(hands[0])), toWorld(_hand1.copy(hands[1])), _qPelvis, _qChest, .16);
     _qa.copy(_qRoot).multiply(qY(_q, twist * 0.4));
     this.jointFrom(BONE.CHEST, BONE.HEAD, _qChest, _chest, _v);
     this.writeBone(BONE.HEAD, _qa, _v);
@@ -3038,6 +3173,11 @@ class PersonRig {
     this.writeBone(BONE.PELVIS, _qPelvis, _pelvis);
     _qChest.copy(_qPelvis).multiply(qX(_q, bend));
     this.writeBone(BONE.CHEST, _qChest, this.jointFrom(BONE.PELVIS, BONE.CHEST, _qPelvis, _pelvis, _chest));
+    if (p.grip && !p.standing && !mount) {
+      const h0 = p.hands?.[0], h1 = p.hands?.[1];
+      this.fitReach(toWorld(h0 ? _hand0.fromArray(h0) : _hand0.set(p.hand[0], p.hand[1], p.hand[2])),
+        toWorld(h1 ? _hand1.fromArray(h1) : _hand1.set(-p.hand[0], p.hand[1], p.hand[2])), _qPelvis, _qChest);
+    }
     // the head up, looking down the road however far the rider leans
     _qa.copy(_qRoot).multiply(qX(_q, Math.max(-0.1, lean * 0.25 - 0.08)));
     // (Lamp: `head` [turn, nod] looks somewhere of its own: the people in the shops, shop-interiors.js)
@@ -3101,6 +3241,10 @@ class PersonRig {
   }
 }
 const _seatKnee = new THREE.Vector3();
+const _target2 = new THREE.Vector3();
+const _hand0 = new THREE.Vector3();
+const _hand1 = new THREE.Vector3();
 
 
-export { STYLE as PERSON_STYLE, BONE as PERSON_BONES, buildPersonGeometry, createPersonMaterial, PersonCrowd, PersonRig, PEDESTRIAN_DIVE_DURATION };
+export { STYLE as PERSON_STYLE, BONE as PERSON_BONES, buildPersonGeometry, createPersonMaterial, PersonCrowd, PersonRig, PEDESTRIAN_DIVE_DURATION,
+  AVATAR_SEED, AVATAR_FACE_SEED, avatarLook, setAvatarLook };

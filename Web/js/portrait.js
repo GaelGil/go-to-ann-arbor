@@ -21,15 +21,17 @@ const full = mirror(arc);
 const simple = mirror([0, .17, .38, .60, .83, 1.09, 1.45, 1.86, 2.30, 2.74]);
 const middle = [1752, 1712, 1682, 1651, 1636, 1626, 1605, 1587, 1574, 1551, 1531, 1511, 1497];
 
-function shape(profile, y, female, angles) {
+function shape(profile, y, female, angles, personal = false) {
   const [h, rx, rz, back, center] = profile;
   return angles.map(a => {
     const c = Math.cos(a), s = Math.sin(a);
     // A flatter plane across the mandible, the rami rising to the ears.
     const angle = spot(Math.abs(a) - 1.09, y - 1542, .43, 24);
     const jaw = smoothUnderJaw(y, c);
-    const X = -rx * s * 1000 - s * angle * (female ? 2 : 6);
-    const Y = h * 1000 + jaw * (female ? .84 : 1);
+    const X = -rx * s * 1000 - s * angle * (personal ? 1.3 : female ? 2 : 6);
+    const Y = h * 1000 + (personal
+      ? Math.max(0, 1558 - y) * (.035 + .49 * sat((1 - c) / 1.3))
+      : jaw * (female ? .84 : 1));
     let Z = (center + c * (c > 0 ? rz : back)) * 1000;
     if (c > 0) {
       const x = Math.abs(X) / (female ? .94 : 1);
@@ -88,17 +90,52 @@ function ear(side, rx, ry, depth, female) {
   return out;
 }
 
-export function sculptHead(builder, part, bone, head, section, close) {
+const denser = rows => rows.flatMap((p, i) => i ? [(p + rows[i-1]) * .5, p] : [p]);
+const playerArcs = mirror(denser(arc)), playerRows = denser(elevations);
+
+// Interpolate the player silhouette through the profile samples so adding
+// more rings at portrait distances also takes out the horizontal facets.
+export function roundHead(table, y) {
+  if (y >= table[0][0]) return table[0];
+  const i = table.findLastIndex(row => row[0] >= y);
+  if (i >= table.length - 1) return table[i];
+  const a = table[Math.max(0, i-1)], b = table[i], c = table[i+1], d = table[Math.min(table.length-1, i+2)];
+  const span = b[0] - c[0], t = (b[0] - y) / span;
+  return b.map((v, k) => {
+    const u = (c[k] - a[k]) * span / (a[0] - c[0]);
+    const w = (d[k] - b[k]) * span / (b[0] - d[0]);
+    return v + t * ((c[k] - v) * t * (3 - 2 * t) + (1 - t) * ((1 - t) * u - t * w));
+  });
+}
+
+export function sculptHead(builder, part, bone, head, section, close, personal = false) {
   const skin = [bone, bone, 0];
-  const angles = close ? full : simple;
-  const rows = (close ? elevations : middle).map(y => {
-    const m = section(head.m, y / 1000);
+  const angles = personal ? playerArcs : close ? full : simple;
+  const rows = (personal ? playerRows : close ? elevations : middle).map(y => {
+    const m = (personal ? roundHead : section)(head.m, y / 1000);
     const i = Math.min(head.m.length - 2, head.m.findLastIndex(s => s[0] >= y / 1000));
     const t = (head.m[i][0] - m[0]) / (head.m[i][0] - head.m[i + 1][0]);
     const f = section(head.f, head.f[i][0] * (1 - t) + head.f[i + 1][0] * t);
-    const pts = shape(m, y, false, angles);
+    const pts = shape(m, y, false, angles, personal);
     return { pts, ptsF: shape(f, y, true, angles), ptsH: pts.map(variant), skin };
   });
+  if (personal) {
+    // Round the underside of the chin into the jaw. Leave the denser landmarks
+    // around the eyes, lips and nose at their exact texture coordinates.
+    for (let pass = 0; pass < 4; ++pass) {
+      const original = rows.map(r => r.pts);
+      for (let j = 1; j < rows.length; j++) {
+        const pts = original[j], n = pts.length;
+        rows[j].pts = pts.map((p, i) => {
+          const t = sat((1.573 - p.y) * 36) * (.74 - sat((p.z - .05) * 36) * .54);
+          if (!t) return p;
+          const mean = new THREE.Vector3().add(pts[(i+n-1)%n]).add(pts[(i+1)%n]).add(original[j-1][i])
+            .add((original[j+1] || pts)[i]).multiplyScalar(.25);
+          return p.clone().lerp(mean, t);
+        });
+      }
+    }
+  }
   builder.loft(rows, part, { capStart: true, capEnd: true });
   if (!close) return;
   for (const side of [-1, 1]) {
@@ -212,7 +249,8 @@ export function portrait(q, skin, hair, traits, dx, dy, smile = float(0)) {
   const tint = mix(vec3(1, .85, .73), vec3(.82, .93, 1), traits.y);
   const eye = tint.mul(ink.a).mul(smoothstep(.04, .47, skin.r).mul(.41).add(.55));
   const lit = skin.mul(warm).mul(ink.r.mul(255 / 185)).add(eye);
-  const face = mix(lit, hair.mul(.65), ink.b.mul(beard));
+  // (a beard of more than 1, the avatar creator's: the jaw's stubble filled in to a full beard)
+  const face = mix(lit, hair.mul(.65), ink.b.mul(beard).min(1));
   const ear = smoothstep(.082, .09, abs(q.x)).mul(smoothstep(1.633, 1.647, q.y).oneMinus());
   const neck = mix(skin, skin.mul(vec3(.88, .60, .54)), ear);
   return mix(neck, face, front);

@@ -1166,6 +1166,24 @@ other drives. Rebuild with `Assets/Tools/build-airport-district.py` and check wi
   48 frames a second out by the river. The same cost. The 21:9, 4:3 and 9:16 shapes were laid out from the style
   rules: Lamp's shaped preview shows only the open window for a game, so they haven't been seen on screen.
 
+## Avatar editor
+
+Select the person icon in the top toolbar to pause the city and edit your character. Drag to turn, pinch or scroll to zoom,
+and use Portrait or Full body to reframe. Age suggests a height and an amount of gray hair until you adjust either one.
+The Details tab changes individual features. Undo and redo work across tabs. Escape or Cancel discards the draft.
+Pick a name and choose **Save avatar** to wear the look in every travel mode. **Avatars** opens the family picker.
+Choose **New avatar** for another player. With multiple saves, the picker opens first. Select a portrait to preview it,
+then choose **Play as** to switch or **Edit** to change that character. Closing the picker keeps the last active player.
+Names and looks live in this browser, so a family can share one game without accounts. Older saves appear as Player 1.
+
+- `Web/js/avatar-looks.js` defines the choices, ranges and saved IDs. Keep IDs stable for older saves.
+- `avatar-editor.js` manages the draft. `avatar-preview.js` draws the same player rig with studio lights through the game renderer.
+  The picker renders one missing portrait per frame and keeps the thumbnails in memory.
+  On the phone tier it reuses the city’s depth target. The city resumes in the same camera and travel mode.
+- `avatar-shape.js` fits the head, hair and clothing in the bind pose. `avatar-skin.js` paints the facial features onto a shared tile.
+  `avatar-accessories.js` attaches pieces to the head. `controllers.js` applies a saved look to the walking, riding and paddling rigs.
+- Run `node Assets/Tools/check-avatar.mjs` to check save compatibility, geometry, shader reuse, foot placement and grip alignment.
+
 ## Sledding
 
 When there is snow on the ground, choose **Teleport → Sledding**, click a blue sled on the map, or walk up to the sled at the top of a hill and press F. Try Sugarbush Park for a short ride or Huron Hills for a long one. You can also start at Hunt Park, Wurster Park, Buhr Park, Veterans Memorial Park and Leslie Park. Green pines mark hikes year round.

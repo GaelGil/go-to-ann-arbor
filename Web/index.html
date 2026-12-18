@@ -143,6 +143,7 @@
       <symbol id="i-sniff" viewBox="0 0 24 24"><path d="M4.5 13c0-3.3 15-3.3 15 0 0 2.6-5.1 7.5-7.5 7.5S4.5 15.6 4.5 13ZM8.5 14l1.5 1m5.5-1-1.5 1M12 7c-2-2 2-3 0-5M6.5 8c0-2-3-1.5-3-4m14 4c0-2 3-1.5 3-4"/></symbol>
       <symbol id="i-tow" viewBox="0 0 24 24"><path d="M2.5 8h11v7h-11zM13.5 13.5h8M21.5 11.5v4"/><circle cx="8" cy="17" r="2.2"/></symbol>
       <symbol id="i-siren" viewBox="0 0 24 24"><path d="M7 17v-5a5 5 0 0 1 10 0v5"/><path d="M5 17h14v3H5z"/><path d="M12 2.5v2.2M4.2 5.7l1.6 1.6M19.8 5.7l-1.6 1.6M2.5 12h1.8M19.7 12h1.8"/></symbol>
+      <symbol id="i-avatar" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.6"/><path d="M4.8 20.2c.7-3.9 3.6-6.3 7.2-6.3s6.5 2.4 7.2 6.3"/></symbol>
       <symbol id="i-reset" viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9"/><path d="M4.5 4.5V9H9"/></symbol>
       <symbol id="i-record" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.2"/><circle cx="12" cy="12" r="4.4" fill="currentColor" stroke="none"/></symbol>
       <symbol id="i-sled" viewBox="0 0 24 24"><path d="m2 13 14.5 6.2a3.7 3.7 0 0 0 4-6M4 9l12.5 5.3M8 11l-1.7 3.8M14 13.5l-1.7 3.8M15 13.5 19.4 8"/></symbol>
@@ -390,8 +391,94 @@
       <button id="btn-toggle-hud" class="tool-btn icon-only" type="button" title="Clean view: hide the HUD [H]" aria-label="Hide HUD" aria-pressed="false">
         <svg class="icon icon-hide" aria-hidden="true"><use href="#i-eye"/></svg><svg class="icon icon-show" aria-hidden="true"><use href="#i-eye-off"/></svg>
       </button>
+      <button id="btn-avatar" class="tool-btn icon-only" type="button" aria-haspopup="dialog" aria-controls="avatar-editor" title="Customize avatar" aria-label="Avatar">
+        <svg class="icon" aria-hidden="true"><use href="#i-avatar"/></svg>
+      </button>
     </div>
   </div>
+
+  <!-- The avatar is drawn in the game's canvas behind this modal. -->
+  <dialog id="avatar-editor" aria-label="Avatar editor">
+    <div id="av-stage">
+      <div id="av-viewport" aria-label="Avatar preview. Drag to rotate, scroll or pinch to zoom." role="img"></div>
+      <div class="av-camera" aria-label="Preview controls" role="group">
+        <button type="button" id="av-left" title="Turn left" aria-label="Turn left"><svg class="icon" aria-hidden="true"><use href="#i-chevron-left"/></svg></button>
+        <div class="av-view">
+          <button type="button" id="av-portrait" aria-pressed="true">Portrait</button>
+          <button type="button" id="av-full" aria-pressed="false">Full body</button>
+        </div>
+        <button type="button" id="av-right" title="Turn right" aria-label="Turn right"><svg class="icon" aria-hidden="true"><use href="#i-chevron-right"/></svg></button>
+      </div>
+      <div class="av-zoom">
+        <button type="button" id="av-in" title="Zoom in" aria-label="Zoom in"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
+        <button type="button" id="av-out" title="Zoom out" aria-label="Zoom out"><svg class="icon" aria-hidden="true"><use href="#i-minus"/></svg></button>
+      </div>
+    </div>
+    <section id="av-sheet">
+      <div id="av-customize">
+        <header>
+          <label id="av-title" title="Name your avatar">
+            <input id="av-name" type="text" maxlength="24" aria-label="Avatar name" placeholder="Your name" autocomplete="off" spellcheck="false" enterkeyhint="done">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5.5 4 4M4 20l4.5-1L20 7.5a2.83 2.83 0 0 0-4-4L4.5 15 4 20Z"/></svg>
+          </label>
+          <button type="button" id="av-avatars" title="Choose or add an avatar">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.75"/><path d="M2 20v-1a7 5 0 0 1 14 0v1M16 4.5a3.75 3.75 0 0 1 0 7.1M18 14.6c2.5.8 4 2.2 4 4.4v1"/></svg>Avatars
+          </button>
+          <button type="button" id="av-undo" title="Undo" aria-label="Undo" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4 3.5 9.5 9 15M4 9.5h10.5a5.2 5.2 0 0 1 0 10.4H11"/></svg></button>
+          <button type="button" id="av-redo" title="Redo" aria-label="Redo" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4 20.5 9.5 15 15M20 9.5H9.5a5.2 5.2 0 0 0 0 10.4H13"/></svg></button>
+        </header>
+        <div id="av-tabs" role="tablist" aria-label="Edit your appearance">
+          <button type="button" id="av-face" role="tab" aria-controls="av-face-panel" autofocus>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v3c0 5 5.4 9 8 9s8-4 8-9v-3a8 8 0 0 0-16 0Z"/><path d="M8.6 11.4v.8m6.8-.8v.8m-6 4c1.5 1.2 3.7 1.2 5.2 0"/></svg>Face
+          </button>
+          <button type="button" id="av-details" role="tab" aria-controls="av-details-panel">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h2m6 0h10M3 12h10m6 0h2M3 18h4m6 0h8"/><circle cx="8" cy="6" r="2.5"/><circle cx="16" cy="12" r="2.5"/><circle cx="10" cy="18" r="2.5"/></svg>Details
+          </button>
+          <button type="button" id="av-hair" role="tab" aria-controls="av-hair-panel">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 18.7C2.8 15.5 2.1 12 3 8c1.2-4.7 6.3-6.7 10.8-5.3 5-.1 8.5 5 7.3 11.2L19 18.7l-.6-5.2c-.1-2.3-2.2-3.3-3.6-5.9-2 3.6-7.4 3.5-8.9 6.4L5 18.7Zm6-13.3c-2 .2-4.6 1.8-4.9 4.2"/></svg>Hair
+          </button>
+          <button type="button" id="av-body" role="tab" aria-controls="av-body-panel">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="4.6" r="2.6"/><path d="M2.6 8.2c2.8.6 6 .8 9.4.8s6.6-.2 9.4-.8M8 9l1.6 4.9L7.5 22M16 9l-1.6 4.9 2.1 8.1M10.3 22l1.7-5.8 1.7 5.8"/></svg>Body
+          </button>
+          <button type="button" id="av-style" role="tab" aria-controls="av-style-panel">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m8.5 3.5-6.8 3 1.7 5 3-1v10h11.2v-10l3 1 1.7-5-6.8-3a3.5 3.5 0 0 1-7 0Z"/></svg>Style
+          </button>
+        </div>
+        <div id="av-panels"></div>
+        <footer>
+          <button type="button" id="av-cancel">Cancel</button>
+          <button type="button" id="av-save"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4.5 12 5 5 10-10"/></svg>Save avatar</button>
+        </footer>
+      </div>
+      <section id="av-library" aria-label="Your avatars" hidden>
+        <div class="av-heading">
+          <div><h2>Your avatars</h2><p id="av-location">Saved in this browser</p></div>
+          <button type="button" id="av-close" aria-label="Close avatar picker">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M6 18 18 6"/></svg>
+          </button>
+        </div>
+        <div id="av-grid" role="group" aria-label="Choose an avatar">
+          <button type="button" id="av-new"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>New avatar</button>
+        </div>
+        <footer id="av-actions">
+          <button type="button" id="av-remove" title="Delete avatar" aria-label="Delete avatar">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5.5 6l1 14a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1l1-14M10 10v7m4-7v7"/></svg>
+          </button>
+          <button type="button" id="av-edit">Edit</button>
+          <button type="button" id="av-play"><span></span><svg class="icon" aria-hidden="true"><use href="#i-chevron-right"/></svg></button>
+        </footer>
+      </section>
+    </section>
+    <div id="av-confirm" hidden>
+      <section role="alertdialog" aria-modal="true" aria-labelledby="av-question" aria-describedby="av-explain">
+        <h2 id="av-question"></h2>
+        <p id="av-explain"></p>
+        <button type="button" id="av-accept"></button>
+        <button type="button" id="av-discard">Discard changes</button>
+        <button type="button" id="av-back">Cancel</button>
+      </section>
+    </div>
+  </dialog>
 
   <!-- Reset: everything back where a first play starts -->
   <div id="reset-popover" class="popover" popover data-side="below" data-anchor="hud-toolbar" aria-label="Reset game">

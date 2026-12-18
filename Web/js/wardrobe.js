@@ -29,20 +29,54 @@ function fibers() {
 
 // q.xy runs around the scalp and down each meridian, continuing down
 // the longer locks. Taper the lift and value at the crown and roots.
-export function hairSurface(q, tint, skin, style, long, dx, dy, height) {
+export function hairSurface(q, tint, skin, style, long, dx, dy, height, gray = null) {
   const curl = sin(q.y.mul(6).add(style.y.mul(6))).mul(style.x).mul(.046);
   const flow = q.y.mul(.45).add(curl).mul(long.oneMinus());
   const scale = vec2(3, mix(.9, 1.75, long));
-  const st = q.xy.mul(scale).add(vec2(style.y.add(flow), style.x));
-  const fibersRG = texture(fibers(), st).grad(dx.xy.mul(scale), dy.xy.mul(scale)).rg.toVar();
+  let st = q.xy.mul(scale).add(vec2(style.y.add(flow), style.x));
+  const own = gray ? step(0, gray) : null;
+  if (own) {
+    const down = q.y.mul(scale.y).add(long.mul(.9));
+    const wave = q.x.mul(25.133);
+    const kink = sin(down.mul(7).add(wave)).mul(style.x).mul(.039);
+    // Comb outwards from the part. Tighter curls turn back on themselves.
+    const lock = q.x.mul(4).add(style.y).add(kink).add(smoothstep(0, .97, down).mul(.16));
+    const turn = smoothstep(1.28, 1.92, style.x);
+    const ring = sin(wave.mul(4).add(down.mul(14))).add(down.mul(32));
+    st = mix(st, vec2(lock.add(sin(ring).mul(.06).mul(turn)), down), own);
+  }
+  const yarn = texture(fibers(), st).grad(dx.xy.mul(scale), dy.xy.mul(scale)).toVar();
+  let fibersRG = yarn.rg;
+  if (own) {
+    // The wool channel is less directional, including at the clipper line.
+    const cropped = smoothstep(.05, .1, style.z).oneMinus();
+    const tight = max(cropped, smoothstep(1.04, 1.82, style.x));
+    fibersRG = mix(yarn.rg, vec2(yarn.a.sub(.5).mul(1.48).add(.5), yarn.a), own.mul(tight)).toVar();
+  }
   const ends = smoothstep(.83, 1, q.y);
   const lift = smoothstep(.05, .34, q.y).mul(ends.oneMinus().mul(.6).add(.4));
   height.assign(fibersRG.y.sub(.5).mul(.0026).mul(lift));
-  const high = fibersRG.x.mul(1.78).add(.19);
-  const dark = mix(.65, 1.2, lift);
+  const high = own ? mix(fibersRG.x.mul(1.78).add(.19), fibersRG.x.mul(1.43).add(.316), own) : fibersRG.x.mul(1.78).add(.19);
+  let dark = mix(.65, 1.2, lift);
+  if (own) dark = mix(dark, smoothstep(.0, .35, q.y.add(long)).mul(.37).add(.62), own);
+  // Individual lighter strands, first around the temples.
+  if (gray) {
+    const amount = max(0, gray);
+    const at = amount.add(q.y.mul(.085).mul(long.oneMinus())).sub(fibersRG.x);
+    const white = smoothstep(-.05, .39, at).mul(smoothstep(.0, .54, amount));
+    tint = mix(tint, vec3(.64, .61, .57), mix(amount.pow(1.6), white, .24));
+  }
   const base = tint.add(vec3(.006, .005, .004)).mul(high.mul(high).mul(dark));
   const fade = smoothstep(.87, 1.04, q.y.add(fibersRG.x.sub(.5).mul(.13)));
-  return mix(base, skin.mul(.67), fade.mul(long.oneMinus()).mul(style.z.oneMinus()));
+  let blend = fade.mul(long.oneMinus()).mul(style.z.oneMinus());
+  if (own) {
+    const clip = smoothstep(.05, .08, style.z).oneMinus();
+    const stubble = smoothstep(.023, .036, style.z).oneMinus();
+    const temples = smoothstep(1.643, 1.708, q.z.add(yarn.a.sub(.5).mul(.032))).oneMinus();
+    const trim = mix(temples.mul(.975), yarn.a.mul(.66), stubble);
+    blend = max(blend.mul(own.mul(smoothstep(.51, .6, style.z)).oneMinus()), trim.mul(clip).mul(own));
+  }
+  return mix(base, skin.mul(own ? own.mul(.24).add(.67) : .67), blend);
 }
 
 // Keep thin stitching under a pixel, including its normal relief.
@@ -75,11 +109,12 @@ function quilting(line, pixel, strength, height) {
 // per-actor flags (hood, quilted shell, team colours, backpack).
 const campusTrim = cloth => mix(color(0xffc324), color(0x0d2647), step(.25, cloth.r));
 const edgeShade = d => smoothstep(0, .019, abs(d)).oneMinus();
-export function jacket(q, cloth, shirt, under, tailored, cut, dx, dy, px, height) {
+export function jacket(q, cloth, shirt, under, tailored, cut, dx, dy, px, height, personal = false) {
   const fabric = weave(plane(q), plane(dx), plane(dy));
   const x = abs(q.x), y = q.y, front = smoothstep(.015, .062, q.z);
   const back = smoothstep(.02, .053, q.z.negate());
-  const torso = smoothstep(.936, .944, y).mul(smoothstep(1.485, 1.497, y).oneMinus());
+  const neck = personal ? smoothstep(1.490, 1.499, y.sub(x.mul(.16)).add(front.mul(.004))) : smoothstep(1.485, 1.497, y);
+  const torso = smoothstep(.936, .944, y).mul(neck.oneMinus());
   const exposed = smoothstep(1.46, 1.5, y);
   const shoulder = y.sub(1.38).add(x.mul(.21)).add(back.mul(.032));
   const panel = smoothstep(.002, .008, shoulder);
@@ -90,7 +125,10 @@ export function jacket(q, cloth, shirt, under, tailored, cut, dx, dy, px, height
   const puff = quilting(y.add(x.mul(.042)).add(fabric.y.mul(.003)), px, storm, height);
 
   const zip = seam(x, .0064, px).mul(front).mul(tailored.oneMinus());
-  const teeth = seam(x, .0017, px).mul(zip);
+  // Resolve individual teeth in a portrait, fading back to a single fine seam at distance.
+  const detail = personal ? smoothstep(.0006, .002, px).oneMinus() : null;
+  const rail = seam(x, .0017, px).mul(zip);
+  const teeth = personal ? rail.mul(sin(y.mul(1660).add(q.x.mul(1100))).mul(detail).mul(.29).add(.71)) : rail;
   const piping = seam(x.sub(.011), .0014, px).mul(front);
   const opening = max(0, y.sub(1.24).mul(.46));
   const notch = x.sub(opening);
@@ -123,13 +161,20 @@ export function jacket(q, cloth, shirt, under, tailored, cut, dx, dy, px, height
     .sub(pocket.mul(.093)).max(.14);
   const shell = cloth.mul(shade.mul(yoke).mul(puff)).toVar();
   const metal = mix(color(0x413d35), color(0xc2b9a8), teeth);
-  const slider = seam(x, .006, px).mul(seam(y.sub(1.429), .016, px)).mul(zip);
+  let slider = seam(x, .006, px).mul(seam(y.sub(1.429), .016, px)).mul(zip);
+  if (personal) {
+    const pull = seam(x, .003, px).mul(seam(y.sub(1.424), .007, px));
+    slider = slider.mul(pull.mul(.85).oneMinus()).mul(.82);
+  }
   const trim = seam(shoulder, .0075, px).max(seam(y.sub(.963), .0045, px))
     .mul(cut.z).mul(zip.oneMinus());
   shell.assign(mix(shell, metal, slider.max(buttons).max(teeth.mul(.47))));
   shell.assign(mix(shell, campusTrim(cloth), trim));
   shell.assign(mix(shell, shirt.mul(fabric.y.mul(.36).add(.81)), bib));
-  const shadeNeck = smoothstep(1.465, 1.56, y).mul(.4).add(.44);
+  const shadeNeck = personal
+    ? smoothstep(1.49, 1.535, y).mul(.29).add(.39)
+      .mul(smoothstep(.005, .049, x).mul(.36).add(.64))
+    : smoothstep(1.465, 1.56, y).mul(.4).add(.44);
   const below = mix(.73, 1, smoothstep(.85, .94, y).oneMinus()).add(fabric.x.mul(.36));
   const body = under.mul(mix(below, shadeNeck, exposed));
   return mix(body, shell, torso);

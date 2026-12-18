@@ -63,6 +63,7 @@ import { HookGame } from './hook-game.js';
 import { Sledding } from './sledding.js';
 import { GamepadControls } from './gamepad-controls.js';
 import { CameraSystem, nextFollowCamera } from './cameras.js';
+import { createAvatarEditor } from './avatar-editor.js';
 import { LightingSystem, sunTimes } from './lighting.js';
 import { createKnockdowns } from './knockdowns.js';
 import { trunkRadius } from './tree-contact.js';
@@ -3523,11 +3524,24 @@ async function initApp() {
     cleanViewOnTouch();
   }
 
+  const avatarCreator = createAvatarEditor({
+    renderer, controllerManager, showNotice,
+    phoneTarget: TIER.name === 'phone' ? scenePass.renderTarget : null,
+    onActive(open) {
+      controllerManager.resetInput();
+      controllerManager.keysSuspended = open || mapSystem.isFullMapOpen;
+      touchControls.setEnabled(!controllerManager.keysSuspended);
+      gamepadControls.setEnabled(!controllerManager.keysSuspended);
+      hornKey = false;
+      horn.cancel();
+    }
+  });
+
   // Global keyboard shortcuts for modes (1-5), getting in and out (F), cameras (V, 6, 8, 9, 0), and HUD (H)
   window.addEventListener('keydown', (e) => {
     // (with the full map over the city its keys are the map's; a held key's repeats and Cmd, Ctrl or Option with a key
     // are left alone, so holding V doesn't race through the cameras or Cmd+1 change vehicle)
-    if (isTypingInField(e) || mapSystem.isFullMapOpen || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (isTypingInField(e) || mapSystem.isFullMapOpen || avatarCreator.open || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
     switch (e.code) {
       case 'Digit1':
         travelBy('person');
@@ -4021,6 +4035,11 @@ async function initApp() {
     const rawDt = frameAt ? (profAt - frameAt) / 1000 : f.dt;
     frameAt = profAt;
     const dt = Math.min(Math.max(f.dt, 0.001), 0.05);
+    // The studio occupies the same renderer and freezes the city in place, even mid-jump.
+    if (warmedUp && avatarCreator.open) {
+      avatarCreator.draw(dt);
+      return;
+    }
     elapsed += dt;
     tickNotice(dt);
     tickTowHold(dt);
@@ -4614,6 +4633,7 @@ async function initApp() {
     // (the sound too: the next run makes its own, and this one's left playing would layer under it, frozen, a voice
     // more each run, until the browser runs out and the sound cuts out)
     dispose() {
+      avatarCreator.dispose();
       opening?.draws.dispose();
       controllerManager._dashboard?.mirrors.rear?.target.dispose();
       refreshSledding = null;

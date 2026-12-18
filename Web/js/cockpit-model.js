@@ -138,10 +138,6 @@ function wheelRim(l, art, fine) {
   }
   const path = Array.from({ length: n + 1 }, (_, i) => section(i * TAU / n, fat));
   a.skin(path, 0x24262b, { rough: .55, metal: 0, kind: TRIM.RIM }, true, true);
-  if (l.low) {
-    a.skin([section(Math.PI / 2 - .052, fat + .001), section(Math.PI / 2 + .052, fat + .001)],
-      0xfec746, leather, true, true);
-  }
   // Interrupted thread just inside the grip. Preserve
   // the flatted bottom and the swelling at each palm.
   if (fine) {

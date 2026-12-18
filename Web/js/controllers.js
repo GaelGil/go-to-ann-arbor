@@ -39,7 +39,9 @@ import {
   MAIN_ROTOR,
   TAIL_ROTOR
 } from './helicopter.js';
-import { PersonCrowd, PersonRig, PEDESTRIAN_DIVE_DURATION, PERSON_BONES } from './pedestrians.js';
+import { PersonCrowd, PersonRig, PEDESTRIAN_DIVE_DURATION, PERSON_BONES, setAvatarLook } from './pedestrians.js';
+import { PLAYER_LOOK, rigLook, resolveLook, isCustom } from './avatar-looks.js';
+import { makeAccessories, wear, place as placeAccessories, hideAccessories, setTints } from './avatar-accessories.js';
 import { HEADLIGHTS, createVehicleHeadlight, placeVehicleHeadlight } from './vehicle-lights.js';
 import { SPECIALS, SPECIAL_HANDLING, SPECIAL_REVERSE, createSpecialEntity, stepSpecial, liftAction, liftStep, reseatLift, bladeShove, specialsToPrepare } from './special-vehicles.js';
 import { bryantParkLawn } from './landmarks.js';
@@ -289,8 +291,8 @@ const TRAIN_STEP_DOWN = 3;
 const CHUTE_HEIGHT = 7;
 // The helicopter's ceiling: high enough for a long skydive (about half a minute of free fall); audio-sources.js has it too
 const HELI_CEILING = 1500;
-// The player as they look on foot, on the bike and in the kayak alike (pedestrians.js: the seed dresses them)
-const PLAYER_LOOK = { seed: 4.2, scale: 1.0, girth: 1.02, hair: 0.18 };
+// The player as they look on foot, on the bike and in the kayak alike: PLAYER_LOOK (avatar-looks.js; pedestrians.js
+// hashes their clothes from its seed) till the avatar creator dresses them (applyAvatar)
 
 // White wireless earbuds in the player's ears while their music plays (radio.js): in the head bone's space (+Y up the
 // head, +Z the face, PersonRig.headPosition), a glossy bud in each ear with its short stem hanging down toward the jaw
@@ -1047,7 +1049,7 @@ class ThirdPersonControllerManager {
     root.name = 'PlayerPerson';
 
     // One skinned person, posed in world space every frame by its rig (walk, run, turn, jump)
-    const crowd = new PersonCrowd(2, { farDistance: Infinity });
+    const crowd = new PersonCrowd(2, { farDistance: Infinity, player: true });
     crowd.meshes.forEach((m) => this.scene.add(m));
     const rig = new PersonRig({ ...PLAYER_LOOK, armSwing: 1.0 });
     rig.soleFloor = (x, z) => this.personFloor(x, z, true);
@@ -1071,6 +1073,7 @@ class ThirdPersonControllerManager {
       crowd,
       rig,
       earbuds: makeEarbuds(this.scene, 'person'),
+      avatar: makeAccessories(this.scene, 'person', EARBUD_RUN),
       position: new THREE.Vector3(-30.2, TOWN_BOUNDS.sidewalkHeight, SPAWN_Z + 12),
       prevX: -30.2,
       prevZ: SPAWN_Z + 12,
@@ -1741,7 +1744,7 @@ class ThirdPersonControllerManager {
 
     // Skinned rider (see pedestrians.js), posed every frame with its hands on the grips and feet on the pedals; the
     // helmet rides on its head
-    const riderCrowd = new PersonCrowd(1, { farDistance: Infinity });
+    const riderCrowd = new PersonCrowd(1, { farDistance: Infinity, player: true });
     riderCrowd.meshes.forEach((m) => this.scene.add(m));
     const riderRig = new PersonRig(PLAYER_LOOK); // the player themselves, as dressed on foot
     const helmet = new THREE.Mesh(buildHelmetGeometry('bike'), createMotoMaterial(0xe6ecee));
@@ -1776,6 +1779,7 @@ class ThirdPersonControllerManager {
       riderRig,
       helmet,
       earbuds: makeEarbuds(this.scene, 'cyclist'),
+      avatar: makeAccessories(this.scene, 'cyclist', EARBUD_RUN),
       headLight,
       position: new THREE.Vector3(-18.2, 0.0, SPAWN_Z - 8),
       heading: Math.PI,
@@ -2101,7 +2105,7 @@ class ThirdPersonControllerManager {
     tiltPivot.add(pedalBoat);
 
     // The paddler (see pedestrians.js), sitting in the cockpit with their hands on the shaft
-    const paddlerCrowd = new PersonCrowd(1, { farDistance: Infinity });
+    const paddlerCrowd = new PersonCrowd(1, { farDistance: Infinity, player: true });
     paddlerCrowd.meshes.forEach((m) => this.scene.add(m));
     const paddlerRig = new PersonRig(PLAYER_LOOK);
 
@@ -2137,6 +2141,7 @@ class ThirdPersonControllerManager {
       paddlerCrowd,
       paddlerRig,
       earbuds: makeEarbuds(this.scene, 'kayak'),
+      avatar: makeAccessories(this.scene, 'kayak', EARBUD_RUN),
       seat: new THREE.Vector3(0, 0.02, -0.14),
       hands: [new THREE.Vector3(), new THREE.Vector3()],
       twist: 0,
@@ -3538,6 +3543,29 @@ class ThirdPersonControllerManager {
   // Pose the skinned characters once every entity has moved: the pedestrian's rig walks (or runs, turns, jumps) it to
   // where it now is, planting its feet on the ground; the cyclist sits on the bike, hands on the grips, feet on the
   // pedals, helmet on its head
+  // Lamp: dress the player in a look from the avatar creator (avatar-looks.js; null for Default): every rig of theirs
+  // (on foot, in a car and in Dog Mode alike, on the bike, in the kayak) takes its height, build, shape and hair and
+  // the customized seed, the person material's avatar uniforms its colours and cuts (pedestrians.js setAvatarLook),
+  // and each rig's set of head pieces what's worn (avatar-accessories.js). On an edit only, never per frame.
+  applyAvatar(look) {
+    const r = resolveLook(look, this._avatarLook ??= {});
+    if (look) {
+      setAvatarLook(r);
+      setTints(r.accent, r.hair, r.look.gray);
+    }
+    const rl = rigLook(look);
+    const custom = isCustom(look);
+    const p = this.entities.person, b = this.entities.cyclist, k = this.entities.kayak;
+    for (const [rig, set] of [[p?.rig, p?.avatar], [b?.riderRig, b?.avatar], [k?.paddlerRig, k?.avatar]]) {
+      if (!rig) continue;
+      rig.applyLook(rl);
+      if (set) wear(set, custom ? r : { headwear: 'none', hairAddOn: 'none', eyewear: 'none' });
+    }
+    // a parked bike or kayak with the player's figure still on it is drawn again in the new look
+    if (b) b._posedX = NaN;
+    this.avatarLook = custom ? look : null;
+  }
+
   poseCharacters(dt, focusPos = null) {
     const focus = focusPos || this.getActiveEntity()?.position;
     const maxDistSq = 320 * 320;
@@ -3562,6 +3590,7 @@ class ThirdPersonControllerManager {
         p.crowd.add(p.rig, 0);
         p.crowd.end();
         placeEarbuds(p.earbuds, p.rig, this.earbuds);
+        placeAccessories(p.avatar, p.rig, !this.viewInside && p.mesh.visible !== false);
         if (p.cap) { p.cap.removeFromParent(); p.cap = null; }
       } else if (this.activeMode === 'car' && c?.riderPose && (!p.riding || p.riding === 'car')) {
         // on a motorbike or a scooter: sat on it (or standing on its deck), helmet on
@@ -3609,6 +3638,7 @@ class ThirdPersonControllerManager {
         h.scale.setScalar(p.rig.s);
         h.updateMatrixWorld(true);
         placeEarbuds(p.earbuds, p.rig, this.earbuds && !h.isMesh); // not under a helmet
+        placeAccessories(p.avatar, p.rig, !this.viewInside, !h.isMesh);
         if (p.cap) { p.cap.removeFromParent(); p.cap = null; }
       } else if (!p.riding && !p.onBus && (this.activeMode === 'person' || this.activeMode === 'dog' || dx * dx + dz * dz <= maxDistSq)) {
         p._charHidden = false;
@@ -3629,6 +3659,7 @@ class ThirdPersonControllerManager {
           helmet.visible = p.fallen?.helmet === helmet;
           if (helmet.visible) {
             p.rig.headTransform(helmet.position, helmet.quaternion);
+            helmet.scale.setScalar(p.rig.s);
             // Borrowed helmets are added after the scene's dynamic
             // root list is built. Keep uploading the pose mid-fall.
             helmet.updateMatrixWorld(true);
@@ -3639,10 +3670,13 @@ class ThirdPersonControllerManager {
         if (this.activeMode === 'dog') this.dog.control.submit(p.crowd);
         p.crowd.end();
         placeEarbuds(p.earbuds, p.rig, this.earbuds && !helmet?.visible && this.activeMode === 'person');
+        const thrown = this.entities.cyclist?._thrown && this.entities.cyclist.helmet?.visible;
+        placeAccessories(p.avatar, p.rig, !(this.viewInside && this.activeMode === 'person'), !helmet?.visible && !thrown);
         if (p.cap) { p.cap.removeFromParent(); p.cap = null; }
         if (!this._capsGone) { this._capsGone = true; for (const c of this.scene.children.filter((o) => o.name.startsWith('PlayerCap'))) c.removeFromParent(); }
       } else if (!p._charHidden) {
         p.earbuds.visible = false;
+        hideAccessories(p.avatar);
         if (p.cap) { p.cap.removeFromParent(); p.cap = null; }
         p.rig.placed = false;
         p.crowd.begin();
@@ -3677,7 +3711,10 @@ class ThirdPersonControllerManager {
           b.riderCrowd.end();
           b.helmet.quaternion.copy(b.riderRig.headQuaternion);
           b.helmet.position.copy(b.riderRig.headPosition);
+          b.helmet.scale.setScalar(b.riderRig.s);
           placeEarbuds(b.earbuds, b.riderRig, this.earbuds && this.activeMode === 'cyclist');
+          // (the bike's helmet is always on: only the glasses show)
+          placeAccessories(b.avatar, b.riderRig, !(this.viewInside && this.activeMode === 'cyclist'), !b.helmet.visible);
           b._posedX = b.position.x;
           b._posedY = b.position.y;
           b._posedZ = b.position.z;
@@ -3692,10 +3729,11 @@ class ThirdPersonControllerManager {
         if (!b._riderHidden) {
           b.riderCrowd.begin();
           b.riderCrowd.end();
-          if (b.riderCrowd.updates > 2) { b.earbuds.visible = false; b._riderHidden = true; b._posedX = NaN; }
+          if (b.riderCrowd.updates > 2) { b.earbuds.visible = false; hideAccessories(b.avatar); b._riderHidden = true; b._posedX = NaN; }
         }
         b.helmet.visible = true;
         p.rig.headTransform(b.helmet.position, b.helmet.quaternion);
+        b.helmet.scale.setScalar(p.rig.s);
       } else if (b._thrown) {
         // Up again: take the helmet off as on a regular dismount.
         b._thrown = false;
@@ -3706,6 +3744,7 @@ class ThirdPersonControllerManager {
         if (b.riderCrowd.updates > 2) {
           if (b.helmet) b.helmet.visible = false;
           b.earbuds.visible = false;
+          hideAccessories(b.avatar);
           b._riderHidden = true;
           b._posedX = NaN;
         }
@@ -3732,12 +3771,14 @@ class ThirdPersonControllerManager {
         k.paddlerCrowd.add(k.paddlerRig, 0);
         k.paddlerCrowd.end();
         placeEarbuds(k.earbuds, k.paddlerRig, this.earbuds && this.activeMode === 'kayak');
+        placeAccessories(k.avatar, k.paddlerRig, !(this.viewInside && this.activeMode === 'kayak'));
         if (k.cap) { k.cap.removeFromParent(); k.cap = null; }
       } else if (!k._paddlerHidden) {
         if (k.cap) { k.cap.removeFromParent(); k.cap = null; }
         k.paddlerCrowd.begin();
         k.paddlerCrowd.end();
         k.earbuds.visible = false;
+        hideAccessories(k.avatar);
         if (k.paddlerCrowd.updates > 2) k._paddlerHidden = true;
       }
     }
