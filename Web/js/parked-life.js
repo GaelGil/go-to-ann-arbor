@@ -23,6 +23,8 @@ const SLOW = XBOX || TIER.name === 'phone';
 const BUDGET = SLOW ? { most: 1, every: 15 } : TIER.name === 'slow' ? { most: 1, every: 10 } : TIER.name === 'light' ? { most: 2, every: 7 } : { most: 3, every: 5 };
 const NEAR = 20, FAR = SLOW ? 95 : 130; // the stalls looked at, metres from the camera
 const WALK = 1.3; // m/s on foot
+const HIT_SPEED = 2.5, MOST_DOWN = 2; // knocked down by the player: going faster than a walk, and at most this many down at once
+const RISE = 1.15, RISEN = 2.5; // the dive's push-up, from lying flat to stood (PersonRig.update's diveTime)
 const SIDEWALK_Y = 0.22, ROAD_Y = 0.03, LOT_Y = 0.24; // feet over the ground (as pedestrian-system.js stands them)
 const LAWN = 0.184; // a lot's height over the ground, as parked-cars.js stands its cars
 
@@ -146,12 +148,12 @@ function doorOf(kind) {
   return made;
 }
 
-function createParkedLife(group, { parked, traffic, blockedAt, playerAt }) {
+function createParkedLife(group, { parked, traffic, blockedAt, playerAt, player = null, onHit = null }) {
   if (!parked?.streamed || !traffic?.laneBeside) return { update() {}, reset() {}, stats: () => ({}) };
   const jobs = [];
   let wait = 4 + Math.random() * 4, lastKind = 'arrive';
   // the people: drawn by a crowd of their own, a few big
-  const crowd = new PersonCrowd(BUDGET.most + 1, { farDistance: 34 });
+  const crowd = new PersonCrowd(BUDGET.most + 1 + MOST_DOWN, { farDistance: 34 });
   for (const m of crowd.meshes) group.add(m);
   let seed = 1;
   function person(x, z, yaw, ground) {
@@ -735,6 +737,63 @@ function createParkedLife(group, { parked, traffic, blockedAt, playerAt }) {
     }
   }
 
+  // ---- struck by the player's car or bike, as the town's pedestrians are (pedestrian-system.js strike): anyone out of
+  // their car inside its outline while it goes faster than a walk goes limp, flung along with it. Their errand ends
+  // there (the car stays parked, its door shut); they lie still a few seconds, then get up and walk off.
+  const fallen = [];
+  function strike(j) {
+    const p = j.p, pl = player;
+    if (!p?.shown || !pl?.active || (pl.mode !== 'car' && pl.mode !== 'cyclist') || pl.entity?.dogPassenger || pl.entity?.dogRider) return false;
+    const speed2 = pl.vx * pl.vx + pl.vz * pl.vz;
+    if (speed2 < HIT_SPEED * HIT_SPEED) return false;
+    const dx = p.x - pl.x, dz = p.z - pl.z;
+    const across = dx * pl.fz - dz * pl.fx, along = dx * pl.fx + dz * pl.fz;
+    if (Math.abs(across) > pl.halfW + 0.25 || Math.abs(along) > pl.halfL + 0.25) return false;
+    const speed = Math.sqrt(speed2);
+    const side = Math.sign(across) || 1, push = Math.min(3, speed * 0.2);
+    p.rig.startRagdoll(pl.vx * 1.1 + pl.fz * side * push, Math.min(6.5, 1.2 + speed * 0.28), pl.vz * 1.1 - pl.fx * side * push, side * Math.min(6, speed * 0.35));
+    p.rig.rag.done = false;
+    p.rise = -1;
+    p.hitAt = tick;
+    if (j.car && parked.isDriven(j.car)) parked.stop(j.car);
+    finish(j);
+    if (fallen.length >= MOST_DOWN) fallen.shift();
+    fallen.push(p);
+    onHit?.(p.x, p.z, speed);
+    return true;
+  }
+  function stepFallen(p, dt, cx, cz) {
+    const rig = p.rig, seen = traffic.inView(p.x, p.z, 2);
+    if (rig.ragdolling) {
+      // (knocked again by the car still on them)
+      const pl = player;
+      if (pl?.active && tick - p.hitAt > 20 && (pl.vx * pl.vx + pl.vz * pl.vz) > HIT_SPEED * HIT_SPEED
+        && Math.abs((p.x - pl.x) * pl.fz - (p.z - pl.z) * pl.fx) < pl.halfW + 0.25 && Math.abs((p.x - pl.x) * pl.fx + (p.z - pl.z) * pl.fz) < pl.halfL + 0.25) {
+        p.hitAt = tick; rig.rag.done = false; rig.kickRagdoll(pl.vx * 0.6, 1.5, pl.vz * 0.6);
+      }
+      if (!rig.rag.done) rig.rag.done = rig.stepRagdoll(dt, groundOf, p, seen);
+      else rig.rag.time += dt;
+      p.x = rig.x; p.z = rig.z;
+      if (!rig.rag.done || rig.rag.time < 4) return crowd.add(rig, Math.hypot(p.x - cx, p.z - cz)), true;
+      if (!seen) return false;
+      // up through the dive's push-up, facing the way they lay
+      rig.ragdolling = false; rig.rag.done = false;
+      p.yaw = rig.ragdollHeading();
+      p.rise = RISE;
+    }
+    if (p.rise >= 0) {
+      p.rise += dt;
+      if (p.rise < RISEN) { rig.update(dt, p.x, p.z, p.yaw, groundOf, p, 0, seen, p.rise); crowd.add(rig, Math.hypot(p.x - cx, p.z - cz)); return true; }
+      // then off, away from the street
+      p.rise = -1; p.t = 0;
+      p.way = [{ x: p.x + Math.sin(p.yaw) * 30, z: p.z + Math.cos(p.yaw) * 30 }]; p.at = 0;
+    }
+    p.t += dt;
+    if (walkOn(p, dt) || (!seen && p.t > 3) || p.t > 40) return false;
+    drawPerson(p, dt, cx, cz);
+    return true;
+  }
+
   // ---- each frame: the ones under way, and now and then another
   function update(dt, camera, still) {
     dt = Math.min(dt, 0.1);
@@ -753,6 +812,11 @@ function createParkedLife(group, { parked, traffic, blockedAt, playerAt }) {
         continue;
       }
       stepJob(j, dt, cx, cz);
+      if (jobs.includes(j)) strike(j);
+    }
+    for (let i = fallen.length - 1; i >= 0; i--) {
+      const p = fallen[i];
+      if (Math.hypot(p.x - cx, p.z - cz) > FAR + 120 || !stepFallen(p, dt, cx, cz)) fallen.splice(i, 1);
     }
     for (const j of jobs) { drawPerson(j.p, dt, cx, cz); drawDoor(j); }
     crowd.end();
@@ -768,8 +832,10 @@ function createParkedLife(group, { parked, traffic, blockedAt, playerAt }) {
 
   function reset() {
     for (const j of [...jobs]) finish(j);
+    fallen.length = 0;
   }
-  return { update, reset, reserved, stats: () => ({ ...stats, now: jobs.map((j) => `${j.kind} ${j.stage}`) }) };
+  const debugPeople = () => [...jobs.map((j) => j.p).filter(Boolean), ...fallen];
+  return { update, reset, reserved, debugPeople, stats: () => ({ ...stats, now: jobs.map((j) => `${j.kind} ${j.stage}`) }) };
 }
 
 export { createParkedLife };

@@ -1223,7 +1223,7 @@ async function initApp() {
   const parkedLife = createParkedLife(parkedLifeGroup, { parked: parkedCars, traffic: trafficSystem,
     blockedAt: (x, z) => controllerManager.solidAt(x, groundHeight(x, z) + 1, z) || controllerManager.nearColliders(x, z, 0.3).some((k) => !k.parked && !k.knock && !k.onHit
       && k.maxX - k.minX < 2 && k.maxZ - k.minZ < 2 && (k.maxY ?? 9) - (k.minY ?? 0) > 0.6 && x > k.minX - 0.1 && x < k.maxX + 0.1 && z > k.minZ - 0.1 && z < k.maxZ + 0.1),
-    playerAt: () => controllerManager.getActiveEntity()?.position });
+    playerAt: () => controllerManager.getActiveEntity()?.position, player: trafficSystem.playerBody, onHit: trafficSystem.walkerHit });
   controllerManager.livery = liveryPart.made;
   controllerManager.riverPeople = riverPeoplePart.made;
   controllerManager.docks = docksPart.made;

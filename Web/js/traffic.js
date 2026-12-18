@@ -4982,6 +4982,10 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       fn?.(x, z, speed);
     }),
     knockBy: (x, y, z, r, vx, vz) => pedestrianSystem.knockBy(x, y, z, r, vx, vz) | knockRiders(x, y, z, r, vx, vz),
+    // the player's body as the walkers see it (where, which way, how fast, its size), and someone else's walker struck
+    // by it (parked-life.js): the same thump and citation as one of the town's pedestrians
+    playerBody: player,
+    walkerHit: (x, z, speed) => pedestrianSystem.onRiderHit(x, z, speed),
     setPlayerStruckListener,
     setRailCrossings,
     setPedBeacons,
