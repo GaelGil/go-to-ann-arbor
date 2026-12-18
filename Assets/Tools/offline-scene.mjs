@@ -14,7 +14,9 @@ export const asset = path => readFileSync(new URL(path, ${JSON.stringify(web.hre
 export const random = () => .5;
 export function rumble() {} export function texture() {} export function sound() {} export function save() {}
 export const hot = () => ({ data: {}, keep: (key, make) => make(), dispose() {}, accept() {} });
-export function log() {} export function load() {} export function work() {}`;
+export function log() {} export function load() {}
+// Let terrain.js run the same in-process fallback as a failed drape worker.
+export async function work() { throw new Error('No workers in offline-scene'); }`;
 registerHooks({
   resolve(name, context, next) {
     if (name.endsWith('/lamp-game.js') || name.endsWith('/lamp-device.js')) {

@@ -258,6 +258,7 @@ async function initApp() {
     ao: !!TIER.ao,
     outskirts: TIER.outskirts
   };
+  const mobile = QUALITY.phone && !XBOX;
   // Kept through a change: a new one would compile every shader again.
   const renderer = await live.keep('renderer', async () => {
     // (on a phone the canvas has no depth buffer of its own: everything is drawn into the passes' targets, each with its
@@ -593,17 +594,20 @@ async function initApp() {
   const humpsPart = live.keep('speed-humps', () => cityPart((g) => buildSpeedHumps(g, humpData, traffic.made.network), { cull: setupSceneCulling, still: true }), { inputs: [heights, grid, traffic], from: ['js/speed-humps.js', 'js/raised-junctions.js', 'data/speed-humps.json'] });
   log(`[humps] ${humpsPart.made.count} traffic calming sites`);
   const roadPaint = await live.keep('roadPaint', () => cityPart(async (g) => {
-    const made = buildRoadPaint(g, traffic.made.network, null, humpsPart.made);
-    // (waited for: its strips are read for the cut, so they're handed to the GPU only once they're on the ground)
-    await setOnTerrain(made, 0); // its strips come cut to length (road-paint.js)
-    // in chunks, culled out of sight and far off (scene-culling.js); thin far strips are widened on screen
-    made.traverse((o) => {
-      if (!o.isMesh) return;
-      o.geometry.computeBoundingSphere();
-      o.geometry.boundingSphere.radius += 16;
-    });
+    const layers = mobile && TIER.stream ? [] : null;
+    const made = buildRoadPaint(g, traffic.made.network, null, humpsPart.made, layers);
+    if (layers) await streamNear(layers);
+    else {
+      await setOnTerrain(made, 0); // its strips come cut to length (road-paint.js)
+      // Fixed chunks need room for the screen-space widening too.
+      made.traverse((o) => {
+        if (!o.isMesh) return;
+        o.geometry.computeBoundingSphere();
+        o.geometry.boundingSphere.radius += 16;
+      });
+    }
     return made;
-  }, { cull: setupSceneCulling, still: true }), { inputs: [heights, traffic, humpsPart], from: [CITY_MAP, 'js/road-network.js', 'js/road-paint.js', 'js/street-plan.js', 'js/street-sites.js', 'js/reflected-paint.js', 'js/curb-parking.js'] });
+  }, { cull: setupSceneCulling, still: true }), { inputs: [heights, traffic, humpsPart], from: [CITY_MAP, 'js/road-network.js', 'js/road-paint.js', 'js/brick-streets.js', 'js/street-plan.js', 'js/street-sites.js', 'js/reflected-paint.js', 'js/curb-parking.js'] });
   const mirrorPaint = createMirrorPaint(roadPaint.made);
   markInit('roadPaint');
   // the protected bike lanes' flex posts and curbs, the boardwalks and steps, and the BIKE ROUTE signs (bike-routes.js)
@@ -743,7 +747,7 @@ async function initApp() {
   // trash, recycling and compost carts out at the curb on today's pickup route (curb-carts.js): they fly when hit
   const cartBytes = await asset('data/collection-days.json');
   // (none out on a phone, not the Xbox: their bodies, boxes and shaders for a few blocks' worth of carts)
-  const cartData = cartBytes && !(TIER.name === 'phone' && !XBOX) ? JSON.parse(new TextDecoder().decode(cartBytes)) : null;
+  const cartData = cartBytes && !mobile ? JSON.parse(new TextDecoder().decode(cartBytes)) : null;
   const cartsPart = live.keep('curb-carts', () => cityPart((g) => buildCurbCarts(g, cartData, addresses, busBays), { cull: setupSceneCulling }), { inputs: [heights, grid, traffic], from: ['js/curb-carts.js', 'js/cart-model.js', 'js/metalwork.js', 'js/scene-culling.js', 'js/tsl-materials.js', 'data/collection-days.json', 'data/addresses.json'] });
   log(`[carts] ${cartsPart.made.count} carts${cartsPart.made.bags ? ` and ${cartsPart.made.bags} bags of leaves` : ''} out for ${cartsPart.made.day || 'no pickup today'}`);
   allColliders.push(...roadWork.colliders);
@@ -1018,21 +1022,13 @@ async function initApp() {
   // the curbside mailboxes of the houses built near the player, solid and knocked over while their houses are here
   // (none where a street tree, a pole, a sign or a hydrant already stands on the tree lawn: that one's left out)
   const postsOf = new Map();
-  let standing = null;
+  // Query the live collider cells. A separate snapshot of the trunks kept
+  // the starting squares alive through their pose callbacks and missed new trees.
   const crowded = (x, z) => {
-    if (!standing) {
-      standing = new Map();
-      for (const c of allColliders) {
-        if (!c.thin || !c.knock || c.knock.kind === 'postbox') continue;
-        const k = Math.floor(c.knock.x / 10) * 100000 + Math.floor(c.knock.z / 10);
-        if (!standing.has(k)) standing.set(k, []);
-        standing.get(k).push(c.knock);
-      }
-    }
-    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
-      for (const o of standing.get((Math.floor(x / 10) + a) * 100000 + Math.floor(z / 10) + b) || []) {
-        if (Math.hypot(o.x - x, o.z - z) < (o.r || 0.2) + 1.1) return true;
-      }
+    for (const c of controllerManager.nearColliders(x, z, 2, false)) {
+      const o = c.knock;
+      if (!c.thin || !o || o.kind === 'postbox') continue;
+      if (Math.hypot(o.x - x, o.z - z) < (o.r || 0.2) + 1.1) return true;
     }
     return false;
   };
@@ -1126,11 +1122,6 @@ async function initApp() {
     postsOf.set(made, list);
     addColliders(list);
   };
-  const houseGroup = blocks.group.getObjectByName('AnnArborHouses');
-  if (houseStream) {
-    for (const made of houseStream.built.values()) housePosts(made, true);
-    houseStream.onPosts = housePosts;
-  } else if (houseGroup) housePosts(houseGroup, true);
   // the fences and hedges between the houses' yards, found in the LiDAR along the lot lines (yard-fences.js): streamed
   // by square with the houses, each panel solid while its square is here and knocked over by a fast car
   const yardFences = await createYardFences(scene, groundStreamCenter());
@@ -1198,6 +1189,11 @@ async function initApp() {
   allColliders.forEach((c, i) => { c._at = i; });
   const controllerManager = new ThirdPersonControllerManager(scene, allColliders);
   colliderManagers.push(controllerManager);
+  const houseGroup = blocks.group.getObjectByName('AnnArborHouses');
+  if (houseStream) {
+    for (const made of houseStream.built.values()) housePosts(made, true);
+    houseStream.onPosts = housePosts;
+  } else if (houseGroup) housePosts(houseGroup, true);
   controllerManager.knockdowns = knockdowns;
   controllerManager.wireSparks = wireSparks;
   // a wall the car's driven hard into: its pieces thrown back out (wall-debris.js), and the crack of it, a wood wall
@@ -3647,7 +3643,7 @@ async function initApp() {
       if (!o.isMesh && !o.isLine && !o.isPoints && !o.isSprite) return;
       // Use the first visible chunk: the original representative may be in an inactive tree cell. Shadow stand-ins
       // only draw in the shadow maps (the warm-up frame compiles those).
-      if (o.userData.shadowProxy) return;
+      if (o.userData.shadowProxy || (mobile && o.count === 0)) return;
       const pipeline = o.userData.sharesPipelineWith || o;
       if (pipelines.has(pipeline)) return;
       pipelines.add(pipeline);
@@ -3833,15 +3829,25 @@ async function initApp() {
     if (now < warmScanAt && Math.hypot(x - warmFrom.x, z - warmFrom.z) < 150) return;
     warmFrom.x = x; warmFrom.z = z;
     const queued = warmQueue.length;
-    scene.traverse((o) => {
+    const visit = (o) => {
       if (warmChecked.has(o) || !(o.isMesh || o.isLine || o.isPoints) || !o.geometry?.attributes.position || o.userData.shadowProxy || !o.layers.test(cameraSystem.camera.layers)) return;
+      if (mobile && o.count === 0) return;
       const key = o.userData.warmKey ??= warmKey(o);
       if (warmSeen.has(key)) { warmChecked.add(o); return; }
       if (warmDistance(o, x, z) > TIER.warmReach) return;
       warmSeen.add(key);
       warmChecked.add(o);
       warmQueue.push(o);
-    });
+    };
+    if (mobile) {
+      // Leave inactive travel modes and effects alone while the first new
+      // ground and houses arrive. Still get a head start on the next block's
+      // street furniture, hidden only because of its draw distance.
+      scene.traverseVisible(visit);
+      for (const part of parts) for (const c of part.culled) {
+        if (c.mesh && !c.mesh.visible) visit(c.mesh);
+      }
+    } else scene.traverse(visit);
     warmEvery = warmQueue.length > queued ? 2 : Math.min(16, warmEvery * 2);
     warmScanAt = now + warmEvery;
     if (!warming && warmQueue.length) warmQueued();
@@ -4333,6 +4339,9 @@ async function initApp() {
     }
     if (!warmedUp) {
       warmedUp = true;
+      // The first real draw uploads more static geometry than the shader
+      // warm-up. Free those copies before streaming new blocks on a phone.
+      if (mobile) freedSinceReport += releaseUploaded(renderer);
       markInit('firstFrame');
       // (a mark for measuring what the page fetched before its first frame: Assets/Tools/first-frame-bytes.mjs)
       performance.mark('first-frame');

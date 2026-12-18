@@ -52,11 +52,17 @@ function along(s) {
 
 // Where (x, z) is by the channel: how far along it (s), how far to its right (d), and which way it runs there
 function locate(x, z) {
+  // Terrain and water sample level, depth and current at the same
+  // coordinates. The channel and its dam never move.
+  if (hit.x === x && hit.z === z) return hit;
+  hit.x = x; hit.z = z;
   hit.dist = Infinity;
   for (const g of SEGS) {
     const rx = x - g.ax, rz = z - g.az, t = rx * g.tx + rz * g.tz;
     const tc = Math.max(0, Math.min(g.len, t));
-    const px = rx - g.tx * tc, pz = rz - g.tz * tc, dist = Math.hypot(px, pz);
+    const px = rx - g.tx * tc, pz = rz - g.tz * tc;
+    if (Math.abs(px) >= hit.dist || Math.abs(pz) >= hit.dist) continue;
+    const dist = Math.hypot(px, pz);
     if (dist < hit.dist) {
       hit.dist = dist;
       hit.s = g.s + (g === SEGS[0] ? Math.min(t, g.len) : g === SEGS.at(-1) ? Math.max(t, 0) : tc);
@@ -107,6 +113,8 @@ export function cascadeCrossing(points) {
 const damHit = { side: 0, dist: Infinity };
 // how far south of the wall's line (x, z) is (negative to its north), and how far from its ends' span
 function damSide(x, z) {
+  if (damHit.x === x && damHit.z === z) return damHit;
+  damHit.x = x; damHit.z = z;
   damHit.dist = Infinity;
   for (let i = 0; i + 1 < DAM.length; i++) {
     const [ax, az] = DAM[i], [bx, bz] = DAM[i + 1], dx = bx - ax, dz = bz - az, l = Math.hypot(dx, dz);

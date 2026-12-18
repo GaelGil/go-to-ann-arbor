@@ -21,7 +21,9 @@ function placeStreetTrees(points, existingSites, isClear, kinds = null, heights 
     const cx = Math.floor(x / 4), cz = Math.floor(z / 4);
     for (let ix = cx - 1; ix <= cx + 1; ix++) {
       for (let iz = cz - 1; iz <= cz + 1; iz++) {
-        for (const s of cells.get(ix * 100000 + iz) || []) {
+        const list = cells.get(ix * 100000 + iz);
+        if (!list) continue;
+        for (const s of list) {
           if ((s.x - x) ** 2 + (s.z - z) ** 2 < 9) return true;
         }
       }
@@ -63,16 +65,21 @@ function placeStreetTrees(points, existingSites, isClear, kinds = null, heights 
       }
     }
 
+    // Only project onto edges within reach of the surveyed position.
+    // A single block can have hundreds of edges well beyond the curb.
+    const reach = originalBlock ? 8 : 4.5;
     let edge = null;
     for (const block of blocks) {
       for (let j = 0; j < block.poly.length; j++) {
         const a = block.poly[j], b = block.poly[(j + 1) % block.poly.length];
+        if (sourceX < Math.min(a.x, b.x) - reach || sourceX > Math.max(a.x, b.x) + reach ||
+            sourceZ < Math.min(a.z, b.z) - reach || sourceZ > Math.max(a.z, b.z) + reach) continue;
         const dx = b.x - a.x, dz = b.z - a.z, length = Math.hypot(dx, dz);
         if (length < 0.01) continue;
         const t = Math.max(0, Math.min(1, ((sourceX - a.x) * dx + (sourceZ - a.z) * dz) / (length * length)));
         const x = a.x + t * dx, z = a.z + t * dz;
         const distance = Math.hypot(sourceX - x, sourceZ - z);
-        if (distance > (originalBlock ? 8 : 4.5) || (edge && distance >= edge.distance)) continue;
+        if (distance > reach || (edge && distance >= edge.distance)) continue;
         edge = { block, x, z, dx: dx / length, dz: dz / length, distance };
       }
     }
@@ -93,14 +100,16 @@ function placeStreetTrees(points, existingSites, isClear, kinds = null, heights 
     if (!isClear(x, z) || occupied(x, z)) continue;
 
     const crossStreet = Math.abs(edge.dx) > Math.abs(edge.dz);
-    const narrow = crossStreet && !!blockAt(x - nx * 14, z - nz * 14);
+    const narrow = !treeLawn && crossStreet && !!blockAt(x - nx * 14, z - nz * 14);
     const pitS = narrow ? 0.7 : 1;
-    let fits = true;
-    for (const across of [-0.85, 0.85]) for (const along of [-1.3, 1.3]) {
-      if (blockAt(x + across * pitS * nx + along * edge.dx,
-        z + across * pitS * nz + along * edge.dz) !== edge.block) fits = false;
+    if (!treeLawn) {
+      let fits = true;
+      for (const across of [-0.85, 0.85]) for (const along of [-1.3, 1.3]) {
+        if (blockAt(x + across * pitS * nx + along * edge.dx,
+          z + across * pitS * nz + along * edge.dz) !== edge.block) fits = false;
+      }
+      if (!fits) continue;
     }
-    if (!fits && !treeLawn) continue;
 
     const r = hashPos(x, 6.1, z), species = hashPos(x, 4.4, z);
     const real = (site) => {

@@ -4279,6 +4279,9 @@ function buildMoreLandmarks(group, colliders, seats = [], walkIns = [], signBand
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(m.pos, 3));
     geo.setAttribute('color', new THREE.Float32BufferAttribute(m.col, 3));
+    // The shops keep their door and furnishing callbacks. Release the citywide
+    // builder arrays here, once the geometry has its own typed copies.
+    m.pos = m.col = null;
     geo.computeVertexNormals();
     geo.computeBoundingSphere();
     const out = new THREE.Mesh(geo, mat);

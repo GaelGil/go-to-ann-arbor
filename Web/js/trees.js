@@ -2367,6 +2367,9 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
     for (const m of litMeshes) { // (each square's lights its own, and out of what waits to be let go after upload)
       dropBuffers([...Object.values(m.geometry.attributes), m.geometry.index]);
       m.geometry.dispose();
+      // A plain Mesh has no dispose() of its own. Release the renderer's
+      // bindings too, or one string of lights retains the entire square.
+      m.dispatchEvent({ type: 'dispose' });
     }
     for (const mesh of instanced) {
       dropBuffers([mesh.instanceMatrix, mesh.geometry.attributes.aTreeData, mesh.geometry.attributes.aTreeKind].filter(Boolean));
@@ -2426,7 +2429,10 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
   // protected champions (2). A measured spread alone grants no protection.
   const PACK = 13, CHUNK = SMALL ? 400 : FAR_CELL_SIZE, KEEP = SMALL ? TIER.keepBeyond ?? 300 : 400;
   const chunkKey = (x, z) => Math.floor(x / CHUNK) * 100000 + Math.floor(z / CHUNK);
-  const lists = new Map();
+  // Group references first. Writing 13 numbers for every tree into
+  // growable arrays used to hold a second copy of the entire canopy
+  // while the final, fixed-size buffers were being made.
+  const chunks = new Map();
   for (const t of sites) {
     const later = t.likeStreet && !t.champion;
     if (!later) {
@@ -2435,12 +2441,22 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
     }
     stats.trees++;
     const k = chunkKey(t.x, t.z);
-    let l = lists.get(k);
-    if (!l) lists.set(k, (l = []));
-    l.push(t.x, t.y ?? 0, t.z, t.scale ?? 1, t.species ?? 0, t.yaw ?? NaN, t.sx ?? 1, t.sz ?? 1, t.tier ?? 0, t.height ?? 0,
-      t.world ? 1 : 0, t.spread ?? 0, later ? 0 : t.champion ? 2 : 1);
+    let list = chunks.get(k);
+    if (!list) chunks.set(k, list = []);
+    list.push(t);
   }
-  const chunks = new Map([...lists].map(([k, l]) => [k, Float32Array.from(l)]));
+  for (const [k, list] of chunks) {
+    const a = new Float32Array(list.length * PACK);
+    let i = 0;
+    for (const t of list) {
+      a[i++] = t.x; a[i++] = t.y ?? 0; a[i++] = t.z;
+      a[i++] = t.scale ?? 1; a[i++] = t.species ?? 0; a[i++] = t.yaw ?? NaN;
+      a[i++] = t.sx ?? 1; a[i++] = t.sz ?? 1; a[i++] = t.tier ?? 0;
+      a[i++] = t.height ?? 0; a[i++] = t.world ? 1 : 0; a[i++] = t.spread ?? 0;
+      a[i++] = t.champion ? 2 : t.likeStreet ? 0 : 1;
+    }
+    chunks.set(k, a);
+  }
   const unpack = (a) => {
     const out = [];
     for (let o = 0; o < a.length; o += PACK) {

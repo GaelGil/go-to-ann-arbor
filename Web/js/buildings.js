@@ -440,6 +440,9 @@ async function buildCityBlocks(scene, landmarkColliders = [], addresses = null, 
   const surveyedBuckets = materials.map(() => []);
   const detailsToPlace = [];
   const houseRecords = [];
+  // Houses supply footprints to the map and street lighting. They never enter
+  // the block detail quadtree, so all can share its empty attachment lists.
+  const noDetails = Object.freeze([]);
   const churches = [];
   // Lamp: a gas station's canopy the survey drew as a building is drawn as a canopy (gas-stations.js) instead
   const canopies = canopyFootprints(gasStations);
@@ -535,8 +538,8 @@ async function buildCityBlocks(scene, landmarkColliders = [], addresses = null, 
         record.collider ||= collider; // houses.js gives it its roofs' shapes, for the helicopter to land on
         colliders.push(collider);
       }
-      allBlocks.push({ cx: b.cx, cz: b.cz, minX: b.minX, maxX: b.maxX, minZ: b.minZ, maxZ: b.maxZ, cornices: [],
-        waterTowers: [], hvacUnits: [], fireEscapes: [], awnings: [], scaffoldSheds: [],
+      allBlocks.push({ cx: b.cx, cz: b.cz, minX: b.minX, maxX: b.maxX, minZ: b.minZ, maxZ: b.maxZ,
+        cornices: noDetails, waterTowers: noDetails, hvacUnits: noDetails, fireEscapes: noDetails, awnings: noDetails, scaffoldSheds: noDetails,
         footprints: b.polygons.map((p) => ({ h: b.height + 0.22, pts: p.outer, holes: p.holes })) });
       continue;
     }
@@ -665,6 +668,10 @@ async function buildCityBlocks(scene, landmarkColliders = [], addresses = null, 
     for (const r of items) r.facade = i; // (its look, for the far city's block: far-city.js)
     group.add(createBuildingFootprints(materials[i], items, b => nearbyReserves(b, 2), groundHeight, signBands));
   });
+  // The update callback keeps this scope alive. The last party wall has
+  // been placed and no longer needs the neighbourhood construction index.
+  reserveCells.clear();
+  buildingReserves.length = 0;
   {
     const s = shopBayStats();
     log(`[shop bays] ${s.signs} named businesses over their own bays, ${s.bays} bays theirs on ${s.rows} walls`);

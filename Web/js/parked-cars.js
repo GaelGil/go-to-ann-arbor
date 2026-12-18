@@ -74,7 +74,9 @@ function lotFrame(ring) {
 // `free`: the stalls left empty, for a driver to pull into now and then (parked-life.js); each stall of a lot keeps its
 // lot (`lot`: its outline, the way along its aisles and the middle of the aisle in front of the stall)
 function lotCars(out, free = null) {
-  // a stall is taken once, where lots mapped over each other share it
+  // A stall is taken once where mapped lots overlap. Use the same 2.2 m grid
+  // for both passes without storing a temporary key on every parked-life stall.
+  const stallKey = (x, z) => Math.round(x / 2.2) * 100000 + Math.round(z / 2.2);
   const used = new Set();
   // and none stands on a light pole (the lots' post-top lamps: GEO.streetlights, which street-details.js puts up)
   const poles = new Map(), L = GEO.streetlights || [];
@@ -118,7 +120,7 @@ function lotCars(out, free = null) {
           const x = f.ox + f.ax * u + f.nx * vc, z = f.oz + f.az * u + f.nz * vc;
           const empty = hash(x, z, 1) > fill;
           if (empty && !free) continue;
-          const key = `${Math.round(x / 2.2)},${Math.round(z / 2.2)}`;
+          const key = stallKey(x, z);
           if (used.has(key)) continue;
           let ok = true;
           for (const [du, dv] of [[-1.05, -2.5], [1.05, -2.5], [1.05, 2.5], [-1.05, 2.5]]) {
@@ -129,7 +131,7 @@ function lotCars(out, free = null) {
           const aisle = { x: x + f.nx * toAisle, z: z + f.nz * toAisle };
           const inAisle = inLot(rings, aisle.x, aisle.z);
           if (empty) {
-            if (inAisle) free.push({ x, z, yaw: Math.atan2(f.nx * -Math.sign(toAisle), f.nz * -Math.sign(toAisle)), y: LAWN_Y, lot, aisle, key });
+            if (inAisle) free.push({ x, z, yaw: Math.atan2(f.nx * -Math.sign(toAisle), f.nz * -Math.sign(toAisle)), y: LAWN_Y, lot, aisle });
             continue;
           }
           // most pull in nose first, some back in
@@ -142,12 +144,15 @@ function lotCars(out, free = null) {
   }
   // (an empty stall where another lot mapped over this one parks a car is no empty stall)
   if (free) {
-    const seen = new Set();
+    // Keep the last duplicate, in the original order, in one backwards pass.
+    let start = free.length;
     for (let i = free.length - 1; i >= 0; i--) {
-      const k = free[i].key;
-      if (used.has(k) || seen.has(k)) free.splice(i, 1);
-      else { seen.add(k); delete free[i].key; }
+      const s = free[i], k = stallKey(s.x, s.z);
+      if (used.has(k)) continue;
+      used.add(k);
+      free[--start] = s;
     }
+    if (start) free.splice(0, start);
   }
 }
 
@@ -514,6 +519,16 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
   // (a spot up on a parking structure's floor is that floor's: `y` its height, as `home` keeps it)
   const spotKey = (x, z, y = null) => `${Math.round(x * 2)},${Math.round(z * 2)}${y == null ? '' : `,${Math.round(y)}`}`;
   let onColliders = null;
+  // Stalls live for the entire session. Their occupants (including arriving
+  // traffic), colliders and wheel matrices belong only to the loaded cell.
+  function releaseCell(cars) {
+    for (const c of cars) {
+      rolling.delete(c);
+      driven.delete(c);
+      c.slot = null;
+      if (c.spot?.occ === c) c.spot.occ = null;
+    }
+  }
   // (px, pz): the camera's place; a cell is near or far by its distance from it
   function streamCells(px, pz) {
     let changed = false;
@@ -523,7 +538,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
     };
     for (const [k, cars] of builtCells) {
       if (cellDist(k) < LET_GO) continue;
-      for (const c of cars) { rolling.delete(c); c.slot = null; }
+      releaseCell(cars);
       builtCells.delete(k);
       changed = true;
     }
@@ -1098,6 +1113,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
     goneAt.clear();
     if (streamed) {
       for (const set of sets) set.left.length = 0;
+      for (const cars of builtCells.values()) releaseCell(cars);
       builtCells.clear();
       if (Number.isFinite(lastX)) {
         streamCells(lastX, lastZ);

@@ -976,6 +976,24 @@ function hullDistance(x, z, bx, bz, yaw) {
   return Math.hypot(Math.max(0, Math.abs(dx * cs - dz * sn) - RUNABOUT.halfW), Math.max(0, Math.abs(dx * sn + dz * cs) - RUNABOUT.halfL));
 }
 
+// Bucket boxes along one axis for the two citywide parking searches.
+// A box can span several strips. Keep the original order and precise
+// tests in each strip, including the search margin at its boundaries.
+function boxesByX(boxes, margin) {
+  const strips = new Map(), empty = [];
+  const strip = x => Math.floor(x / 80);
+  for (const box of boxes) {
+    const first = strip(box.minX - margin), last = strip(box.maxX + margin);
+    if (!Number.isFinite(first) || !Number.isFinite(last)) return () => boxes;
+    for (let i = first; i <= last; i++) {
+      let list = strips.get(i);
+      if (!list) strips.set(i, list = []);
+      list.push(box);
+    }
+  }
+  return x => strips.get(strip(x)) || empty;
+}
+
 // The rollbacks parked at the curb: on the main streets (OpenStreetMap's primary to tertiary roads) with a parking lane,
 // on a straight run of it long enough and clear of the corners, a few hundred metres apart; { x, z, yaw }
 // (and the snowplows' and wreckers' spots, special-vehicles.js: another `seed`, a shorter clear `runUp` behind, kept
@@ -1006,6 +1024,7 @@ function rollbackSpots(most = 9, nearTrack = null, solids = [], seed = 17, runUp
     return t > -14 && t < e.len + 14 && Math.abs((x - e.sx) * e.dz - (z - e.sz) * e.dx) < 14;
   });
   // (whether something solid stands at (x, z) a metre up: of `solids`, the colliders near the spot, `near`)
+  const solidsAt = boxesByX(solids, 40);
   let near = [];
   const blocked = (x, z) => {
     const y = groundHeight(x, z) + 1;
@@ -1044,7 +1063,7 @@ function rollbackSpots(most = 9, nearTrack = null, solids = [], seed = 17, runUp
           let rail = false;
           for (let lz = -runUp; lz <= 10 && nearTrack && !rail; lz += 3) rail = nearTrack(x + sy * lz, z + cy * lz, 6);
           // nor where anything solid stands on it or its run up (a wall, a shelter, a building's corner)
-          if (!rail) near = solids.filter((c) => c.maxX > x - 40 && c.minX < x + 40 && c.maxZ > z - 40 && c.minZ < z + 40);
+          if (!rail) near = solidsAt(x).filter((c) => c.maxX > x - 40 && c.minX < x + 40 && c.maxZ > z - 40 && c.minZ < z + 40);
           for (let lz = -runUp; lz <= 7 && !rail; lz += 1.5) {
             for (const d of [0, 1.2, -1.2]) rail ||= blocked(x + sy * lz + cy * d, z + cy * lz - sy * d);
           }
@@ -1142,7 +1161,9 @@ async function buildTruckRigs(group, nearTrack = null, solids = [], keep = null)
     cols[cols.length - 1].emptyBoatTrailer = r.trailer === 'boattrailer';
     return cols;
   };
+  let rigsAt = null;
   const rebox = (r) => {
+    rigsAt = null;
     const fresh = boxesOf(r);
     for (const c of fresh) c.rig = r; // (which rig a car hit: knockBoat)
     if (r.cols && r.cols.length !== fresh.length) { for (const c of r.cols) c.maxY = -Infinity; r.cols = null; }
@@ -1153,6 +1174,7 @@ async function buildTruckRigs(group, nearTrack = null, solids = [], keep = null)
   // a parked rollback's: the cab and the hood (solid; their tops are driven over), and thin walls under its bed's
   // edges where the bed's high enough to be driven into from the side (made again where it's moved to: the same boxes)
   const reboxRollback = (r) => {
+    rigsAt = null;
     const R = ROLLBACK, sn = Math.sin(r.yaw), cs = Math.cos(r.yaw), up = Math.sin(r.pitch);
     const at = (lz) => [r.x + sn * lz, r.z + cs * lz];
     const fresh = [];
@@ -1616,12 +1638,13 @@ async function buildTruckRigs(group, nearTrack = null, solids = [], keep = null)
   // where parked-cars.js parks the pickups that tow them, and keeps every other car off the rigs
   const pickupSpots = towed.map((t) => ({ x: t.x, z: t.z, yaw: t.yaw, y: 0, kind: 'pickup', rig: true }));
   const keepOut = (x, z) => {
-    for (const c of colliders) {
+    rigsAt ??= boxesByX(colliders, 1.5);
+    for (const c of rigsAt(x)) {
       if (x < c.minX - 1.5 || x > c.maxX + 1.5 || z < c.minZ - 1.5 || z > c.maxZ + 1.5) continue;
       const o = c.obb, dx = x - o.cx, dz = z - o.cz;
       if (Math.abs(dx * o.cs - dz * o.sn) < o.hx + 1.6 && Math.abs(dx * o.sn + dz * o.cs) < o.hz + 1.6) return true;
     }
-    for (const t of towed) if (Math.hypot(t.x - x, t.z - z) < 3.6) return true;
+    for (const t of towed) if (Math.abs(t.x - x) < 3.6 && Math.hypot(t.x - x, t.z - z) < 3.6) return true;
     // (and the curb lane clear for a run up behind a rollback's bed)
     for (const r of rollbacks) {
       const dx = x - r.x, dz = z - r.z, sn = Math.sin(r.yaw), cs = Math.cos(r.yaw), lz = dx * sn + dz * cs;

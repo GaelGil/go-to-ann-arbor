@@ -64,10 +64,8 @@ function brickTexture() {
 // taken first wherever one lies within 8 m (so a way's end inside a crossing keeps its own width, not the wider
 // street's it meets), from a grid of the roads' segments
 const CELL = 25;
-let roadCells = null;
 function roadIndex() {
-  if (roadCells) return roadCells;
-  roadCells = new Map();
+  const roadCells = new Map();
   for (const r of GEO.roads || []) {
     const p = r[5];
     for (let i = 0; i + 3 < p.length; i += 2) {
@@ -83,8 +81,8 @@ function roadIndex() {
   }
   return roadCells;
 }
-function widthAt(x, z, name) {
-  const cells = roadIndex(), cx = Math.floor(x / CELL), cz = Math.floor(z / CELL);
+function widthAt(cells, x, z, name) {
+  const cx = Math.floor(x / CELL), cz = Math.floor(z / CELL);
   let best = null, own = null;
   for (let ix = cx - 1; ix <= cx + 1; ix++) for (let iz = cz - 1; iz <= cz + 1; iz++) {
     const list = cells.get(ix * 100003 + iz);
@@ -253,7 +251,7 @@ let ribbonList = null;
 function ribbons() {
   if (ribbonList) return ribbonList;
   ribbonList = [];
-  const ends = [];
+  const cells = roadIndex(), ends = [];
   for (const [kind, ways] of [[0, BRICK_STREETS], [1, CONCRETE_STREETS]]) for (const [, ...flat] of ways) if (flat.length >= 4) ends.push([flat[0], flat[1]], [flat[flat.length - 2], flat[flat.length - 1]]);
   const joined = (x, z) => ends.filter(([ex, ez]) => Math.hypot(ex - x, ez - z) < 1.5).length > 1;
   for (const [kind, ways] of [[0, BRICK_STREETS], [1, CONCRETE_STREETS]]) {
@@ -262,7 +260,7 @@ function ribbons() {
       if (n < 2) continue;
       const half = [], along = [0];
       for (let i = 0; i < n; i++) {
-        half.push(widthAt(flat[i * 2], flat[i * 2 + 1], street) / 2);
+        half.push(widthAt(cells, flat[i * 2], flat[i * 2 + 1], street) / 2);
         if (i > 0) along.push(along[i - 1] + Math.hypot(flat[i * 2] - flat[i * 2 - 2], flat[i * 2 + 1] - flat[i * 2 - 1]));
       }
       const total = along[n - 1];
@@ -368,6 +366,11 @@ function buildBrickStreets(group) {
   const concrete = paving(1, 3.6, 4.5, 'ConcreteStreetPaving');
   for (const m of [brick, concrete]) if (m) group.add(m);
   return { brick: BRICK_STREETS.length, concrete: CONCRETE_STREETS.length };
+}
+
+// The slush coordinates baked into saved road markings depend on these ribbons.
+export function paintFrameInputs() {
+  return ribbons().map(({ kind, flat, half, follow }) => Float64Array.from([kind, ...flat, ...half, ...follow]));
 }
 
 export { buildBrickStreets, frameAt };

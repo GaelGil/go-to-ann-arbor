@@ -63,4 +63,27 @@ car.leftEmpty = true;
 car.trailer = {};
 assert.equal(cm.parkForVisit(olson, traffic, life), false);
 assert.ok(car.position.equals(here), 'keep attached trailers together');
+
+// Leaving an area must release cars held by the permanent stalls, including
+// an NPC parking in a previously empty one. A player-taken car stays gone.
+const vacancies = parkedCars.visitStalls(-23, 228);
+const downtown = parkedCars.stallsNear(-23, 228, 190).filter(s => s.occ);
+assert.ok(downtown.length > 1);
+const firstCar = downtown[0].occ;
+parkedCars.take(firstCar);
+const bay = vacancies.find(s => !s.occ);
+const arriving = parkedCars.arrive(bay, { kind:'sedan', hex:0x404040 }, bay.x, bay.z, bay.yaw);
+assert.ok(arriving && parkedCars.isDriven(arriving));
+parkedCars.visitStalls(3989, 321);
+assert.ok(downtown.every(s => s.occ === null), 'unloaded stalls retained their cars');
+assert.equal(bay.occ, null);
+assert.ok(!parkedCars.isDriven(arriving));
+parkedCars.visitStalls(-23, 228);
+assert.equal(downtown[0].occ, null);
+assert.ok(downtown[1].occ, 'parking did not return');
+const restored = downtown[1].occ;
+parkedCars.reset();
+assert.notEqual(downtown[1].occ, restored);
+parkedCars.visitStalls(-23, 228);
+assert.equal(downtown[0].occ.kind, firstCar.kind);
 console.log(`Visit parking checked at ${count} activity destinations, including occupied bays and fallback.`);

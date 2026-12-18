@@ -2049,7 +2049,7 @@ function tilesOfLayer(layer, size = TILE, keyed = false) {
 }
 
 // A quick fingerprint of numbers, for the saved layers' keys: two 32-bit lanes over the bytes, 4 at a time
-function fingerprint(arrays, seed = 0) {
+export function fingerprint(arrays, seed = 0) {
   let h1 = 0x9e3779b9 ^ seed, h2 = 0x85ebca6b ^ seed;
   for (const a of arrays) {
     const bytes = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
@@ -2130,10 +2130,48 @@ async function writeSaved(part, keys, made) {
   } catch (error) { log(`[drape] not saved: ${error?.message || error}`); }
 }
 
+// The streaming queue requests a single batch at a time. A fresh worker for
+// every few tiles would also clone the whole city's elevations and river
+// (over 11 MiB) each time. Let one worker keep them between batches on a phone.
+let tileCutter = null, cutterFailed = false;
+function stopTileCutter() {
+  if (!tileCutter) return;
+  const { worker } = tileCutter;
+  worker.onmessage = worker.onerror = worker.onmessageerror = null;
+  worker.terminate();
+  tileCutter.cancel?.(new Error('ground streaming stopped'));
+  tileCutter = null;
+}
+hot(import.meta).dispose(stopTileCutter);
+
+async function cutOnPhone(ground, pieces, transfer) {
+  let timeout;
+  try {
+    const cutter = tileCutter ??= { worker: new Worker(new URL('./drape-worker.js', import.meta.url), { type: 'module' }) };
+    const { worker } = cutter;
+    const answer = await new Promise((resolve, reject) => {
+      cutter.cancel = reject;
+      worker.onmessage = (e) => resolve(e.data);
+      worker.onerror = worker.onmessageerror = (e) => reject(new Error(e.message || 'tile worker failed'));
+      timeout = setTimeout(() => reject(new Error('tile worker timed out')), 10000);
+      worker.postMessage({ ground: cutter.ground === ground ? null : ground, pieces }, transfer);
+    });
+    cutter.cancel = worker.onmessage = worker.onerror = worker.onmessageerror = null;
+    cutter.ground = ground;
+    return answer;
+  } catch (error) {
+    cutterFailed = true;
+    stopTileCutter();
+    throw error; // use the same fallback as a failed start-up worker
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 // Cuts the layers (`jobs`: { layer, tolerance }) on several cores: each long triangle halved first (splitLong), then the
 // triangles shared out in many small pieces by how much ground they cover, round and round the workers, so the hills
 // fall to all of them. Answers each job's draped layer, in order.
-async function cutOnCores(ground, jobs, most = 8) {
+async function cutOnCores(ground, jobs, most = 8, streaming = false) {
   // (each worker gets its own copy of the ground's mesh: a few streamed tiles are cut on fewer, and a phone's on two at
   // most, so no more than two copies of the ground are made at once there)
   const cores = Math.max(2, Math.min(TIER.name === 'phone' ? 2 : most, (navigator.hardwareConcurrency || 4) - 1));
@@ -2163,12 +2201,17 @@ async function cutOnCores(ground, jobs, most = 8) {
       }
     }
   });
-  const batches = Array.from({ length: Math.min(cores, pieces.length) }, () => []);
+  // Keep the split points and result order identical to the parallel cut.
+  const reuse = streaming && TIER.name === 'phone' && !XBOX && !cutterFailed && typeof Worker === 'function';
+  const batches = Array.from({ length: reuse ? 1 : Math.min(cores, pieces.length) }, () => []);
   pieces.forEach((p, i) => batches[i % batches.length].push(p));
   // A worker that fails (it couldn't start, or ran out of memory) has its share cut here instead, from fresh copies of
   // the pieces (their own arrays went to the worker), so the start goes on rather than stopping or waiting for it
-  const answers = await Promise.all(batches.map((batch) => work('js/drape-worker.js', { ground, pieces: batch },
-    batch.flatMap((p) => p.attrs.map((a) => a.array.buffer))).catch((error) => {
+  const dispatch = (batch) => {
+    const transfer = batch.flatMap((p) => p.attrs.map((a) => a.array.buffer));
+    return reuse ? cutOnPhone(ground, batch, transfer) : work('js/drape-worker.js', { ground, pieces: batch }, transfer);
+  };
+  const answers = await Promise.all(batches.map((batch) => dispatch(batch).catch((error) => {
     log(`[drape] a worker failed, its share cut here: ${error?.message || error}`);
     return { results: batch.map((p) => {
       const layer = jobs[p.job].layer;
@@ -2249,13 +2292,13 @@ async function cutLayers(part, missing, ground, jobs) {
 // The whole city's ground cut to follow the hills is far more than a phone's browser holds. Streamed, each big layer is
 // kept flat (a tenth of its cut size) in STREAM_TILE squares, and only the squares within `radius` of the player are
 // cut and drawn, read back from the page's database when an earlier play cut them; those left far behind are let go.
-const STREAM_TILE = 500;
+export const STREAM_TILE = 500;
 const stream = hot(import.meta).keep('groundStream', () => ({ radius: 0, x: 0, z: 0, layers: [], busy: false, cut: 0 }));
 // Streams the big ground layers set on the ground from here on, around (x, z) to begin with
 function streamGround(radius, x = 0, z = 0) {
   Object.assign(stream, { radius, x, z });
 }
-const tileKeyOf = (x, z) => Math.floor(x / STREAM_TILE) * 100000 + Math.floor(z / STREAM_TILE);
+export const tileKeyOf = (x, z) => Math.floor(x / STREAM_TILE) * 100000 + Math.floor(z / STREAM_TILE);
 // How far (x, z) is from a tile's square
 function tileDistance(key, x, z) {
   const tx = Math.round(key / 100000), tz = key - tx * 100000;
@@ -2378,15 +2421,15 @@ function streamLayer(part, job, groundKey) {
   return layer;
 }
 
-// A ground layer made square by square from files (yards.js) rather than kept flat for the whole city: `squares` its
+// A ground layer made square by square (yards.js, road-paint.js) rather than kept flat for the whole city: `squares` its
 // tiles' keys, `make(k)` a promise of the flat geometry there (or none), made only when a tile is wanted and not saved
 // from an earlier play, and let go once cut. `key` names what it's made from, for the saved tiles.
-function streamFromSquares(part, { name, key, squares, make, look, tolerance = 0.16 }) {
+function streamFromSquares(part, { name, key, squares, make, look, sourceBytes = 0, tolerance = 0.16 }) {
   const { key: groundKey } = groundOfGrid(grid);
   const group = new THREE.Group();
   group.name = name;
   group.userData.terrain = 'set';
-  const layer = { part, key: `${groundKey}.s${tolerance}.${key}`, tolerance, group, make, flat: new Map(squares.map((k) => [k, null])), built: new Map(), away: 0,
+  const layer = { part, key: `${groundKey}.s${tolerance}.${key}`, tolerance, group, make, sourceBytes, flat: new Map(squares.map((k) => [k, null])), built: new Map(), away: 0,
     look: { castShadow: false, receiveShadow: true, renderOrder: 0, frustumCulled: true, mask: 1, ...look } };
   if (opaque(layer.look.material)) layer.look.renderOrder += GROUND_ORDER; // (the ground drawn last: groundOrder)
   stream.layers.push(layer);
@@ -2461,7 +2504,7 @@ async function buildTiles(list, now = false) {
   missing = missing.filter((_, n) => flats[n]);
   if (missing.length) {
     // (flat, without the heights: drawn as made)
-    const cut = ground ? await cutOnCores(ground, toCut.map((flat, n) => ({ layer: flat, tolerance: missing[n][0][0].tolerance })), 3) : toCut;
+    const cut = ground ? await cutOnCores(ground, toCut.map((flat, n) => ({ layer: flat, tolerance: missing[n][0][0].tolerance })), 3, !now) : toCut;
     missing.forEach(([, i], n) => { saved[i] = cut[n]; });
     const kept = missing.map(([[layer, k]]) => [layer, k]);
     writeTiles(missing.map(([, i]) => [names[i], saved[i]])).then((done) => {
@@ -2474,6 +2517,7 @@ async function buildTiles(list, now = false) {
     if (!saved[i].count) { layer.built.set(k, null); return; }
     const { look } = layer;
     const mesh = new THREE.Mesh(geometryOfLayer(saved[i]), look.material);
+    if (look.boundsPad) mesh.geometry.boundingSphere.radius += look.boundsPad;
     mesh.castShadow = look.castShadow;
     mesh.receiveShadow = look.receiveShadow;
     mesh.renderOrder = look.renderOrder;
@@ -2547,13 +2591,13 @@ function updateGroundStreaming(x, z) {
   return changed;
 }
 
-// What the streamed layers keep flat in the script for the tiles not drawn yet, in bytes
+// The flat tiles and any packed source data kept to build streamed layers, in bytes
 function groundStreamBytes(byLayer = null) {
   let bytes = 0;
   for (const layer of stream.layers) {
     if (layer.away) continue;
-    let b = 0;
-    let names = '';
+    let b = layer.sourceBytes || 0;
+    let names = b ? 'source' : '';
     for (const t of layer.flat.values()) if (t?.attrs) { for (const a of t.attrs) b += a.array.byteLength; names ||= t.attrs.map((a) => a.name).join('/'); }
     bytes += b;
     if (byLayer && b) byLayer.push([`${layer.group.name}(${names})`, b]);

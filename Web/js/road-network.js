@@ -660,6 +660,11 @@ function buildRoadNetwork(sidewalks, obstacles, signalIntersections = []) {
     if (!o || edgeRank(e) > edgeRank(o)) to.set(e.to, e);
   }
   edges = edges.filter((e) => keptEdge.get(e.from).get(e.to) === e);
+  // The queries returned below share a closure with the construction
+  // helpers. Drop their temporary indexes as soon as each pass finishes,
+  // particularly the edges and junctions that routing will throw away.
+  keptEdge.clear();
+  oneWays.clear();
   // ...and where only some of the junctions on both sides of its median became one (Pike St), the stretches of its two
   // roadways that run on top of each other the same way
   {
@@ -914,6 +919,8 @@ function buildRoadNetwork(sidewalks, obstacles, signalIntersections = []) {
     cls: cls ?? 4, bikeR: bikeR || 0, bikeL: bikeL || 0, parkR: parkR || 0, parkL: parkL || 0, parkMarked: parkMarked !== false, share: share || 0, shareL: shareL || 0, bk: bk || 0, turn: turn || 0, divided: !!divided, freeway: !!freeway
   }));
 
+  paintNodes.clear();
+
   // 6. Movements at each intersection (no U-turns) and the lane each lane leads to, along obstacle-free curves:
   //    straight on, lane i keeps to lane i + k ahead, k chosen to use as many lanes there as possible with the least
   //    sideways shift; turns go from the lane nearest the turn into the lane nearest it. Lanes left with no way on
@@ -1151,6 +1158,7 @@ function buildRoadNetwork(sidewalks, obstacles, signalIntersections = []) {
     while (e.len > 6 && inTheWay(e)) e.len = Math.max(5.5, e.len - 1);
     if (e.from.shape && inTheWay(e)) inTheWayOut.add(e); // even so
   }
+  inOf.clear();
   if (inTheWayOut.size) {
     edges = edges.filter((e) => !inTheWayOut.has(e));
     for (const e of edges) e.moves = e.moves.filter((m) => !inTheWayOut.has(m.to));
@@ -1377,6 +1385,10 @@ function buildRoadNetwork(sidewalks, obstacles, signalIntersections = []) {
     return c;
   }
 
+  inTheWayOut.clear();
+  kept.clear();
+  laneCells.clear();
+  jgrid.clear();
   const isRoadClear = (x, z, clear = 0.15) => !blockedOnStreet(x, z, clear);
   const addWalkObstacle = r => insert({ ...r, pedestrianOnly: true });
   return { nodes, edges, paintEdges, connector, curvePoint, walkable, onSidewalk, isRoadClear, addWalkObstacle, get roundaboutMoves() { return roundaboutMoves; } };

@@ -4,10 +4,10 @@ import { GEO } from './city-geodata.js';
 import { createRoadPaintMaterial } from './tsl-materials.js';
 import { curbStalls } from './curb-parking.js';
 import { curbCutTest } from './yards.js';
-import { bridgeDecks, groundHeight, drawOver } from './terrain.js';
+import { bridgeDecks, groundHeight, drawOver, fingerprint, STREAM_TILE, tileKeyOf, streamFromSquares } from './terrain.js';
 import { TIER, phoneCanvas, uploadOnce } from './device-tier.js';
 import { reflectedPaint } from './reflected-paint.js';
-import { frameAt } from './brick-streets.js';
+import { frameAt, paintFrameInputs } from './brick-streets.js';
 import { streetEdges } from './street-plan.js';
 
 // Road markings generated from the drivable road network (js/road-network.js), so the paint matches where traffic
@@ -35,20 +35,18 @@ const PAINT_CELL_SIZE = 900;
 const PAINT_CULL_DISTANCE = 1150;
 const WIDEN_SPHERE_PAD = 16; // createRoadPaintMaterial widens thin distant strips up to 16x in screen space
 
-// Spatial chunk builder shared by the town's street markings and perimeter highway markings (js/city-grid.js), so
-// off-screen and distant (> 1.65 km) road paint is culled instead of transforming all 12.5 km of vertices every frame.
-function createRoadPaintChunkBuilder(name, { cellSize = PAINT_CELL_SIZE, cullDistance = PAINT_CULL_DISTANCE } = {}) {
-  const cells = new Map();
-
-  function cellAt(mx, mz) {
-    const key = (Math.floor(mx / cellSize) << 16) ^ (Math.floor(mz / cellSize) & 0xffff);
-    let cell = cells.get(key);
-    if (!cell) cells.set(key, (cell = { position: [], side: [], paint: [], colors: [], index: [] }));
-    return cell;
+// Each cell uses the same strip subdivision and dash phase, whether drawn as a fixed
+// chunk or made on demand for a square of streamed ground.
+class PaintCell {
+  constructor() {
+    this.position = [];
+    this.side = [];
+    this.paint = [];
+    this.colors = [];
+    this.index = [];
   }
 
-  // (Lamp: wEnd, the width at b where it tapers: an arrowhead's sides)
-  function strip3D(ax, ay, az, bx, by, bz, w, col, period = 1, duty = 1, phase = 0, flow = 1, wEnd = w) {
+  strip3D(ax, ay, az, bx, by, bz, w, col, period = 1, duty = 1, phase = 0, flow = 1, wEnd = w) {
     const len = Math.hypot(bx - ax, bz - az);
     if (len < 0.05) return;
     const sx = ((az - bz) / len) * w * 0.5;
@@ -58,8 +56,7 @@ function createRoadPaintChunkBuilder(name, { cellSize = PAINT_CELL_SIZE, cullDis
     // split a strip even with zero drape tolerance. Carry half-width as
     // well as signed offset through those cuts, including the taper.
     const pieces = Math.max(1, Math.ceil(len / STEP));
-    const cell = cellAt((ax + bx) * 0.5, (az + bz) * 0.5);
-    const { position, side, paint, colors, index } = cell;
+    const { position, side, paint, colors, index } = this;
     const first = position.length / 3;
     for (let k = 0; k <= pieces; k++) {
       const t = k / pieces;
@@ -79,6 +76,48 @@ function createRoadPaintChunkBuilder(name, { cellSize = PAINT_CELL_SIZE, cullDis
     }
   }
 
+  geometry() {
+    const vertCount = this.position.length / 3;
+    const normal = new Float32Array(this.position.length);
+    for (let i = 1; i < normal.length; i += 3) normal[i] = 1;
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(this.position, 3));
+    geometry.setAttribute('normal', new THREE.BufferAttribute(normal, 3));
+    geometry.setAttribute('color', new THREE.Float32BufferAttribute(this.colors, 3));
+    geometry.setAttribute('side', new THREE.Float32BufferAttribute(this.side, WEATHER_EDGES ? 3 : 2));
+    geometry.setAttribute('paint', new THREE.Float32BufferAttribute(this.paint, 3));
+    // where it lies on a brick or concrete street, its place across it (createRoadPaintMaterial, snow-cover.js)
+    const frame = new Float32Array(vertCount * 4);
+    for (let v = 0; v < vertCount; v++) frame.set(frameAt(this.position[v * 3], this.position[v * 3 + 2]), v * 4);
+    geometry.setAttribute('roadFrame', new THREE.BufferAttribute(frame, 4));
+    geometry.setIndex(
+      vertCount <= 65535
+        ? new THREE.Uint16BufferAttribute(this.index, 1)
+        : new THREE.Uint32BufferAttribute(this.index, 1)
+    );
+    return geometry;
+  }
+}
+
+// Spatial chunk builder shared by the town's street markings and perimeter highway markings (js/city-grid.js), so
+// off-screen and distant (> 1.65 km) road paint is culled instead of transforming all 12.5 km of vertices every frame.
+function createRoadPaintChunkBuilder(name, { cellSize = PAINT_CELL_SIZE, cullDistance = PAINT_CULL_DISTANCE } = {}) {
+  const cells = new Map();
+
+  function cellAt(mx, mz) {
+    const key = (Math.floor(mx / cellSize) << 16) ^ (Math.floor(mz / cellSize) & 0xffff);
+    let cell = cells.get(key);
+    if (!cell) cells.set(key, (cell = new PaintCell()));
+    return cell;
+  }
+
+  // (Lamp: wEnd, the width at b where it tapers: an arrowhead's sides)
+  function strip3D(ax, ay, az, bx, by, bz, w, col, period = 1, duty = 1, phase = 0, flow = 1, wEnd = w) {
+    const cell = cellAt((ax + bx) * 0.5, (az + bz) * 0.5);
+    cell.strip3D(ax, ay, az, bx, by, bz, w, col, period, duty, phase, flow, wEnd);
+  }
+
   function build() {
     const group = new THREE.Group();
     group.name = name;
@@ -87,25 +126,7 @@ function createRoadPaintChunkBuilder(name, { cellSize = PAINT_CELL_SIZE, cullDis
 
     for (const cell of cells.values()) {
       if (!cell.index.length) continue;
-      const vertCount = cell.position.length / 3;
-      const normal = new Float32Array(cell.position.length);
-      for (let i = 1; i < normal.length; i += 3) normal[i] = 1;
-
-      const geometry = new THREE.BufferGeometry();
-      geometry.setAttribute('position', new THREE.Float32BufferAttribute(cell.position, 3));
-      geometry.setAttribute('normal', new THREE.BufferAttribute(normal, 3));
-      geometry.setAttribute('color', new THREE.Float32BufferAttribute(cell.colors, 3));
-      geometry.setAttribute('side', new THREE.Float32BufferAttribute(cell.side, WEATHER_EDGES ? 3 : 2));
-      geometry.setAttribute('paint', new THREE.Float32BufferAttribute(cell.paint, 3));
-      // where it lies on a brick or concrete street, its place across it (createRoadPaintMaterial, snow-cover.js)
-      const frame = new Float32Array(vertCount * 4);
-      for (let v = 0; v < vertCount; v++) frame.set(frameAt(cell.position[v * 3], cell.position[v * 3 + 2]), v * 4);
-      geometry.setAttribute('roadFrame', new THREE.BufferAttribute(frame, 4));
-      geometry.setIndex(
-        vertCount <= 65535
-          ? new THREE.Uint16BufferAttribute(cell.index, 1)
-          : new THREE.Uint32BufferAttribute(cell.index, 1)
-      );
+      const geometry = cell.geometry();
       geometry.computeBoundingSphere();
       if (geometry.boundingSphere) geometry.boundingSphere.radius += WIDEN_SPHERE_PAD;
 
@@ -121,6 +142,50 @@ function createRoadPaintChunkBuilder(name, { cellSize = PAINT_CELL_SIZE, cullDis
     return group;
   }
 
+  return { strip3D, build };
+}
+
+// On a phone, keep endpoints and expand them into painted strips near the
+// player. Give each square every strip it touches. buildTiles keeps
+// only triangles centred in that square, so a dash across a seam appears once
+// with the same phase and width on both sides.
+function streamedPaintBuilder(layers) {
+  const cells = new Map();
+  const colors = [];
+  function strip3D(ax, _ay, az, bx, _by, bz, w, col, period, duty, phase, flow) {
+    let color = colors.indexOf(col);
+    if (color < 0) color = colors.push(col) - 1;
+    const pad = w * 0.5 + 0.001; // include any edge rounded onto the seam by Float32
+    const x0 = Math.floor((Math.min(ax, bx) - pad) / STREAM_TILE), x1 = Math.floor((Math.max(ax, bx) + pad) / STREAM_TILE);
+    const z0 = Math.floor((Math.min(az, bz) - pad) / STREAM_TILE), z1 = Math.floor((Math.max(az, bz) + pad) / STREAM_TILE);
+    for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) {
+      const key = tileKeyOf(x * STREAM_TILE, z * STREAM_TILE);
+      let lines = cells.get(key);
+      if (!lines) cells.set(key, (lines = []));
+      lines.push(ax, az, bx, bz, w, color, period, duty, phase, flow);
+    }
+  }
+  function make(k) {
+    const cell = new PaintCell(), a = cells.get(k);
+    for (let i = 0; i < a.length; i += 10) {
+      cell.strip3D(a[i], HEIGHT, a[i + 1], a[i + 2], HEIGHT, a[i + 3], a[i + 4], colors[a[i + 5]], a[i + 6], a[i + 7], a[i + 8], a[i + 9]);
+    }
+    return cell.index.length ? cell.geometry() : null;
+  }
+  function build() {
+    for (const [k, lines] of cells) cells.set(k, Float64Array.from(lines));
+    const squares = [...cells.keys()];
+    const sourceBytes = squares.reduce((sum, key) => sum + cells.get(key).byteLength, 0);
+    // A change in the painted lines or in the streets carrying slush invalidates the saved cuts.
+    const palette = Float32Array.from(colors.flatMap(c => [c.r, c.g, c.b]));
+    const stamp = fingerprint([Int32Array.from(squares), palette, ...cells.values(), ...paintFrameInputs()]);
+    const layer = streamFromSquares('RoadMarkings', {
+      name: 'RoadMarkings', key: `paint1.${STEP}.${HEIGHT}.${stamp}`, squares, make, sourceBytes, tolerance: 0,
+      look: { material: createRoadPaintMaterial(WEATHER_EDGES), renderOrder: -1, boundsPad: WIDEN_SPHERE_PAD }
+    });
+    layers.push(layer);
+    return layer.group;
+  }
   return { strip3D, build };
 }
 
@@ -386,11 +451,26 @@ function settleCrosswalks(walks, islandsNear) {
   }
   for (let i = clear.length - 1; i >= 0; i--) if (clear[i].gone) clear.splice(i, 1);
   clear.sort((a, b) => (b.mapped - a.mapped) || (b.o1 - b.o0) - (a.o1 - a.o0));
+  // There are over a million pairs citywide, almost all on different
+  // blocks. Cache each footprint and only clip polygons that can touch.
+  // A merge or trim below changes the footprint for subsequent pairs.
+  function footprint(walk) {
+    const corners = walkCorners(walk);
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (const [x, z] of corners) {
+      x0 = Math.min(x0, x); x1 = Math.max(x1, x);
+      z0 = Math.min(z0, z); z1 = Math.max(z1, z);
+    }
+    return { walk, corners, x0, x1, z0, z1 };
+  }
   const kept = [];
   for (const w of clear) {
-    let keep = true;
-    for (const k of kept) {
-      if (overlapArea(walkCorners(w), walkCorners(k)) < 0.05) continue;
+    let keep = true, box = footprint(w);
+    for (let i = 0; i < kept.length; i++) {
+      const other = kept[i];
+      if (box.x0 >= other.x1 || box.x1 <= other.x0 || box.z0 >= other.z1 || box.z1 <= other.z0) continue;
+      if (overlapArea(box.corners, other.corners) < 0.05) continue;
+      const k = other.walk;
       const cos = Math.abs(w.e.rx * k.e.rx + w.e.rz * k.e.rz);
       if (cos > Math.cos(25 * Math.PI / 180)) {
         // in line: k reaches across w's curbs too (by no more than 3 m a side, and not onto an island)
@@ -399,6 +479,7 @@ function settleCrosswalks(walks, islandsNear) {
         k.o0 = Math.max(o0 - 3, Math.min(o0, a, b));
         k.o1 = Math.min(o1 + 3, Math.max(o1, a, b));
         if (intrusion(k) > 0) { k.o0 = o0; k.o1 = o1; }
+        else kept[i] = footprint(k);
         keep = false;
         break;
       }
@@ -409,20 +490,21 @@ function settleCrosswalks(walks, islandsNear) {
         const t = { ...w };
         for (let cut = 0.25; cut < len; cut += 0.25) {
           if (side) t.o1 = w.o1 - cut; else t.o0 = w.o0 + cut;
-          if (overlapArea(walkCorners(t), walkCorners(k)) < 0.05) { if (!best || cut < best.cut) best = { cut, o0: t.o0, o1: t.o1 }; break; }
+          if (overlapArea(walkCorners(t), other.corners) < 0.05) { if (!best || cut < best.cut) best = { cut, o0: t.o0, o1: t.o1 }; break; }
         }
       }
       if (!best || best.cut > len * 0.6 || len - best.cut < 2.5) { keep = false; break; }
       w.o0 = best.o0;
       w.o1 = best.o1;
+      box = footprint(w);
     }
-    if (keep) kept.push(w);
+    if (keep) kept.push(box);
   }
-  return kept;
+  return kept.map(b => b.walk);
 }
 
-function buildRoadPaint(scene, network, sharedBuilder = null, humps = null) {
-  const builder = sharedBuilder || createRoadPaintChunkBuilder('RoadMarkings');
+function buildRoadPaint(scene, network, sharedBuilder = null, humps = null, layers = null) {
+  const builder = sharedBuilder || (layers ? streamedPaintBuilder(layers) : createRoadPaintChunkBuilder('RoadMarkings'));
   const mirror = TIER.ao && !sharedBuilder ? reflectedPaint() : null;
   const lines = [];
   const bends = new Map();

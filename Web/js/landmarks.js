@@ -18,6 +18,12 @@ import { TIER, phoneCanvas, uploadOnce } from './device-tier.js';
 
 let bryantParkLawn = null; // (New York's Bryant Park; Ann Arbor has none)
 
+// Fallen goalposts retain their surface sampler for the life of the scene.
+// Capture only the ground height so the tower and bowl builders can be collected.
+function goalpostSurface(ground) {
+  return (x, z) => ground + Math.max(FIELD_Y + .04, bowlSurface(x, z) ?? FIELD_Y);
+}
+
 // Michigan Stadium on its real outline (stadium-shape.js): the field 15 m below the street, a bowl of 70-odd rows of
 // aluminium benches on concrete with aisles, the blue halo with its maize stripe at the top, a brick outer wall only a
 // few metres high, the press box and suite towers along the west and east sides (2010), and the video boards at
@@ -222,7 +228,7 @@ function buildBigHouse(group, colliders) {
     const d = s * (L / 2 + EZ + 2.1);
     const x = P.cx + d * Math.sin(field.rotation.y), z = P.cz + d * Math.cos(field.rotation.y);
     return { x, z, yaw: field.rotation.y + (s > 0 ? Math.PI : 0) };
-  }), (x, z) => G + Math.max(FIELD_Y + .04, bowlSurface(x, z) ?? FIELD_Y));
+  }), goalpostSurface(G));
   group.add(field);
 
   // The press box and suites (2010) along the west side, the suites along the east, over the top rows. Toward the

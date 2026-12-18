@@ -85,4 +85,24 @@ for (const stream of [0, 1100]) {
     check();
   }
 }
+// In December a downtown square also has light strings. Returning its
+// buffers alone leaves the renderer's references to the meshes in place.
+const downtown = Array.from({ length: 12 }, (_, i) => ({ x: 14, z: i * 8, species: 1 }));
+const near = { x: 14, y: 3, z: 20 };
+const lights = createTreeField(null, downtown, [], { stream: 500, at: near });
+for (let pass = 0; pass < 2; pass++) {
+  let meshes = 0, disposed = 0, freed = 0;
+  lights.group.traverse(m => {
+    if (m.name !== 'TreeLights') return;
+    meshes++;
+    m.addEventListener('dispose', () => disposed++);
+    m.geometry.addEventListener('dispose', () => freed++);
+  });
+  assert.ok(meshes > 0, 'Christmas lights installed downtown');
+  lights.update({ x: 4000, y: 3, z: 4000 });
+  assert.equal(freed, meshes);
+  assert.equal(disposed, meshes);
+  assert.equal(lights.group.getObjectByName('TreeLights'), undefined);
+  lights.update(near);
+}
 console.log(`Verified ${sites.length} campus trees, walkways, deduplication and streamed collisions.`);
