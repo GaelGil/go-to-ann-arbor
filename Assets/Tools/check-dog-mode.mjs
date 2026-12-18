@@ -3,7 +3,7 @@
 import './offline-scene.mjs';
 import assert from 'node:assert/strict';
 const THREE = await import('three/webgpu');
-const { ThirdPersonControllerManager } = await import('../../Web/js/controllers.js');
+const { setup, v } = await import('./dog-fixture.mjs');
 const { trunkRadius } = await import('../../Web/js/tree-contact.js');
 const { BODY_SPECS, carLayout } = await import('../../Web/js/cars.js');
 const { drivingPosition } = await import('../../Web/js/cockpit-layout.js');
@@ -15,31 +15,11 @@ const { dressAs, breeds } = await import('../../Web/js/dog-walking.js');
 const { footArrivalMode, TELEPORT_LOCATIONS } = await import('../../Web/js/city-config.js');
 const { buildDogParks } = await import('../../Web/js/dog-parks.js');
 const { dogParkAt, dogParkFixture, DOG_PARKS } = await import('../../Web/js/dog-park-sites.js');
-const { PlayerDog } = await import('../../Web/js/player-dog.js');
 const { createWanted, dogCitation } = await import('../../Web/js/wanted.js');
 const { dogModel } = await import('../../Web/js/dog-model.js');
 const { setStreetLife } = await import('../../Web/js/street-life.js');
 globalThis.__menorahWatch?.unref();
 
-const v = (x,y,z) => new THREE.Vector3(x,y,z);
-function setup() {
-  const scene = new THREE.Group();
-  const p = { type:'person', position:v(), mesh:new THREE.Group(), shadow:new THREE.Mesh(),
-    rig:new PersonRig(), heading:0, speed:0, crowd:{begin(){},add(){},end(){}}, grounded:true };
-  const car = { type:'car', position:v(20,0,30), mesh:new THREE.Group(), chassisPivot:new THREE.Group(),
-    heading:0, speed:0, boxW:.94, boxL:2.4, leftEmpty:true };
-  car.mesh.add(car.chassisPivot);
-  const cm = Object.assign(Object.create(ThirdPersonControllerManager.prototype), {
-    activeMode:'person', _pressedCodes:new Set(), scene, entities:{person:p,car}, keys:{forward:0,backward:0,left:0,right:0,boost:0,up:0},
-    getGroundHeight:()=>0, personFloor:()=>0, nearColliders:()=>[], groundShadow(){}, _personStanding:new Set()
-  });
-  const traffic = { dogs:{}, peds:[], dogService:{vehicles:[],edges:[]}, laneFree:()=>true, inView:()=>false };
-  const notices = [];
-  const dog = new PlayerDog({ scene, cm, traffic, camera:{resetForTeleport(){}},
-    notice:(...a)=>notices.push(a), sound(){}, select:mode=>cm.setMode(mode),
-    animals:{}, findScent:()=>null });
-  return { dog, cm, p, car, notices };
-}
 // A mature oak spans a grid boundary. Paws and the handler should
 // slide around the same bark as the car, including on a diagonal.
 {
@@ -941,9 +921,10 @@ for (const b of breeds) {
       }
     }
   }
-  cm.riverPeople = {nearest:()=>({kind:'tube',d:.1})};
+  cm.riverPeople = {nearest:()=>({kind:'tube',x:k.position.x,z:k.position.z,d:.1})};
   const out = cm.enterOrExit();
   assert.equal(out.mode,'person');
+  cm.riverPeople = null; // F leaves the boat even when another tube is in reach
   cm.setMode('dog',out.exit);
   assert.ok(dog.active && !dog.riding && !ride.kit.wear.visible && !ride.pack.base.visible);
   assert.ok(dog.owner.led && dog.position.distanceTo(p.position) > .6);

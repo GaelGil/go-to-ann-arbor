@@ -1478,7 +1478,7 @@ async function initApp() {
       getInWords = getInNow();
       renderControlHints(controllerManager.activeMode);
       touchControls.setMode(controllerManager.activeMode);
-      touchControls.setGetOutWords(getInWords || 'Get in');
+      touchControls.setGetOutWords(controllerManager.activeMode === 'dog' ? getInWords : getInWords || 'Get in');
     } });
   // on the maps as a red sign with a ring on a hook, found by the map's search; gone to from the map, beside its post
   if (hookGame.stand && !LANDMARKS.some((l) => l.id === 'hook-game')) LANDMARKS.push({ id: 'hook-game', name: 'Hook Game', short: 'Hook Game', x: hookGame.arrive.x, z: hookGame.arrive.z, art: 'hook' });
@@ -1919,14 +1919,16 @@ async function initApp() {
   };
   controlHints.motorboat = [{ keys: ['KeyW', 'KeyS'], does: 'Throttle' }, { keys: ['KeyA', 'KeyD'], does: 'Steer' },
     { pad: [STICK.LEFT], does: 'Drive' }, orbit, { keys: ['KeyR'], pad: [BUTTON.RIGHT], does: 'Music' }];
-  for (const mode of ['kayak','bmx','helicopter','plane']) controlHints[mode].push({ keys:['KeyB'], pad:[BUTTON.B], does:'Bark', passenger:true });
+  for (const mode of ['kayak','motorboat','bmx','helicopter','plane']) controlHints[mode].push({ keys:['KeyB'], pad:[BUTTON.B], does:'Bark', passenger:true });
   // In a train's cab (controllers.js driveTrain): no steering, its line does that
   controlHints.train = [{ keys: ['KeyW'], pad: [TRIGGER.RT], does: 'Throttle' }, { keys: ['KeyS'], pad: [TRIGGER.LT], does: 'Brake · Back up' },
     { keys: ['Space'], pad: [BUTTON.A], does: 'Emergency brake' }, { keys: ['KeyB'], pad: [BUTTON.B], does: 'Horn' }, orbit,
     { keys: ['KeyX'], pad: [BUTTON.LSTICK], does: 'Look back' }];
+  controlHints.bus = [orbit, { keys: ['KeyB'], pad: [BUTTON.B], does:'Bark', passenger:true }];
   // Getting in and out, in every mode
   for (const [mode, hints] of Object.entries(controlHints)) {
-    hints.push({ keys: ['KeyF'], pad: [BUTTON.X], does: mode === 'person' ? '' : 'Get out', getOut: mode !== 'person', getIn: mode === 'person' });
+    const onFoot = mode === 'person' || mode === 'bus';
+    hints.push({ keys: ['KeyF'], pad: [BUTTON.X], does: onFoot ? '' : 'Get out', getOut: !onFoot, getIn: onFoot });
     // View: into the toolbar (gamepad-controls.js)
     hints.push({ pad: [BUTTON.VIEW], does: 'Toolbar' });
   }
@@ -1940,7 +1942,8 @@ async function initApp() {
   controlHints.hookgame = [{ keys: ['Space'], pad: [BUTTON.A], does: 'Swing' }, { keys: ['KeyA', 'KeyD'], pad: [STICK.LEFT], does: 'Aim' }, { keys: ['Drag'], does: 'Pull back' }, { keys: ['KeyF'], pad: [BUTTON.X], does: 'Stop playing' }];
   controlHints.sled = [{ keys: ['KeyW'], does: 'Push / tuck' }, { keys: ['KeyA', 'KeyD'], does: 'Steer' },
     { keys: ['KeyS'], does: 'Brake' }, { pad: [STICK.LEFT], does: 'Push / steer / brake' },
-    { keys: ['Space'], pad: [BUTTON.A], does: 'Back to top' }, { keys: ['KeyF'], pad: [BUTTON.X], does: 'Get off' }];
+    { keys: ['Space'], pad: [BUTTON.A], does: 'Back to top' }, { keys: ['KeyB'], pad: [BUTTON.B], does: 'Bark', passenger: true },
+    { keys: ['KeyF'], pad: [BUTTON.X], does: 'Get off' }];
   // On a playground swing: forward and back pump it, F jumps off
   controlHints.swing = [{ keys: ['KeyW', 'KeyS'], pad: [STICK.LEFT], does: 'Pump' }, { keys: ['KeyF'], pad: [BUTTON.X], does: 'Jump off' }];
   controlHints.skydive = [
@@ -2090,6 +2093,7 @@ async function initApp() {
     if (mode === 'car' && controllerManager.entities.car.train) mode = 'train';
     if (mode === 'car' && controllerManager.entities.car.bmx) mode = 'bmx';
     if (mode === 'car' && controllerManager.entities.car.bike && !controllerManager.entities.car.quiet) mode = 'motorbike';
+    if (mode === 'person' && controllerManager.entities.person.onBus) mode = 'bus';
     if (mode === 'person' && sledding.active) mode = 'sled';
     if (mode === 'person' && golf.active) mode = 'golf';
     if (mode === 'person' && fishing.active) mode = 'fishing';
@@ -2179,6 +2183,9 @@ async function initApp() {
   function showMode(mode) {
     touchControls.setMode(controllerManager.activeMode);
     gamepadControls.reset();
+    // The controller also uses person mode for a bus passenger or a
+    // sled rider. Keep Dog selected until the player returns to Human.
+    const selected = dog.companion.activity ? 'dog' : mode;
     modeButtons.forEach((btn) => {
       const id = btn.dataset.mode;
       if (id === 'dog') btn.hidden = !dog.active;
@@ -2186,19 +2193,20 @@ async function initApp() {
         btn.querySelector('.mode-label, .pop-name').textContent = dog.active ? 'Human' : 'Walk';
         if (btn.id) btn.title = dog.active ? 'Return to human [1]' : 'Person [1]';
       }
-      btn.classList.toggle('active', id === mode);
+      btn.classList.toggle('active', id === selected);
     });
     document.querySelector('#cam-chase kbd').hidden = dog.active;
     document.body.dataset.mode = mode;
     placeModeIndicator();
     // the touch bar's first button shows how the player travels now, its list which one
-    const modeIcon = document.querySelector(`#mode-switch [data-mode="${mode}"] use`)?.getAttribute('href');
+    const modeIcon = document.querySelector(`#mode-switch [data-mode="${selected}"] use`)?.getAttribute('href');
     if (modeIcon) document.querySelector('#cb-mode use')?.setAttribute('href', modeIcon);
     const ent = controllerManager.getActiveEntity();
     if (elMode) setDialName(ent.label);
     jumpOut = skydiving = false;
     if (mode === 'dog') watchAction(mode, true);
     else {
+      if (mode === 'car') watchBoat(true);
       dogWords = getInWords = '';
       swimHint = false;
       renderControlHints(mode);
@@ -2216,7 +2224,11 @@ async function initApp() {
       return;
     }
     if (mode === 'car' && GROUND_KINDS.has(cm.entities.car.machine) && !airportPart.made.groundHeld) retakeGround();
-    if (mode === 'person' && dog.walk) {
+    if (mode === 'person' && (dog.walk || dog.companion.activity)) {
+      // A borrowed dog's walker returns to their route. Detach the
+      // passenger first so it cannot move the original player next frame.
+      if (dog.walk && cm.entities.person.onBus) cm.getOffBus(trafficSystem.leaveBus());
+      if (sledding.active) sledding.quit(true);
       dog.stop();
       selectMode('person');
       savePlayerState();
@@ -2235,13 +2247,7 @@ async function initApp() {
       } else getInOrOut();
       return;
     }
-    if (dog.active) {
-      if (mode === 'kayak' && cm.entities.kayak.boat !== 'kayak') {
-        stowBoat();
-        homeKayak();
-      }
-      dog.board(mode,true);
-    }
+    if (dog.active) dog.board(mode,true);
     const here = left.position, there = cm.entities[mode].position;
     const close = Math.hypot(there.x - here.x, there.z - here.z) < 40;
     selectMode(mode);
@@ -2269,6 +2275,8 @@ async function initApp() {
     // (and the computer judged afresh: see watchWork)
     save('slowWork', null);
     cm.dropChute();
+    if (p.onBus) cm.getOffBus(trafficSystem.leaveBus());
+    if (dog.companion.activity) dog.stop();
     if (p.rig) p.rig.ragdolling = false;
     p.riding = null;
     cm.setMode('person');
@@ -2394,7 +2402,8 @@ async function initApp() {
     noticeEl.classList.toggle('animal-citation', kind === 'animal');
     // (just above the controls at the bottom: their hint line and the mode switch, wherever this layout puts them)
     // (the citation stands at the right, above the speed card there, so the car in the middle stays in view)
-    const below = kind === 'citation' && window.innerWidth > 700 ? '.hud-bottom-right' : '.hud-bottom-center';
+    const below = kind === 'citation' && window.innerWidth > 700 ? '.hud-bottom-right'
+      : !kind && touchControls.available && window.innerHeight > 500 ? '#touch-controls' : '.hud-bottom-center';
     const controls = document.querySelector(below)?.getBoundingClientRect();
     noticeEl.style.bottom = controls?.height ? `${Math.max(16, window.innerHeight - controls.top + 14)}px` : '';
     if (kind === 'citation') noticeEl.replaceChildren(citationTicket(text));
@@ -2586,12 +2595,14 @@ async function initApp() {
     watchBoat();
   }
   // each quarter second: whether the key hints offer to launch or load the boat
-  function watchBoat() {
+  function watchBoat(force = false) {
     const cm = controllerManager, load = cm.activeMode === 'kayak' && !!cm.trailerToLoad(), car = cm.entities.car;
     const words = { haul: 'Load the boat', launch: 'Launch boat', unload: 'Unload boat', unhitch: 'Unhitch trailer', hitch: 'Hitch trailer', lift: 'Lift the car', lower: 'Set it down' }[cm.towAction()?.does]
       || (cm.activeMode === 'car' && (car.trailer?.placed || car.lifted) ? 'Hold to unhitch' : '');
     const changed = words !== towWords || load !== boatLoad;
-    if (words !== towWords) touchControls.setTow(words);
+    // The same button slips the leash on foot. A quarter-second
+    // trailer poll must never overwrite it, or reuse it in a truck.
+    if (cm.activeMode === 'car' && (force || words !== towWords)) touchControls.setTow(words);
     towWords = words; boatLoad = load;
     if (changed) renderControlHints(cm.activeMode);
   }
@@ -2648,6 +2659,7 @@ async function initApp() {
       const ride = trafficSystem.busRide();
       if (ride && !ride.stopped && !ride.gone) { showNotice('The bus will stop at the next stop'); return; }
       cm.getOffBus(trafficSystem.leaveBus());
+      if (dog.companion.activity === 'bus') selectMode('dog');
       audioSystem.cue('door', p.position, 0.7);
       log('[bus] got off');
       savePlayerState();
@@ -2655,11 +2667,20 @@ async function initApp() {
     }
     // beside a bus's driver's door, at the front on its left: its wheel taken, the bus off its route (traffic.js
     // driveBus); its passengers' door is the other side
-    const atWheel = was === 'person' && !p.fallen && !p.chute && trafficSystem.driveBus(p.position.x, p.position.z, 2.5, true);
-    if (was === 'person' && !p.fallen && !atWheel) {
-      const ride = trafficSystem.boardBus(p.position.x, p.position.z, 5);
+    const from = was === 'dog' ? dog.position : p.position;
+    const nearby = was === 'dog' ? cm.enterOrExit() : null;
+    if (nearby?.hill) { toSledHill(nearby.hill); return; }
+    const atWheel = was === 'person' && !p.fallen && !p.chute && trafficSystem.driveBus(from.x, from.z, 2.5, true);
+    if (nearby?.onBus || (was === 'person' && !p.fallen && !atWheel)) {
+      const ride = trafficSystem.boardBus(from.x, from.z, 5);
+      if (!ride && nearby?.onBus) return;
       if (ride) {
+        if (nearby?.onBus) {
+          dog.companion.board('person','bus');
+          selectMode('person');
+        }
         cm.getOnBus(ride);
+        watchAction('person', true);
         audioSystem.cue('door', p.position, 0.7);
         showNotice(ride.route ? `Route ${ride.route} to ${ride.headsign}` : 'On the bus');
         log(`[bus] got on${ride.route ? ` route ${ride.route}` : ''}`);
@@ -2672,7 +2693,7 @@ async function initApp() {
       return;
     }
     const onto = was === 'kayak' ? cm.trailerToLoad() : null;
-    const choice = atWheel ? { mode: 'car', bus: true } : cm.enterOrExit(parkedCars, trafficSystem);
+    const choice = was === 'dog' ? nearby : atWheel ? { mode: 'car', bus: true } : cm.enterOrExit(parkedCars, trafficSystem);
     if (!choice) {
       if (was === 'dog') dog.interact();
       return;
@@ -2732,7 +2753,7 @@ async function initApp() {
         // a city bus or a Blue Bus out of traffic, as it was going (special-vehicles.js draws it); the car the player
         // had is left parked
         if (drop) { const done = parkedCars.take(null, drop); if (done?.collider) addColliders([done.collider]); }
-        const got = trafficSystem.driveBus(p.position.x, p.position.z, 2.5);
+        const got = trafficSystem.driveBus(from.x, from.z, 2.5);
         cm.restyleCar({ kind: 'bus', hex: got.hex, style: got.style });
         cm.stopCar(car);
         car.position.set(got.x, cm.getGroundHeight(got.x, got.z, 'car'), got.z);
@@ -2782,9 +2803,6 @@ async function initApp() {
       log(`[bike racks] borrowed a ${look.kind}`);
     }
     if (choice.parked || choice.moving) {
-      // Use the same origin for the five-metre check as the prompt. The
-      // handler can still be a few metres behind the dog at the kerb.
-      const from = was === 'dog' ? dog.position : p.position;
       const taken = choice.moving ? trafficSystem.takeCar(from.x, from.z, 5, () => cm.carLook, choice.moving) : null;
       if (choice.moving && !taken) { cm.entities.person.riding = null; return; }
       // (a parked pickup with a trailer hitched takes it along: trailers.js)
@@ -2929,7 +2947,7 @@ async function initApp() {
     if (choice.rack) {
       const slot = choice.rack.slot;
       if (!choice.rack.from && !slot.rest && (slot.side || slot.dock != null)) audioSystem.cue('bikeLock', slot);
-    } else if (!car.bike && !cm.doorMove && (choice.mode === 'car' || was === 'car')) {
+    } else if (!car.bike && !car.cab?.layout && !cm.doorMove && (choice.mode === 'car' || was === 'car')) {
       cm.onDoorShut(cm.getActiveEntity().position);
     }
     savePlayerState();
@@ -3431,6 +3449,9 @@ async function initApp() {
   function visit(x, z, heading, lookUp, mode = 'person') {
     const cm = controllerManager;
     const drove = cm.activeMode === 'car';
+    // An explicit human-only destination (e.g. the golf course) must
+    // also dismount a dog riding under the person controller.
+    if (mode === 'person' && cm.dog?.companion?.activity) selectMode('dog');
     if (mode !== cm.activeMode || (mode === 'person' && cm.dog?.companion?.mode === 'person')) selectMode(mode);
     const at = teleportTo(x, z, heading, lookUp);
     if (drove) cm.parkForVisit(at, trafficSystem, parkedLife, stillBodies());
@@ -3469,7 +3490,7 @@ async function initApp() {
     if (fishing.active) fishing.quit();
     if (hookGame.active) hookGame.quit();
     if (cm.entities.person.swing) cm.leaveSwing(false);
-    visit(hill.x, hill.z, hill.heading, 0);
+    visit(hill.x, hill.z, hill.heading, 0, dog.active ? 'dog' : 'person');
     sledding.start(hill);
     if (touchControls.available) showNotice('Push up to go · Pull back to brake · ↺ for the top', 4);
   }
@@ -4206,7 +4227,7 @@ async function initApp() {
     mark('animals');
     // the dial's name follows whatever the player is in, however they got into it
     const dialEntity = controllerManager.getActiveEntity();
-    const dialLabel = sledding.active ? 'Toboggan' : dialEntity?.bmx?.show > 0 ? 'BMX · ' + dialEntity.bmx.label
+    const dialLabel = sledding.active ? 'Toboggan' : dialEntity?.onBus ? 'Bus' : dialEntity?.bmx?.show > 0 ? 'BMX · ' + dialEntity.bmx.label
       : dialEntity?.wheelieTime > 0 && dialEntity.wheelieDistance > 1
       ? `Wheelie · ${Math.round(dialEntity.wheelieDistance * 3.28084)} ft` : dialEntity?.label;
     if (elMode && dialLabel && dialLabel !== elMode.dataset.label) setDialName(dialLabel);

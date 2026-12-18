@@ -18,6 +18,7 @@ const near = (p, q, distance) => (p.x - q.x) ** 2 + (p.z - q.z) ** 2 < distance 
 export class Sledding {
   constructor({ scene, cm, cameraSystem, onChange, skids }) {
     Object.assign(this, { scene, cm, cameraSystem, onChange, skids });
+    cm.sledding = this;
     this.collide = this.collide.bind(this);
     this.tip = new THREE.Vector3();
     this.banks = new Map();
@@ -82,6 +83,11 @@ export class Sledding {
     if (!this.open) return;
     this.waiting = null;
     this.hill = hill;
+    const dog = this.cm.dog;
+    if (this.cm.activeMode === 'dog' && dog?.active) {
+      dog.companion.board('person','sled');
+      dog.select('person');
+    }
     const p = this.cm.entities.person;
     p.shadow.visible = false;
     p.swimming = p.launched = p.jumping = false;
@@ -130,6 +136,11 @@ export class Sledding {
     p.speed = 0;
     p.rig.placed = false;
     this.run = null;
+    const ride = this.cm.dog?.companion;
+    if (ride?.activity === 'sled') {
+      if (p.fallen) ride.thrown();
+      else this.cm.setMode('dog');
+    }
     this.onChange();
   }
 
@@ -174,11 +185,14 @@ export class Sledding {
     const lift = THREE.MathUtils.smoothstep(r.pushAge, .12, .62);
     const boots = r.air ? 0 : Math.max(1 - lift, r.brake);
     const shove = Math.sin(Math.PI * Math.min(1, r.pushAge / .42));
-    pose.shoulder[2] = -.22 + .18 * r.tuck - .12 * r.brake + .055 * shove;
+    // Make space between the boots for the dog, even during push-off.
+    const together = p.dogRider;
+    pose.hip[2] = together ? -.314 : -.26;
+    pose.shoulder[2] = -.22 + .18 * r.tuck - .12 * r.brake + .055 * shove - (together ? .092 : 0);
     pose.lean = -.31 * r.steer;
     pose.head[0] = .35 * r.steer;
     pose.head[1] = .075 - r.pitch * .62;
-    pose.foot[0] = .123 + .252 * boots;
+    pose.foot[0] = .123 + .252 * boots + (together ? .092 * (1 - boots) : 0);
     pose.foot[1] = .24 - .16 * boots + .145 * Math.sin(Math.PI * boots);
     pose.foot[2] = .396 - .14 * (1 - lift) - .18 * shove;
     pose.footPitch = -.085 - .07 * r.brake;
@@ -186,7 +200,7 @@ export class Sledding {
 
   update(dt) {
     if (!this.open) return;
-    const cm = this.cm, p = cm.entities.person, pos = p.position;
+    const cm = this.cm, p = cm.entities.person, pos = cm.activeMode === 'dog' ? cm.dog.position : p.position;
     this.planNear(pos);
     if (this.run && (cm.activeMode !== 'person' || p.fallen || p.chute || p.onBus || !near(pos, this.root.position, 2))) this.quit();
     if (!this.run) {
@@ -194,7 +208,7 @@ export class Sledding {
         if (near(pos, this.root.position, 55)) return;
         this.clearHill();
       }
-      const h = cm.activeMode === 'person' && SLED_HILLS.find(h => near(pos, h, 45));
+      const h = (cm.activeMode === 'dog' || cm.activeMode === 'person') && SLED_HILLS.find(h => near(pos, h, 45));
       if (h && this.waiting !== h) {
         const root = this.sled(), r = newRun(h);
         root.position.set(h.x, 0, h.z);
@@ -225,6 +239,8 @@ export class Sledding {
     const p = this.cm.entities.person, r = this.run, v = r.crash;
     const s = Math.sin(r.heading), c = Math.cos(r.heading), up = r.air ? Math.max(0, r.vy) : 0;
     const x = p.position.x, z = p.position.z;
+    const ride = this.cm.dog?.companion;
+    if (ride?.activity === 'sled') ride.thrown();
     this.quit();
     this.root.position.set(x, rideHeight(x, z) + pathLift(x, z), z);
     this.root.updateMatrixWorld(true);

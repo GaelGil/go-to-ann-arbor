@@ -1136,9 +1136,10 @@ class CameraSystem {
     const walking = !cut && FOLLOW_CAMERAS.includes(this.activePresetId) && entity.type === 'person' &&
       !transfer && !entity.onBus && !entity.sled && !entity.sitting && !entity.swing;
     const inside = this.controllerManager.viewInside && !back;
-    if (!inside || transfer || !entity.cockpit) this.seat.pivot = null;
+    const layout = entity.cockpit?.layout || entity.cab?.layout;
+    if (!inside || transfer || !layout) this.seat.pivot = null;
     // The upper hand passes close to the paddler's face on each recovery.
-    const near = entity.type === 'dog' ? .055 : walking ? .1 : entity.boat === 'kayak' && inside ? .075 : (entity.cockpit || transfer || helmet) && inside ? .142 : .35;
+    const near = entity.type === 'dog' ? .055 : walking ? .1 : entity.boat === 'kayak' && inside ? .075 : (layout || transfer || helmet) && inside ? .142 : .35;
     if (this.camera.near !== near) {
       this.camera.near = near;
       this.camera.updateProjectionMatrix();
@@ -1162,14 +1163,21 @@ class CameraSystem {
         if (entity.sled) {
           // Follow the grade from a low angle and keep the rider
           // in frame when the camera orbits the sled.
-          const p = entity.position, s = Math.sin(totalYaw), c = Math.cos(totalYaw);
+          // The dog sits between the rider's boots. Look past one
+          // shoulder from behind, easing back to the normal orbit at
+          // the sides and front. Keep the aim down the actual slope.
+          const pair = entity.dogRider;
+          const angle = pair ? totalYaw + .49 * Math.max(0, Math.cos(totalYaw - yaw)) ** 2 : totalYaw;
+          const p = entity.position, s = Math.sin(angle), c = Math.cos(angle);
           const dist = (3.25 + this.smoothedSpeed * .044) * this.zoomMultiplier;
           const d = Math.cos(this.orbitPitchOffset) * dist;
           const x = p.x - s * d, z = p.z - c * d;
           const rise = groundHeight(x, z) - groundHeight(p.x, p.z);
           const y = p.y + rise + 1.71 * this.zoomMultiplier + Math.sin(this.orbitPitchOffset) * dist;
           desiredPos.set(x, Math.max(y, p.y + rise + .57), z);
-          desiredLook.set(p.x + s * 3.2, p.y + .39 - rise * 3.2 / dist, p.z + c * 3.2);
+          const lead = pair ? 1.8 * THREE.MathUtils.smoothstep(this.zoomMultiplier, .48, 1) : 3.2;
+          desiredLook.set(p.x + Math.sin(totalYaw) * lead, p.y + (pair ? .55 : .39) - rise * lead / dist,
+            p.z + Math.cos(totalYaw) * lead);
           break;
         }
         // Lamp: a semi or a pickup towing (trailers.js): the view is of the whole rig, from behind its trailer, and
@@ -1178,15 +1186,22 @@ class CameraSystem {
         if (entity.type === 'kayak' && entity.dogRider) {
           // See past the paddler to the bow. Keep the target on the
           // boat during a full orbit, even at the closest zoom.
-          const over = totalYaw + .34;
-          const distance = 5.65 * this.zoomMultiplier;
+          // The motorboat's helm is on the opposite side to the pedal boat.
+          const motor = entity.boat === 'motorboat';
+          const over = totalYaw + (motor ? -.28 : .34);
+          const canoe = entity.boat === 'canoe', tube = entity.boat === 'tube';
+          const range = motor ? 8.35 : canoe ? 6.35 : tube ? 4.15 : 5.65;
+          // At full zoom a whole canoe still has to fit across the view.
+          const wide = THREE.MathUtils.smoothstep(this.zoomMultiplier, .45, 1);
+          const distance = range * this.zoomMultiplier + (canoe ? .84 : motor ? .64 : 0) * (1-wide);
           const arm = Math.cos(this.orbitPitchOffset)*distance;
           const x = entity.position.x - Math.sin(over)*arm;
           const z = entity.position.z - Math.cos(over)*arm;
           const eye = entity.position.y + .72 + (.386+.85*Math.sin(this.orbitPitchOffset))*distance;
           desiredPos.set(x,Math.max(floorUnder(x,z,entity.position.y)+.65,eye),z);
-          desiredLook.set(entity.position.x + Math.sin(ahead)*.68,
-            entity.position.y + .64 + .15*distance,entity.position.z + Math.cos(ahead)*.68);
+          const lead = (canoe ? .38 : .68) * wide;
+          desiredLook.set(entity.position.x + Math.sin(ahead)*lead,
+            entity.position.y + (canoe ? .44 : .56) + .15*distance*wide,entity.position.z + Math.cos(ahead)*lead);
           break;
         }
         // Frame both skydivers. Pivot about the pair so that orbiting
@@ -1222,7 +1237,7 @@ class CameraSystem {
         // Orbit the look-ahead at close range, including a turn
         // around the aircraft to see the dog in the side window.
         const viewYaw = entity.type === 'person' || entity.type === 'cyclist' || entity.bike ||
-          (entity.type === 'helicopter' && entity.dogRider) ? totalYaw : ahead;
+          entity.special === 'buggy' || entity.dogRider ? totalYaw : ahead;
         desiredLook.set(
           entity.position.x + Math.sin(viewYaw) * 5.2,
           entity.position.y + entity.cameraTargetOffset.y + lookUpBias + (this.lookUp || 0),
@@ -1247,9 +1262,9 @@ class CameraSystem {
           transferView(transfer, car, person, desiredPos, desiredLook, this.orbitYawOffset, this.orbitPitchOffset);
           break;
         }
-        if (entity.cockpit) {
+        if (layout) {
           entity.chassisPivot.updateWorldMatrix(true, false);
-          driverView(entity.cockpit.layout, entity.chassisPivot.matrixWorld, desiredPos, desiredLook,
+          driverView(layout, entity.chassisPivot.matrixWorld, desiredPos, desiredLook,
             this.orbitYawOffset, this.orbitPitchOffset, back);
           if (!back) this.steadyDriver(entity, dt, desiredPos, desiredLook);
           break;

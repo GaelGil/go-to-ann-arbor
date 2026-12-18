@@ -405,7 +405,7 @@ function pose(d, dt, s, move) {
     q.copy(yaw).multiply(delta.setFromAxisAngle(Y, turn)).multiply(delta.setFromAxisAngle(X, lift));
     if (r?.ride?.mode) {
       // Fold around the near hip, inside the carrier or along the mat.
-      const arc = r.ride.packed ? .935 - i*.68 : .65 + i*.58;
+      const arc = r.ride.packed ? .935 - i*.68 : r.ride.transit ? 1.66 + i*.48 : .65 + i*.58;
       end.set(Math.sin(arc),-.13,(r.ride.packed ? 1 : -1)*Math.cos(arc)).multiplyScalar(.082*s).add(upper);
     } else end.set(0, 0, -.103 * s * (d.breed.tail ?? 1)).applyQuaternion(q).add(upper);
     link(d, TAIL + i, tail[i], tail[i + 1], upper, end, s*(d.breed.plume ?? 1));

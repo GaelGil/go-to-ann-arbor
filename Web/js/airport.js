@@ -265,6 +265,13 @@ function roundBox(w, h, d, r) {
   return new THREE.ExtrudeGeometry(shape, { depth: d - b * 2, bevelEnabled: true, bevelThickness: b, bevelSize: b * 0.8, bevelSegments: 2, curveSegments: 4 })
     .translate(0, 0, -d / 2 + b);
 }
+// ExtrudeGeometry adds the bevel outside the outline on both sides.
+// Keep the cab within its nominal width so the side glass and handles
+// (and a passenger leaning over the sill) sit outside the bodywork.
+function cabShell(w, h, d) {
+  const radius = .22, bevel = radius * .5 * .8;
+  return roundBox(w - 2 * bevel, h, d, radius);
+}
 function stairTruckGeometries() {
   const P = { yellow: [], steel: [], dark: [], rubber: [], glass: [], white: [], amber: [], red: [] };
   const run = STAIR.top - STAIR.back, rise = STAIR.high - STAIR.low, at = (t) => STAIR.low + (t / run) * rise;
@@ -272,7 +279,7 @@ function stairTruckGeometries() {
   // the chassis rails, the body over the axles, and the cab under the landing
   for (const x of [-0.55, 0.55]) P.dark.push(new THREE.BoxGeometry(0.16, 0.28, 10).translate(x, 0.7, 0.2));
   P.yellow.push(roundBox(2.3, 0.62, 5.7, 0.12).translate(0, 0.98, 0.45));
-  P.yellow.push(roundBox(2.3, 2.05, 2.2, 0.22).translate(0, 1.62, 4.42));
+  P.yellow.push(cabShell(2.3, 2.05, 2.2).translate(0, 1.62, 4.42));
   P.dark.push(new THREE.BoxGeometry(2.34, 0.06, 5.7).translate(0, 0.7, 0.45));
   // the cab's glass all round, door seams, grille, lamps, bumper, mirrors and the beacon on its roof
   P.glass.push(new THREE.BoxGeometry(1.95, 0.85, 0.04).rotateX(-0.08).translate(0, 2.08, 5.53));
@@ -389,7 +396,7 @@ function groundParts(kind) {
   if (kind === 'fueltruck') {
     // the chassis rails and the cab: rounded, its glass all round, door seams and handles, grille, lamps and bumper
     for (const x of [-0.5, 0.5]) P.dark.push(new THREE.BoxGeometry(0.18, 0.3, 8.2).translate(x, 0.72, -0.05));
-    P.paint.push(roundBox(2.4, 1.95, 1.95, 0.22).translate(0, 1.78, 3.32));
+    P.paint.push(cabShell(2.4, 1.95, 1.95).translate(0, 1.78, 3.32));
     P.dark.push(new THREE.BoxGeometry(2.42, 0.06, 1.9).translate(0, 0.84, 3.32));
     P.glass.push(new THREE.BoxGeometry(2.04, 0.82, 0.04).rotateX(-0.07).translate(0, 2.2, 4.3));
     for (const s of [-1, 1]) {
@@ -945,7 +952,7 @@ function createAirport(group) {
       if (i === held || v.blocked || (kind && v.kind !== kind)) continue;
       const [w0, t0, t1] = EXTENT[v.kind], dx = x - v.x, dz = z - v.z, t = dx * v.sn + dz * v.cs, w = dx * v.cs - dz * v.sn;
       const d = Math.hypot(Math.max(0, Math.abs(w) - w0), Math.max(0, t - t1, t0 - t));
-      if (d < reach && (!best || d < best.d)) best = { i, d, x: v.x, z: v.z, yaw: v.heading, kind: v.kind, yaws: v.yaws };
+      if (d < reach && (!best || d < best.d)) best = { i, d, x: v.x, y: v.g, z: v.z, yaw: v.heading, kind: v.kind, yaws: v.yaws };
     }
     return best;
   }

@@ -12,6 +12,7 @@ const lamp = `import { readFileSync } from 'node:fs';
 export default {};
 export const asset = path => readFileSync(new URL(path, ${JSON.stringify(web.href)}));
 export const random = () => .5;
+export const input = () => ({ kind: 'keyboard' });
 export function rumble() {} export function texture() {} export function sound() {} export function save() {}
 export const hot = () => ({ data: {}, keep: (key, make) => make(), dispose() {}, accept() {} });
 export function log() {} export function load() {}

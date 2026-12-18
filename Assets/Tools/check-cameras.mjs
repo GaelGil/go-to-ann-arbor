@@ -387,6 +387,42 @@ for (const speed of [0, 6]) {
   }
 }
 
+// The dog rides in front between the boots. Check the sightline at
+// the rider's shoulders, the direction downhill and a full orbit.
+{
+  const rider = { type:'person', speed:0, heading:0, position:new THREE.Vector3(),
+    chaseDistance:4.8, chaseHeight:2.4, cameraTargetOffset:new THREE.Vector3(), sled:{} };
+  cm.getActiveEntity = () => rider;
+  cm.keys = {};
+  for (const pair of [false,true]) {
+    rider.dogRider = pair;
+    for (const heading of [0,1.07,2.36,4.92]) {
+      rider.heading = heading;
+      const s = Math.sin(heading), c = Math.cos(heading);
+      const side = a => a.x*c-a.z*s, ahead = a => a.z*c+a.x*s;
+      cs.setCameraPreset('chase',true);
+      cs.orbitYawOffset = cs.orbitPitchOffset = 0;
+      cs.zoomMultiplier = 1;
+      for (let j=0; j<75; j++) cs.update(1/60,elapsed+=1/60);
+      const eye = cs.currentPos, aim = cs.currentLookAt;
+      assert.ok(ahead(eye)<-2 && ahead(aim)>1 && Math.abs(side(aim))<.02);
+      const atShoulder = side(eye) * (.49+.25) / (.49-ahead(eye));
+      if (pair) assert.ok(Math.abs(atShoulder)>.255);
+      else assert.ok(Math.abs(atShoulder)<.01);
+    }
+  }
+  rider.dogRider = true;
+  cs.isDragging = true;
+  for (let i=0; i<=48; i++) {
+    cs.orbitYawOffset = i*Math.PI/24;
+    cs.zoomMultiplier = .51;
+    cs.update(1/60,elapsed+=1/60);
+    assert(cs.currentPos.toArray().every(Number.isFinite));
+  }
+  cs.isDragging = false;
+  cs.resetForTeleport();
+}
+
 // No one-frame peek through a facade when walking up to it, looking
 // back or switching straight to a zoomed-out chase. Test the actual
 // near rectangle, independent of the renderer's depth convention.

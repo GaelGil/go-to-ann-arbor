@@ -1,6 +1,7 @@
 import { dressForSnow } from './snow-cover.js';
 import { stepSuspension, treeStrike } from './car-suspension.js';
 import { BIKE_OFF_DV, carBikeGroup, bikeOnCar } from './car-bikes.js';
+import { seatedDriver, steeringMotion } from './cockpit-layout.js';
 import { driverMaterials, outfitCar } from './cockpit.js';
 import { carCargoGroup, stepCarried, carriedLeft } from './car-cargo.js';
 import { carDecorGroup, TREE_OFF_DV } from './holidays.js';
@@ -253,6 +254,11 @@ const CAR_HANDLING = {
 // (every kind the player drives keeps its own size on its entity, boxW and boxL, which traffic.js reads too)
 // the electric kinds (audio-sources.js gives them a motor's whine, not an engine)
 const ELECTRIC_CARS = new Set(['evsedan', 'evhatch', 'evsuv', 'evpickup', 'wedgetruck']);
+const TUG_CAB = {
+  seat: { x: 0, y: 1.09, z: -.42 }, floor: .9, low: false,
+  wheel: { y: 1.36, z: 0, r: .17, tilt: Math.PI/2-.6 },
+  eye: { x: 0, y: 1.8, z: -.48 }, rear: -1.62
+};
 const MACHINE_BOX = { dumptruck: [1.3, 4.6], excavator: [1.45, 2.4], stairtruck: [1.25, 5.3], fueltruck: GROUND.fueltruck.box, tug: GROUND.tug.box };
 let paintSlots = 0; // each controller manager's car materials its own (createCarEntity)
 const MACHINES = { dumptruck: 'Dump Truck', excavator: 'Excavator', stairtruck: 'Airstairs', fueltruck: 'Fuel Truck', tug: 'Baggage Tug' };
@@ -557,13 +563,16 @@ const dogBody = collisionBody('person', .3, 0), dogHit = { nx: 0, nz: 0, depth: 
 // actual car as an obstacle for the dog, the owner and their sight lines.
 const dogCar = { obb: {} };
 function dogCarAt(car, p, margin) {
-  if (!car?.cockpit || car.airborne || !car.mesh.visible) return null;
+  if (!car || car.airborne || !car.mesh.visible) return null;
+  // These are no longer part of the street colliders once driven.
+  // Airport equipment is returned to its own collider on dismount.
+  if (!car.cockpit && !car.special && car.rig !== 'semi' && !(car.machine && !GROUND_KINDS.has(car.machine))) return null;
   const q = car.position, reach = car.boxL + car.boxW;
   if (Math.abs(q.x-p.x) > reach+margin || Math.abs(q.z-p.z) > reach+margin) return null;
   const c = dogCar, o = c.obb;
   c.minX = q.x-reach; c.maxX = q.x+reach;
   c.minZ = q.z-reach; c.maxZ = q.z+reach;
-  c.minY = q.y; c.maxY = q.y + (car.cockpit.layout.low ? 1.29 : 1.64);
+  c.minY = q.y; c.maxY = q.y + (car.cockpit ? (car.cockpit.layout.low ? 1.29 : 1.64) : car.special === 'buggy' ? 1.85 : 3.2);
   o.cx = q.x; o.cz = q.z; o.hx = car.boxW; o.hz = car.boxL;
   o.cs = Math.cos(car.heading); o.sn = Math.sin(car.heading);
   return c;
@@ -880,7 +889,10 @@ class ThirdPersonControllerManager {
     const ent = this.getActiveEntity();
     // (somewhere else from a train's cab: the train is left standing on its line, and the player is there in their
     // own car, as a new game starts them; a train can't go anywhere but along its line)
-    if (this.activeMode === 'car' && ent.train) this.restyleCar({ ...OWN_CAR });
+    if (this.activeMode === 'car' && ent.train) {
+      this.restyleCar({ ...OWN_CAR });
+      if (this.dog?.riding) this.dog.board('car',true);
+    }
     this.resetInput();
     if (!Number.isFinite(heading)) heading = ent.heading;
     if (this.activeMode === 'kayak') {
@@ -1695,6 +1707,13 @@ class ThirdPersonControllerManager {
         wheels.push({ steerPivot, tire, isFront: !!w.front });
       }
     }
+    let cab;
+    if (tug) {
+      const seat = new THREE.Group(), pose = seatedDriver(TUG_CAB), steer = steeringMotion();
+      seat.position.copy(TUG_CAB.seat);
+      chassisPivot.add(seat);
+      cab = { seat, layout: TUG_CAB, driver: (car,dt) => pose(steer(true,car.steerAngle,dt)) };
+    }
     const [hw, hl] = MACHINE_BOX[look.kind];
     const shadowGeo = new THREE.PlaneGeometry(hw * 2 + 0.3, hl * 2 + 0.4);
     shadowGeo.rotateX(-Math.PI * 0.5);
@@ -1716,7 +1735,7 @@ class ThirdPersonControllerManager {
     if (!root.parent) this.scene.add(root);
     return {
       type: 'car',
-      machine: look.kind,
+      machine: look.kind, cab,
       boxW: hw, boxL: hl, wheelRadius: GROUND[look.kind]?.tyre ?? 0.54,
       label: MACHINES[look.kind],
       ...(carts.length ? { carts } : {}),
@@ -2377,6 +2396,12 @@ class ThirdPersonControllerManager {
     return spot;
   }
 
+  // The shore mask includes water underneath docks. Both riders
+  // can stand on the deck even when it extends into deep water.
+  openWater(x, z, threshold) {
+    return riverDepth(x, z) > threshold && !(this.livery?.dockTop?.(x, z) > -Infinity) && !(this.docks?.dockTop?.(x, z) > -Infinity);
+  }
+
   // On foot beside what the player was in: the car's driver's side (or the other, or behind or in front of it), the
   // bike's or the helicopter's side; out of a boat onto a dock or bank within a step, else into the water beside it
   placePersonBeside(v, exit = null) {
@@ -2386,7 +2411,7 @@ class ThirdPersonControllerManager {
     p.position.y = v.position.y;
     const decked = this.parking?.inside?.(v.position.x, v.position.z) && v.position.y > groundHeight(v.position.x, v.position.z) + 2;
     const free = (x, z) => {
-      if (riverDepth(x, z) > 0.02 && !(this.livery?.dockTop(x, z) > -Infinity) && !(this.docks?.dockTop(x, z) > -Infinity)) return false;
+      if (this.openWater(x, z, .02)) return false;
       const y = this.getGroundHeight(x, z, 'person');
       if (decked && Math.abs(y - v.position.y) > 1.2) return false;
       const inBowl = carSurface(x, z) !== null;
@@ -2411,7 +2436,7 @@ class ThirdPersonControllerManager {
         const wide = v.boat === 'motorboat' ? 1.9 : v.boat === 'paddleboat' || v.boat === 'rowboat' ? 1.6 : 1.1;
         for (const s of [wide, -wide, wide + 0.8, -(wide + 0.8)]) {
           const x = v.position.x + cs * s, z = v.position.z - sn * s;
-          if (riverDepth(x, z) > 0.08 && !(this.livery?.dockTop(x, z) > -Infinity) && !(this.docks?.dockTop(x, z) > -Infinity)) { spot = { x, z, wet: true }; break; }
+          if (this.openWater(x, z, .08)) { spot = { x, z, wet: true }; break; }
         }
       }
     } else {
@@ -2487,6 +2512,55 @@ class ThirdPersonControllerManager {
     return null;
   }
 
+  // Long vehicles use the distance to the side or cab, not the
+  // centre of the rig. Keep both ways of boarding on the same fleet.
+  nearbyFleet({ x, z }, offer) {
+    const machine = this.roadWork?.nearestMachine(x, z, 2.5);
+    if (machine) offer('machine', machine, machine.machine.kind);
+    const special = this.specials?.nearest(x, z, 2.5);
+    if (special) offer('special', special, special.v.kind);
+    const semi = this.truckRigs?.nearest?.(x, z, 2.5);
+    if (semi) offer('semi', semi, 'semi');
+    const ground = this.airport?.nearestGround?.(x, z, 2.5);
+    if (ground) offer('ground', ground, ground.kind);
+  }
+
+  // Airstairs or a ground truck left standing belong to the airport
+  // again. Claim the actual vehicle instead of boarding its old copy.
+  groundReturned(car) {
+    return GROUND_KINDS.has(car.machine) && !this.airport?.groundHeld &&
+      this.airport?.nearestGround?.(car.position.x, car.position.z, 1, car.machine);
+  }
+
+  // Both walkers and dogs use the same launch points, distances and
+  // rental availability. An optional set of scratch results is reused
+  // when polling the dog's prompt so competing sources stay distinct.
+  nearbyBoats({ x, z }, offer, scratch) {
+    const beach = this.kayakLaunches?.nearest(x, z, 3, scratch?.beach);
+    if (beach) offer('beach', beach, beach.d / 3, beach.x, beach.z, 'kayak');
+    const boat = this.livery?.nearest(x, z, 3.2, null, scratch?.rental);
+    if (boat) offer('boat', boat, boat.d / 3.2, boat.x, boat.z, boat.kind);
+    const tied = this.docks?.nearest(x, z, 3.2, null, scratch?.tied);
+    if (tied) offer('tied', tied, tied.d / 3.2, tied.x, tied.z, tied.kind);
+    const river = this.riverPeople?.nearest?.(x, z, 3, null, scratch?.river);
+    if (river) offer('river', river, river.d / 3, river.x, river.z, river.kind);
+    // A motorboat floats free of its trailer. Board from beside the
+    // bunks or at the nearest point of a hull already on the water.
+    const own = this.ownBoatAfloat();
+    if (own) {
+      const d = hullDistance(x, z, own.fromX, own.fromZ, own.yaw);
+      if (d < 3.2) {
+        const launch = scratch?.own ?? {};
+        launch.at = own; launch.thex = this.entities.car.trailer.thex; launch.own = true;
+        offer('launch', launch, d / 4, own.fromX, own.fromZ, 'motorboat');
+      }
+    }
+    const off = this.truckRigs?.boatAfloat?.(x, z, 3.2);
+    if (off && off.d < 3.2) offer('launch', off, off.d / 4, off.x, off.z, 'motorboat');
+    const adrift = this.truckRigs?.nearestBoat?.(x, z, 3.2);
+    if (adrift && adrift.d < 3.2) offer('runabout', adrift.b, adrift.d / 4, adrift.x, adrift.z, 'motorboat');
+  }
+
   // `peek`: only say what F would do now (main.js's hint), changing nothing
   enterOrExit(parked = null, traffic = null, peek = false) {
     const mode = this.activeMode;
@@ -2552,32 +2626,14 @@ class ThirdPersonControllerManager {
     for (const [m, reach] of [['car', 4.2], ['cyclist', 2.4], ['kayak', 7], ['helicopter', 7.5]]) {
       const e = this.entities[m];
       // airstairs or a ground truck left standing are taken back as the airport's (nearestGround below)
-      if (m === 'car' && GROUND_KINDS.has(e.machine) && !this.airport?.groundHeld && this.airport?.nearestGround?.(e.position.x, e.position.z, 1, e.machine)) continue;
+      if (m === 'car' && this.groundReturned(e)) continue;
       if (m === 'helicopter' && e.position.y - this.helicopterFloor(e, e.position.y) > 0.8) continue;
       consider(m, e.position, reach);
     }
-    // a kayak pulled up on the bank at a put-in (kayak-launches.js)
-    const beach = this.kayakLaunches?.nearest(p.position.x, p.position.z, 3);
-    if (beach && beach.d / 3 * facing(beach.x, beach.z) < score) { score = beach.d / 3 * facing(beach.x, beach.z); best = { mode: 'kayak', beach }; }
-    // a rental kayak or pedal boat at the Gallup Park livery (gallup-livery.js)
-    const boat = this.livery?.nearest(p.position.x, p.position.z, 3.2);
-    if (boat && boat.d / 3.2 * facing(boat.x, boat.z) < score) { score = boat.d / 3.2 * facing(boat.x, boat.z); best = { mode: 'kayak', boat }; }
-    // a canoe, kayak or rowboat tied up at a dock (boat-docks.js)
-    const tied = this.docks?.nearest(p.position.x, p.position.z, 3.2);
-    if (tied && tied.d / 3.2 * facing(tied.x, tied.z) < score) { score = tied.d / 3.2 * facing(tied.x, tied.z); best = { mode: 'kayak', tied }; }
-    // a kayaker or a tuber going by on the river, within reach from the bank or the shallows (river-people.js)
-    const river = this.riverPeople?.nearest?.(p.position.x, p.position.z, 3);
-    if (river && river.d / 3 * facing(river.x, river.z) < score) { score = river.d / 3 * facing(river.x, river.z); best = { mode: 'kayak', river }; }
-    // a boat on its trailer, backed into the water till it floats: the player's own, or one left there; or one launched
-    // before and left floating (trailers.js)
-    const far = (d) => d / 3.2;
-    const takeBoat = (x, z, d, more) => { const s = far(d) * 0.8 * facing(x, z); if (d < 3.2 && s < score) { score = s; best = { mode: 'kayak', ...more }; } };
-    const own = this.ownBoatAfloat();
-    if (own) takeBoat(own.fromX, own.fromZ, hullDistance(p.position.x, p.position.z, own.fromX, own.fromZ, own.yaw), { launch: { at: own, thex: this.entities.car.trailer.thex, own: true } });
-    const off = this.truckRigs?.boatAfloat?.(p.position.x, p.position.z, 3.2);
-    if (off) takeBoat(off.x, off.z, off.d, { launch: off });
-    const adrift = this.truckRigs?.nearestBoat?.(p.position.x, p.position.z, 3.2);
-    if (adrift) takeBoat(adrift.x, adrift.z, adrift.d, { runabout: adrift.b });
+    this.nearbyBoats(p.position, (source, item, distance, x, z) => {
+      const s = distance * facing(x, z);
+      if (s < score) { score = s; best = { mode: 'kayak', [source]: item }; }
+    });
     // a bike on a rack or an e-bike at a dock by the Diag (bike-racks.js)
     const rideFacing = (x, z) => this.clearAccess(p.position, x, groundHeight(x, z), z) ? facing(x, z) : Infinity;
     const rack = this.bikeRacks?.nearest(p.position.x, p.position.z, 1.8, rideFacing,
@@ -2595,18 +2651,10 @@ class ThirdPersonControllerManager {
     const near = parked?.nearest(p.position.x, p.position.z, 4.2, (c) =>
       this.clearAccess(p.position, c.x, c.g + c.y, c.z, c.collider) ? facing(c.x, c.z) : Infinity, p.position.y);
     if (near) consider('car', near, 4.2, near);
-    // a dump truck or excavator at the road work, from beside its cab or tracks
-    const mach = this.roadWork?.nearestMachine(p.position.x, p.position.z, 2.5);
-    if (mach && mach.d / 2.5 * facing(mach.x, mach.z) < score) { score = mach.d / 2.5 * facing(mach.x, mach.z); best = { mode: 'car', machine: mach }; }
-    // a snowplow, a tow truck or a trail buggy parked about the town (special-vehicles.js)
-    const sp = this.specials?.nearest(p.position.x, p.position.z, 2.5);
-    if (sp && sp.d / 2.5 * facing(sp.x, sp.z) < score) { score = sp.d / 2.5 * facing(sp.x, sp.z); best = { mode: 'car', special: sp }; }
-    // a semi backed up to a loading dock, from beside its cab (trailers.js)
-    const semi = this.truckRigs?.nearest(p.position.x, p.position.z, 2.5);
-    if (semi && semi.d / 2.5 * facing(semi.x, semi.z) < score) { score = semi.d / 2.5 * facing(semi.x, semi.z); best = { mode: 'car', semi }; }
-    // the airport's rolling airstairs, its fuel truck and its baggage tugs, from beside the cab or the seat (airport.js)
-    const st = this.airport?.nearestGround?.(p.position.x, p.position.z, 2.5);
-    if (st && st.d / 2.5 * facing(st.x, st.z) < score) { score = st.d / 2.5 * facing(st.x, st.z); best = { mode: 'car', ground: st }; }
+    this.nearbyFleet(p.position, (source, item) => {
+      const s = item.d / 2.5 * facing(item.x, item.z);
+      if (s < score) { score = s; best = { mode: 'car', [source]: item }; }
+    });
     // a train's locomotive standing or creeping on its line, from beside its cab (railways.js)
     const cab = this.railways?.nearestCab?.(p.position.x, p.position.z, p.position.y, 3);
     if (cab && cab.d / 3 * facing(cab.x, cab.z) < score) { score = cab.d / 3 * facing(cab.x, cab.z); best = { mode: 'car', train: cab }; }
@@ -3573,6 +3621,20 @@ class ThirdPersonControllerManager {
     this.avatarLook = custom ? look : null;
   }
 
+  // A transit seat may be supplied after the traffic simulation has
+  // moved the bus. In first person the eye already occupies this seat.
+  poseTransit(anchor, pose) {
+    const p = this.entities.person;
+    p._charHidden = false;
+    p.mesh.visible = !this.viewInside;
+    p.rig.perch(anchor, pose);
+    p.crowd.begin();
+    if (!this.viewInside) p.crowd.add(p.rig, 0);
+    p.crowd.end();
+    placeEarbuds(p.earbuds, p.rig, !this.viewInside && this.earbuds);
+    placeAccessories(p.avatar, p.rig, !this.viewInside);
+  }
+
   poseCharacters(dt, focusPos = null) {
     const focus = focusPos || this.getActiveEntity()?.position;
     const maxDistSq = 320 * 320;
@@ -3587,11 +3649,11 @@ class ThirdPersonControllerManager {
       if (this.doorMove) this.doorMove = advanceTransfer(this, this.doorMove, dt);
       if (this.doorMove || (driving && (c?.cab || c?.cockpit))) {
         p._charHidden = false;
-        const driver = this.doorMove ? null : c.cockpit?.driver();
+        const driver = this.doorMove ? null : c.cockpit?.driver() ?? c.cab?.driver?.(c, dt);
         if (this.doorMove) {
           poseTransfer(this.doorMove, c, p);
           p.mesh.visible = this.doorMove.out && this.doorMove.t > .52;
-        } else if (driver) p.rig.perch(c.cockpit.seat, driver);
+        } else if (driver) p.rig.perch((c.cockpit ?? c.cab).seat, driver);
         else p.rig.perch(c.cab.seat, c.cab.pose(c.cab.motion.getY(0)));
         p.crowd.begin(this.doorMove?.pose ?? driver);
         p.crowd.add(p.rig, 0);
@@ -3681,7 +3743,7 @@ class ThirdPersonControllerManager {
         placeAccessories(p.avatar, p.rig, !(this.viewInside && this.activeMode === 'person'), !helmet?.visible && !thrown);
         if (p.cap) { p.cap.removeFromParent(); p.cap = null; }
         if (!this._capsGone) { this._capsGone = true; for (const c of this.scene.children.filter((o) => o.name.startsWith('PlayerCap'))) c.removeFromParent(); }
-      } else if (!p._charHidden) {
+      } else if (!p._charHidden && !this.dog?.companion?.transit) {
         p.earbuds.visible = false;
         hideAccessories(p.avatar);
         if (p.cap) { p.cap.removeFromParent(); p.cap = null; }
@@ -4657,6 +4719,7 @@ class ThirdPersonControllerManager {
       const ride = this.traffic?.busRide();
       if (ride && !ride.gone) { this.rideAlong(ride); p.speed = 0; return; }
       this.getOffBus(ride);
+      if (this.dog?.companion?.activity === 'bus') { this.setMode('dog'); return; }
     }
     if (p.chute) { this.updateChute(dt); return; }
     // the walking camera, eased back from the fall's framing; with the player down on the ground (a splat, knocked

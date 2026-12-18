@@ -1687,6 +1687,10 @@ body.touch-enabled .hud-bottom-right { display: none; }
 
 .touch-actions {
   display: flex;
+  /* A plow or a tow truck adds beacons and rig controls. Keep the
+     exit button on screen and the stick clear on narrow phones. */
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 10px;
   padding-bottom: 22px;
 }
@@ -1808,7 +1812,12 @@ body.touch-enabled .pop-item { min-height: 44px; }
   padding: 12px 24px; border-radius: 14px; background: rgba(12, 16, 22, 0.78); color: #fff;
   font: 600 24px/1.2 system-ui, sans-serif; pointer-events: none; opacity: 0; transition: opacity 0.25s; z-index: 50;
 }
-@media (max-width: 700px) { .notice { font-size: 17px; padding: 9px 16px; } }
+@media (max-width: 700px) {
+  .notice { font-size: 17px; padding: 9px 16px; }
+  body.touch-enabled .notice:not(.citation, .animal-citation) {
+    width: max-content; max-width: calc(100vw - 60px); text-align: center;
+  }
+}
 .notice.animal-citation {
   box-sizing: border-box; width: min(92vw, 516px); padding: 14px 19px;
   background: rgba(12, 16, 22, .92); font: 450 14px/1.4 system-ui, sans-serif;

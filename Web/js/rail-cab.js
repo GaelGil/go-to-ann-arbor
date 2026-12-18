@@ -7,6 +7,7 @@ const seats = {
   charger: { x: -.581, y: 3.445, z: 8.526 },
   diesel: { x: -.642, y: 3.548, z: 5.937 }
 };
+export { seats as CAB_EYES };
 
 // Backlit instrument faces share the train's lettering atlas. The
 // graduations and numerals stay stable at shallow angles in motion.

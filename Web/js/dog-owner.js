@@ -100,7 +100,7 @@ export class DogOwner {
       const d = i < 8 ? 4.35 : i < 16 ? 1.54 : .99;
       const x = p.x-Math.sin(angle)*d, z = p.z-Math.cos(angle)*d;
       const y = this.cm.getGroundHeight(x,z,'person',p.y,true);
-      if (dogParkAt(x,z) !== park || Math.abs(y-p.y) > .65 || riverDepth(x,z) > .19) continue;
+      if (dogParkAt(x,z) !== park || Math.abs(y-p.y) > .65 || this.cm.openWater(x,z,.19)) continue;
       this.goal.set(x,y,z);
       if (!this.cm.dogContact(this.goal,.3,1.74,true) && this.game.trail.clear(p,this.goal,.22)) return true;
     }

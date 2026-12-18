@@ -7,6 +7,7 @@ import { dressAs } from './dog-walking.js';
 import { dogParkAt } from './dog-park-sites.js';
 import { ParkDogs, playLabels } from './dog-friends.js';
 import { DogPeople, DogWalk } from './dog-people.js';
+import { dogCab } from './dog-seats.js';
 import { DogPassenger } from './dog-passenger.js';
 import { DogCompanion } from './dog-companion.js';
 import { DogControl } from './dog-control.js';
@@ -163,8 +164,8 @@ export class PlayerDog {
   // one ride to another, retaining the selected dog and its stamina.
   board(mode, seated = false) {
     const v = this.cm.entities[mode];
-    if (mode === 'helicopter' || mode === 'cyclist' || (mode === 'car' && this.passenger.bike(this.cm.carLook?.kind)) ||
-        (mode === 'kayak' && v.boat === 'kayak')) this.companion.board(mode);
+    if (mode === 'helicopter' || mode === 'cyclist' || (mode === 'car' && (dogCab(v) || this.passenger.bike(this.cm.carLook?.kind))) ||
+        mode === 'kayak') this.companion.board(mode);
     else if (mode === 'car' && v.cockpit) this.passenger.board(v,seated);
   }
 
@@ -430,7 +431,10 @@ export class PlayerDog {
   // Right-hand targets are ready after poseCharacters. Submit together
   // with the crowd a little later in the frame (also in both mirrors).
   afterPose(dt) {
-    if (this.companion.mode) this.companion.update(Math.min(dt,.085));
+    // A route bus gets its body matrix later, during traffic.update.
+    // Pose both passengers only after that frame has been written.
+    if (this.companion.activity === 'bus') this.busStep = Math.min(dt,.085);
+    else if (this.companion.mode) this.companion.update(Math.min(dt,.085));
     else if (this.riding || this.passenger.exiting) this.passenger.update(Math.min(dt,.085));
     else if (this.active) this.fetch.update(dt);
     // The unpersisted dog isn't in the scene's list of vehicle roots.
@@ -439,6 +443,8 @@ export class PlayerDog {
   }
 
   drawDogs(batch) {
+    if (this.busStep != null && this.companion.activity === 'bus') this.companion.update(this.busStep);
+    this.busStep = null;
     this.friends.drawDogs(batch);
     if (this.active && (this.riding || !this.cm.viewInside)) batch.submit(this.rig,this.riding || this.passenger.exiting ? null : this.owner.grip());
   }

@@ -7,8 +7,11 @@ const MAX_RADIUS = 44;
 // Each action button shows a picture only; its words stay as the button's spoken name.
 const TOUCH_ICONS = {
   Sled: 'i-sled', 'Sled again': 'i-sled', 'Get off sled': 'i-get-out', 'Back to top': 'i-reset',
-  Jump: 'i-jump', Hop: 'i-jump', Wheelie: 'i-wheelie', Handbrake: 'i-handbrake', Ascend: 'i-ascend', Descend: 'i-descend',
-  'Ride bike': 'i-bike', 'Ride in kayak': 'i-kayak',
+  Jump: 'i-jump', Hop: 'i-jump', Wheelie: 'i-wheelie', Handbrake: 'i-handbrake', 'Emergency brake': 'i-handbrake', Ascend: 'i-ascend', Descend: 'i-descend',
+  'Ride bike': 'i-bike', 'Ride e-scooter': 'i-bike', 'Ride hoverboard': 'i-bike',
+  'Ride in buggy': 'i-get-in', 'Get off': 'i-get-out',
+  'Ride in kayak': 'i-kayak', 'Ride in canoe': 'i-kayak', 'Ride in rowboat': 'i-kayak',
+  'Ride on tube': 'i-kayak', 'Ride in pedal boat': 'i-kayak', 'Ride in motorboat': 'i-kayak',
   'Ride in plane': 'i-heli', 'Ride in helicopter': 'i-heli',
   'Sniff hydrant': 'i-sniff', 'Sniff tree': 'i-sniff', 'Sniff lamppost': 'i-sniff',
   'Return to human': 'i-walk', 'Get in': 'i-get-in', 'Get out': 'i-get-out', 'Jump out': 'i-jump-out',
@@ -21,6 +24,7 @@ class TouchControls {
     this.stick = document.getElementById('touch-stick');
     this.knob = document.getElementById('touch-stick-knob');
     this.boost = this.root?.querySelector('[data-touch-action="boost"]');
+    this.up = this.root?.querySelector('[data-touch-action="up"]');
     this.buttons = this.root ? [...this.root.querySelectorAll('[data-touch-action]')] : [];
     this.buttonPointers = new Map();
     this.stickPointer = null;
@@ -38,7 +42,6 @@ class TouchControls {
     this.onTow = null; // (main.js) what's towed let go or taken on, shown when there's something to do (setTow)
     this.onTowHold = null; // (main.js) the tow button held down, or let go
     this.tow = this.root?.querySelector('[data-touch-tap="tow"]') ?? null;
-    this.towWords = '';
 
     if (!this.root || !this.stick || !this.knob) return;
 
@@ -158,7 +161,10 @@ class TouchControls {
 
   setGetOutWords(words) {
     if (!this.getInOut || !this.root) return;
-    this.getInOut.hidden = (this.mode === 'dog' && !words) || (this.mode === 'person' && !!this.controller.entities.person.chute);
+    const p = this.controller.entities.person;
+    // Getting on and off a route bus can leave the mode unchanged.
+    if (this.mode === 'person' && this.up) this.up.hidden = !!p.onBus;
+    this.getInOut.hidden = (this.mode === 'dog' && !words) || (this.mode === 'person' && !!p.chute);
     this.getInOut.setAttribute('aria-label', words);
     this.setIcon('getinout', words.startsWith('Play as ') ? 'i-paw' : TOUCH_ICONS[words] || 'i-get-in');
   }
@@ -172,10 +178,6 @@ class TouchControls {
     if (!['person', 'dog', 'car', 'cyclist', 'helicopter', 'kayak'].includes(mode)) return;
     this.reset();
     if (!this.root) return;
-    if (this.getInOut) {
-      this.getInOut.hidden = false;
-      this.setGetOutWords(mode === 'person' ? 'Get in' : 'Get out');
-    }
     if (this.horn) {
       const bark = this.controller.dog?.active;
       this.horn.hidden = mode !== 'car' && !bark;
@@ -185,11 +187,12 @@ class TouchControls {
     this.setIcon('tow', mode === 'dog' ? 'i-paw' : 'i-tow');
     this.mode = mode;
     if (this.siren) this.siren.hidden = mode !== 'car' || !this.sirenCan;
-    if (this.tow) this.tow.hidden = mode !== 'car' || !this.towWords;
+    if (this.tow) this.tow.hidden = true;
     const motorbike = mode === 'car' && this.controller.entities.car.bike && !this.controller.entities.car.quiet;
     const bmx = mode === 'car' && this.controller.entities.car.bmx;
+    const train = mode === 'car' && this.controller.entities.car.train;
     const labels = { boost: mode === 'dog' ? 'Zoom' : mode === 'person' ? 'Run' : bmx ? 'Trick' : 'NOS',
-      up: bmx ? 'Hop' : motorbike ? 'Wheelie' : this.controller.entities.person.sled ? 'Back to top' : mode === 'helicopter' ? 'Ascend' : mode === 'car' ? 'Handbrake' : 'Jump', down: 'Descend' };
+      up: train ? 'Emergency brake' : bmx ? 'Hop' : motorbike ? 'Wheelie' : this.controller.entities.person.sled ? 'Back to top' : mode === 'helicopter' ? 'Ascend' : mode === 'car' ? 'Handbrake' : 'Jump', down: 'Descend' };
     for (const button of this.buttons) {
       const action = button.getAttribute('data-touch-action');
       button.hidden = (action === 'up' && mode !== 'person' && mode !== 'dog' && mode !== 'helicopter' && mode !== 'car') || (action === 'down' && mode !== 'helicopter')
@@ -199,6 +202,7 @@ class TouchControls {
       button.setAttribute('aria-label', labels[action]);
       if (TOUCH_ICONS[labels[action]]) this.setIcon(action, TOUCH_ICONS[labels[action]]);
     }
+    this.setGetOutWords(mode === 'person' ? 'Get in' : 'Get out');
   }
 
   // Stepping into deep water, sitting down, etc. can leave the
@@ -222,9 +226,8 @@ class TouchControls {
   }
 
   setParachute(diving) {
-    const button = this.root?.querySelector('[data-touch-action="up"]');
-    if (!button || this.mode !== 'person') return;
-    button.setAttribute('aria-label', diving ? 'Parachute' : 'Jump');
+    if (!this.up || this.mode !== 'person') return;
+    this.up.setAttribute('aria-label', diving ? 'Parachute' : 'Jump');
     this.setIcon('up', diving ? 'i-parachute' : 'i-jump');
   }
 
@@ -238,7 +241,6 @@ class TouchControls {
 
   // what the tow button would do now, in words; '' hides it
   setTow(words) {
-    this.towWords = words;
     if (!this.tow) return;
     this.tow.hidden = (this.mode !== 'car' && this.mode !== 'dog') || !words;
     if (words) this.tow.setAttribute('aria-label', words);

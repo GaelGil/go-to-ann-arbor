@@ -9,6 +9,7 @@ import { createContactShadowMaterial } from './tsl-materials.js';
 import { createVehicleHeadlight, placeVehicleHeadlight } from './vehicle-lights.js';
 import { dumpTruckGeo, TRUCK_WHEELS } from './road-work.js';
 import { outfitBuses } from './bus-finish.js';
+import { seatedDriver, steeringMotion } from './cockpit-layout.js';
 import { DRIVER, busDriver, fleetNumber } from './bus-layout.js';
 import { BUS_SPEC, BUS_PAINT, buildLoftedBusBodyGeometry, buildBusSignGeometry, buildBusWheelGeo, createBusWheelMaterial, createLoftedBusMaterial } from './bus.js';
 import {
@@ -214,7 +215,13 @@ function liftGeo() {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The trail buggy: +z forward, its middle 0, the ground at 0
+// The trail buggy: +z forward, its middle 0, the ground at 0.
+// Both occupants, the controls and the camera ride on the sprung cage.
+const BUGGY_CAB = {
+  seat: { x: .32, y: .81, z: -.35 }, floor: .625, low: true,
+  wheel: { y: 1.24, z: .135, r: .18, tilt: .36 },
+  eye: { x: .32, y: 1.56, z: -.39 }, rear: -2.62
+};
 // ---------------------------------------------------------------------------------------------------------------------
 const BUGGY = { wb: 2.95, track: 1.98, r: 0.47, w: 0.34, rest: 0.47, travel: 0.36, mountX: 0.42, mountY: 0.62 };
 // the coilovers' top mounts: on the front shock towers' hoop, just over the hood's tubes, and on the rear one over the
@@ -249,7 +256,16 @@ function knobbyGeo(side) {
   return merge(parts);
 }
 // the body and cage (painted tubes), on the chassis; the arms and coilovers are their own (`buggyArmGeo`)
-function buggyGeo() {
+function buggyWheel() {
+  const { wheel } = BUGGY_CAB;
+  const parts = [piece(new THREE.TorusGeometry(wheel.r, .022, 10, 28), 0x121314, 0, 0, 0),
+    cyl(.057, .057, .065, 0x25272b, 0, 0, 0, 18, Math.PI / 2)];
+  for (const a of [.03, Math.PI - .03, -Math.PI / 2])
+    parts.push(rod([0, 0, 0], [wheel.r * Math.cos(a), wheel.r * Math.sin(a), 0], .016, 0x373941));
+  return merge(parts);
+}
+
+function buggyGeo(parked = true) {
   const parts = [], P = 0xffffff, T = 0.028, half = BUGGY.wb / 2;
   // (a tube in the body's paint, or, given its colour `hex`, in plain steel)
   const tube = (a, b, hex = null, r = T) => parts.push(rod(a, b, r, hex ?? P, hex == null ? PAINT | GLOSS : GLOSS, 8));
@@ -300,10 +316,11 @@ function buggyGeo() {
   // the headlamps in the nose, the tail lamps
   parts.push(box(1.1, 0.22, 0.25, 0x1d1e20, 0, 1.02, 0.85));
   // (the driver on the left, +x, as in a car here)
-  parts.push(piece(new THREE.TorusGeometry(0.18, 0.022, 10, 28).rotateX(-0.45), 0x121314, 0.32, 1.14, 0.55));
-  parts.push(rod([0.32, 1.1, 0.6], [0.32, 1.0, 0.85], 0.02, DK));
+  const { seat, wheel } = BUGGY_CAB;
+  if (parked) parts.push(buggyWheel().rotateX(wheel.tilt).translate(seat.x, wheel.y, wheel.z));
+  parts.push(rod([seat.x, wheel.y, wheel.z], [seat.x, 1.0, .85], .035, DK));
   for (const sx of [-1, 1]) {
-    parts.push(box(0.5, 0.12, 0.5, 0x202224, sx * 0.32, 0.72, -0.35));
+    parts.push(box(0.5, 0.12, 0.5, 0x202224, sx * seat.x, seat.y - .09, seat.z));
     parts.push(box(0.5, 0.72, 0.12, 0x202224, sx * 0.32, 1.08, -0.66, -0.12));
     for (const o of [-0.12, 0.12]) parts.push(box(0.05, 0.7, 0.01, 0xb81d1d, sx * 0.32 + o, 1.08, -0.59, -0.12));
     parts.push(box(0.16, 0.1, 0.06, LAMP, sx * 0.38, 0.82, 1.98, 0, 0, 0, SHINE));
@@ -483,7 +500,10 @@ function createSpecialEntity(look, root, reuseLights, roadWorkMat) {
     extra = { busState: state, carState: { value: new THREE.Vector4() },
       cab: { seat, pose: busDriver(), motion: chassisPivot.userData.busMotion } };
   } else {
-    add(tinted(GEO.buggy ??= buggyGeo(), hex));
+    add(tinted(GEO.buggy ??= buggyGeo(false), hex));
+    const rim = add(GEO.rim ??= tinted(buggyWheel(), 0xffffff));
+    rim.position.set(BUGGY_CAB.seat.x, BUGGY_CAB.wheel.y, BUGGY_CAB.wheel.z);
+    rim.rotation.x = BUGGY_CAB.wheel.tilt;
     const B = BUGGY, arms = [];
     for (const sx of [-1, 1]) for (const front of [true, false]) {
       const z = front ? B.wb / 2 : -B.wb / 2, steerPivot = new THREE.Group();
@@ -503,7 +523,14 @@ function createSpecialEntity(look, root, reuseLights, roadWorkMat) {
       arms.push(corner);
     }
     lamp = { headlight: [0.38, 0.82], zFront: 2.0 };
-    extra = { corners: arms, allTerrain: true, tumbleK: 1.8 };
+    const seat = new THREE.Group(), steer = steeringMotion(), pose = seatedDriver(BUGGY_CAB);
+    seat.position.copy(BUGGY_CAB.seat);
+    chassisPivot.add(seat);
+    extra = { corners: arms, allTerrain: true, tumbleK: 1.8,
+      cab: { seat, layout: BUGGY_CAB, driver(car, dt) {
+        rim.rotation.z = steer(true, car.steerAngle, dt);
+        return pose(rim.rotation.z);
+      } } };
   }
   const [hw, hl] = spec.box;
   const shadowGeo = new THREE.PlaneGeometry(hw * 2 + 0.3, hl * 2 + 0.4);
