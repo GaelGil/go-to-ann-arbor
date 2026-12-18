@@ -18,6 +18,7 @@ const { dogParkAt, dogParkFixture, DOG_PARKS } = await import('../../Web/js/dog-
 const { PlayerDog } = await import('../../Web/js/player-dog.js');
 const { createWanted, dogCitation } = await import('../../Web/js/wanted.js');
 const { dogModel } = await import('../../Web/js/dog-model.js');
+const { setStreetLife } = await import('../../Web/js/street-life.js');
 globalThis.__menorahWatch?.unref();
 
 const v = (x,y,z) => new THREE.Vector3(x,y,z);
@@ -651,6 +652,9 @@ for (const b of breeds) {
   dog.position.copy(start);
   dog.position.z += 4;
   dog.teleported();
+  // The Arb's paths empty out overnight. Count the walkers at midday,
+  // so this passes whatever the hour it runs.
+  setStreetLife('midday', null);
   crowd.setBusy(1);
   for (let i=0; i<4; i++) crowd.update(.04,4+i*.04,start.x,start.z,true,true,'dog');
   assert.ok(crowd.stats().out>30);

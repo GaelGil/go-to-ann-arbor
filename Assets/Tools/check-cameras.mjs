@@ -105,6 +105,41 @@ for (const view of ['pov', 'chase']) {
 assert.equal(stats.length, 2);
 assert.deepEqual(stats[0].air, stats[1].air);
 assert(stats.every(s => s.distanceFt > 150 && s.heightFt > 15));
+// Down sooner than predicted, on a roof partway through the sweep: the
+// camera eases round to the landing's angle instead of jumping there. The
+// leaves between it and the car fade (sightLine) all the while.
+{
+  cs.setCameraPreset('chase', true);
+  cs.resetForTeleport();
+  car.position.set(0, 0, 0);
+  tick();
+  for (let i = 1; i < 120; i++) {
+    tick(i / 60, 9.8);
+    if (!cs.jumpCam?.orbit) continue;
+    assert(cs.camera.userData.sightLine?.distanceTo(car.position) < 1, 'foliage cut away');
+    if (cs.jumpCam.orbit.u > .5) break;
+  }
+  assert(cs.jumpCam.orbit.u < .7);
+  const roof = car.position.y;
+  let rel = cs.camera.position.clone().sub(car.position), turned = 0;
+  for (let k = 0; k < 40 && cs.jumpCam?.orbit; k++) {
+    car.airborne = false;
+    car.flightTime = car.vy = 0;
+    car.position.y = roof;
+    car.position.z += car.speed / 60;
+    car.chassisPivot.position.copy(car.position);
+    cs.update(1/60, elapsed += 1/60);
+    const now = cs.camera.position.clone().sub(car.position);
+    assert(now.distanceTo(rel) < .35, 'no pop on an early landing');
+    turned += now.distanceTo(rel);
+    rel = now;
+  }
+  assert(turned > 2, 'still comes round toward the rear');
+  car.position.y = 0;
+  tick();
+  for (let i = 0; i < 70 && cs.jumpCam; i++) tick();
+  stats.length = 2;
+}
 // The side the camera rides on: the open one, away from a tree; the
 // passenger side with a dog leaning out of its window, unless that's the
 // side blocked; and nearer the car for a motorbike.

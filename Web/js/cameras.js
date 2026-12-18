@@ -567,7 +567,9 @@ class CameraSystem {
     const o = jc.orbit;
     if (o && cop?.airborne) this.leaveOrbit(jc, 'a cruiser follows them off it');
     else if (o) {
-      o.u = Math.max(o.u, entity.airborne ? Math.min(1, ((entity.flightTime || 0) - o.t0) / o.tLeft) : 1);
+      // (down sooner than predicted, on a roof or a rise: eased round to the landing's angle over the hold, not cut)
+      o.u = entity.airborne ? Math.max(o.u, Math.min(1, ((entity.flightTime || 0) - o.t0) / o.tLeft))
+        : o.u + (1 - o.u) * (1 - Math.exp(-dt * 4));
       let want = -1, wantLift = 0;
       for (let i = 0; i < ORBIT_TRIES.length; i += 2) {
         const r = Math.max(5.4, o.R * ORBIT_TRIES[i]), lift = ORBIT_TRIES[i + 1];
@@ -581,6 +583,8 @@ class CameraSystem {
         if (want > 0) { o.r += (want - o.r) * k; o.lift += (wantLift - o.lift) * k; }
         jumpOrbit(o, o.side, o.u, p.x, p.y, p.z, o.r, o.lift, this.currentPos);
         this.currentLookAt.set(p.x, p.y + 0.6, p.z);
+        // the leaves and branches between it and the car fade away, as for the follow views
+        this.camera.userData.sightLine = this.currentLookAt;
         this.camera.position.copy(this.currentPos);
         this.camera.lookAt(this.currentLookAt);
         return true;
