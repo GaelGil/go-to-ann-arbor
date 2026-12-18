@@ -82,6 +82,7 @@ import { buildAnimals } from './animals.js';
 import { buildBandShell } from './band-shell.js';
 import { buildRestrooms } from './restrooms.js';
 import { buildDraftedHouses } from './drafted-houses.js';
+import { createYardFences } from './yard-fences.js';
 import { firstFrameDrawn } from './first-frame.js';
 import { buildHelipads } from './helipads.js';
 import { speedLimitAt } from './speed-limits.js';
@@ -1130,6 +1131,14 @@ async function initApp() {
     for (const made of houseStream.built.values()) housePosts(made, true);
     houseStream.onPosts = housePosts;
   } else if (houseGroup) housePosts(houseGroup, true);
+  // the fences and hedges between the houses' yards, found in the LiDAR along the lot lines (yard-fences.js): streamed
+  // by square with the houses, each panel solid while its square is here and knocked over by a fast car
+  const yardFences = await createYardFences(scene, groundStreamCenter());
+  yardFences.onColliders = (added, removed) => {
+    if (removed.length) removeColliders(removed);
+    if (added.length) addColliders(added);
+  };
+  for (const made of yardFences.built.values()) addColliders(made.colliders);
   // Lamp: snow lies where it really lies today (snow-cover.js), on what stands still: moving traffic, people, the
   // river and the sky stay as they are
   // (only once there is snow: on a bare day the materials keep their shaders as they are)
@@ -4225,6 +4234,7 @@ async function initApp() {
       const { x, z } = cameraSystem.camera.position;
       updateGroundStreaming(x, z);
       houseStream?.update(x, z);
+      yardFences.update(x, z);
     } else if (TIER.stream) putStreamedGround(); // (the tiles waiting go in one a frame, between the Xbox's scans)
     // the far city's blocks give way to the detailed buildings and houses now drawn (far-city.js)
     farCityPart.made.update(rawDt, camAt, leapt && !warmupFrame);
