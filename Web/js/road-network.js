@@ -6,6 +6,7 @@ import {
   getTownBoundsAtZ,
   BLOCKS
 } from './city-config.js';
+import { staticGrid } from './static-grid.js';
 import { GEO } from './city-geodata.js';
 import { polygonBoxOverlaps } from './building-collision.js';
 import { curbParking, linkOf } from './curb-parking.js';
@@ -30,31 +31,46 @@ const ALL_WAY_STOPS = [[-118, -98], [-216, -102]];
 
 function buildRoadNetwork(sidewalks, obstacles, signalIntersections = []) {
   // 1. Spatial hash of ground footprints: curbs bound the roads, everything else also blocks pedestrians
-  const hash = new Map();
-  const cellKey = (ix, iz) => (ix + 512) * 1024 + iz + 512;
+  const footprints = [];
+  for (const r of sidewalks) footprints.push({ minX: r.minX, maxX: r.maxX, minZ: r.minZ, maxZ: r.maxZ, curb: true });
+  for (const r of obstacles) footprints.push(r);
+  const { bucket, start, ids } = staticGrid(CELL, visit => {
+    for (let i = 0; i < footprints.length; i++) {
+      const r = footprints[i];
+      visit(r.minX, r.minZ, r.maxX, r.maxZ, i);
+    }
+  });
 
-  function insert(r) {
+  // Bus shelters are fitted to the completed network. Index just
+  // those additions separately, after the fixed obstacles in each cell.
+  const additions = new Map();
+  const cellKey = (ix, iz) => ix * 65536 + iz;
+  function addWalkObstacle(box) {
+    const r = { ...box, pedestrianOnly: true };
     for (let ix = Math.floor(r.minX / CELL); ix <= Math.floor(r.maxX / CELL); ix++) {
       for (let iz = Math.floor(r.minZ / CELL); iz <= Math.floor(r.maxZ / CELL); iz++) {
-        const k = cellKey(ix, iz);
-        if (!hash.has(k)) hash.set(k, []);
-        hash.get(k).push(r);
+        const key = cellKey(ix, iz);
+        if (!additions.has(key)) additions.set(key, []);
+        additions.get(key).push(r);
       }
     }
   }
-  for (const r of sidewalks) insert({ minX: r.minX, maxX: r.maxX, minZ: r.minZ, maxZ: r.maxZ, curb: true });
-  for (const r of obstacles) insert(r);
 
+  function overlaps(r, minX, maxX, minZ, maxZ, fn) {
+    return r.minX < maxX && r.maxX > minX && r.minZ < maxZ && r.maxZ > minZ && fn(r)
+      && (!r.polygon || polygonBoxOverlaps(r.polygon, (minX + maxX) / 2, (minZ + maxZ) / 2, (maxX - minX) / 2, (maxZ - minZ) / 2));
+  }
   // Calls fn(rect) for every footprint overlapping the box until fn returns true
   function query(minX, maxX, minZ, maxZ, fn) {
     for (let ix = Math.floor(minX / CELL); ix <= Math.floor(maxX / CELL); ix++) {
       for (let iz = Math.floor(minZ / CELL); iz <= Math.floor(maxZ / CELL); iz++) {
-        const list = hash.get(cellKey(ix, iz));
-        if (!list) continue;
-        for (const r of list) {
-          if (r.minX < maxX && r.maxX > minX && r.minZ < maxZ && r.maxZ > minZ && fn(r)
-            && (!r.polygon || polygonBoxOverlaps(r.polygon, (minX + maxX) / 2, (minZ + maxZ) / 2, (maxX - minX) / 2, (maxZ - minZ) / 2))) return true;
+        const c = bucket(ix, iz);
+        if (c >= 0) for (let k = start[c]; k < start[c + 1]; k++) {
+          if (overlaps(footprints[ids[k]], minX, maxX, minZ, maxZ, fn)) return true;
         }
+        if (!additions.size) continue;
+        const list = additions.get(cellKey(ix, iz));
+        if (list) for (const r of list) if (overlaps(r, minX, maxX, minZ, maxZ, fn)) return true;
       }
     }
     return false;
@@ -1390,7 +1406,6 @@ function buildRoadNetwork(sidewalks, obstacles, signalIntersections = []) {
   laneCells.clear();
   jgrid.clear();
   const isRoadClear = (x, z, clear = 0.15) => !blockedOnStreet(x, z, clear);
-  const addWalkObstacle = r => insert({ ...r, pedestrianOnly: true });
   return { nodes, edges, paintEdges, connector, curvePoint, walkable, onSidewalk, isRoadClear, addWalkObstacle, get roundaboutMoves() { return roundaboutMoves; } };
 }
 

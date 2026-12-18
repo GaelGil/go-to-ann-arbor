@@ -6,6 +6,7 @@ import {
   createLoftedHelicopterMaterial, createRotorDisc, MAIN_ROTOR, TAIL_ROTOR
 } from './helicopter.js';
 import { groundHeight } from './terrain.js';
+import { MOBILE } from './device-tier.js';
 
 // Lamp: the police helicopter, up once the player's wanted at four stars or more (traffic.js pursuit): the player's
 // own model in the police's dark navy and white, flying in from a few hundred metres off and keeping low out
@@ -127,9 +128,12 @@ function createPoliceHeli(scene) {
   // standing on its spot, rotors still, or nowhere when there's none or the player has it
   function rest() {
     const at = state.taken ? null : state.home;
+    // Match the rest of the airport fleet. A turn downtown can otherwise
+    // link all the rotor and body shaders for a helicopter six km away.
+    const eye = MOBILE && state.camera?.position;
+    root.visible = !!at && (!eye || (eye.x - at.x) ** 2 + (eye.z - at.z) ** 2 <= 1800 ** 2);
     if (state.parked === at) return;
     state.parked = at;
-    root.visible = !!at;
     shaft.visible = pool.visible = glare.visible = false;
     spot.intensity = 0;
     if (!at) return;

@@ -5,7 +5,8 @@
 // (releaseUploaded, from the frame step). What the game reads later (ground height, collisions) is its own data, not
 // these meshes. Instanced attributes, which streaming rewrites, and anything a part marks `userData.keepArrays` stay.
 
-import { BufferGeometry, BufferAttribute } from 'three/webgpu';
+import { BufferGeometry, BufferAttribute, StaticDrawUsage } from 'three/webgpu';
+import { unpackVertices } from './vertex-pack.js';
 
 // each buffer waiting, with how many rounds it has waited and whether it's an index
 const pending = new Map();
@@ -15,6 +16,35 @@ let freedTotal = 0;
 // (set by main.js on a phone: see releaseUploaded)
 let keepUndrawn = false;
 export function keepUndrawnArrays(on) { keepUndrawn = on; }
+
+// Far-away city meshes often spend an entire drive waiting for a first upload.
+// On phones, hold just the compressed bytes until Three (or another reader)
+// first needs the array. Restore an ordinary writable property in one step.
+// The shared descriptor must never close over the original typed array.
+const packed = new WeakMap();
+export function packedBuffer(a) { return packed.get(a); }
+const coldArray = {
+  enumerable: true, configurable: true,
+  get() {
+    const { data, Type, length, index } = packed.get(this);
+    const array = new Type(length);
+    unpackVertices(data, array, index);
+    this.array = array;
+    return array;
+  },
+  set(value) {
+    Object.defineProperty(this, 'array', { value, writable: true, enumerable: true, configurable: true });
+    packed.delete(this);
+  }
+};
+function packBuffer(a, index, pack) {
+  const v = a.array, bytes = v.byteLength;
+  if (bytes < 8192 || bytes !== v.buffer.byteLength || a.usage !== StaticDrawUsage) return;
+  const data = pack(v, index);
+  if (!data) return;
+  packed.set(a, { data, Type: v.constructor, length: v.length, bytes, index });
+  Object.defineProperty(a, 'array', coldArray);
+}
 
 // Lamp: a geometry drawn as separate triangles (each with its own three corners, as merged boxes and extrusions are) made
 // to share the corners that are the same in every attribute, with an index: a flat-shaded box's 36 corners become 24,
@@ -92,9 +122,17 @@ function quantize(g) {
   }
 }
 
+// Compact a model before sharing it among batches with separate instance
+// attributes. The shape stays readable for batches added after first draw.
+export function compactModel(g) {
+  const shape = compactVertices(g) || g;
+  quantize(shape);
+  return shape;
+}
+
 // (`compact`: shared corners first, compactVertices, where memory is short: a phone; `bytes`: normals and colors in
 // bytes, quantize, there too)
-export function gpuOnly(root, { compact = false, bytes = compact } = {}) {
+export function gpuOnly(root, { compact = false, bytes = compact, pack = null } = {}) {
   const compacted = compact ? new Map() : null, quantized = bytes ? new Set() : null;
   root.traverse((o) => {
     if (!(o.isMesh || o.isLine || o.isPoints) || o.userData.keepArrays) return;
@@ -110,7 +148,9 @@ export function gpuOnly(root, { compact = false, bytes = compact } = {}) {
     if (!g.boundingBox) g.computeBoundingBox();
     for (const a of [...Object.values(g.attributes), g.index]) {
       if (!a || a.isInstancedBufferAttribute || a.isInterleavedBufferAttribute || a.isStorageBufferAttribute) continue;
-      if (a.array?.length && !pending.has(a)) pending.set(a, { rounds: 0, index: a === g.index });
+      if (pending.has(a) || !a.array?.length) continue;
+      pending.set(a, { rounds: 0, index: a === g.index });
+      if (pack) packBuffer(a, a === g.index, pack);
     }
   });
 }

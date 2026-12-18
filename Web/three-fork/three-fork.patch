@@ -1,5 +1,5 @@
 --- three/three.webgpu.js	2026-10-31 10:53:48
-+++ three-fork/three.webgpu.js	2026-12-10 12:51:08
++++ three-fork/three.webgpu.js	2026-12-18 01:48:45
 @@ -5883,6 +5883,8 @@
  		drawParams.instanceCount = instanceCount;
  
@@ -365,30 +365,98 @@
  		const fragmentShader = this.get( fragmentProgram ).shaderGPU;
  		const vertexShader = this.get( vertexProgram ).shaderGPU;
  
-@@ -37249,6 +37546,26 @@
+@@ -37063,17 +37360,27 @@
+ 			vertexShader
+ 		} );
+ 
+-		if ( promises !== null && this.parallel ) {
++		// Lamp: allow the phone's main scene to link new materials between frames.
++		// Pipelines.isReady skips only those draws until _completeCompile publishes them.
++		if ( this.parallel && ( promises !== null || renderObject.scene?.userData.linkInBackground ) ) {
+ 
+-			const p = new Promise( ( resolve /*, reject*/ ) => {
++			const watchLink = ( resolve ) => {
+ 
+ 				const parallel = this.parallel;
+ 				const checkStatus = () => {
+ 
++					// A streamed chunk can leave before its program finishes linking.
++					if ( this.data.get( pipeline )?.programGPU !== programGPU || gl.isContextLost() ) {
++
++						resolve?.();
++						return;
++
++					}
++
+ 					if ( gl.getProgramParameter( programGPU, parallel.COMPLETION_STATUS_KHR ) ) {
+ 
+ 						this._completeCompile( renderObject, pipeline );
+-						resolve();
++						resolve?.();
+ 
+ 					} else {
+ 
+@@ -37083,11 +37390,15 @@
+ 
+ 				};
+ 
+-				checkStatus();
++				// A query in the middle of a live frame can wait for every
++				// outstanding draw in WebKit, even with the parallel extension.
++				if ( promises === null ) requestAnimationFrame( checkStatus );
++				else checkStatus();
+ 
+-			} );
++			};
+ 
+-			promises.push( p );
++			if ( promises === null ) watchLink();
++			else promises.push( new Promise( watchLink ) );
+ 
+ 			return;
+ 
+@@ -37115,6 +37426,7 @@
  
  		}
  
++		if ( this.releaseShaders && data.fragmentShader ) this._releaseLinkShaders( pipeline, data );
+ 		gl.deleteProgram( data.programGPU );
+ 
+ 		this.delete( pipeline );
+@@ -37248,6 +37560,12 @@
+ 			this._logProgramError( programGPU, fragmentShader, vertexShader );
+ 
+ 		}
++
 +		// Lamp: where memory is short (`releaseShaders`, set by the game on a phone), the linked program keeps what it
 +		// needs and the compiled shaders go: each is taken off the program, and let go once no program still being linked
 +		// holds it (ANGLE keeps a shader's translation for as long as it lives). A later pipeline that shares a stage
 +		// compiles it again (createRenderPipeline).
-+		if ( this.releaseShaders ) {
-+
-+			for ( const [ stage, shader ] of [ [ pipeline.fragmentProgram, fragmentShader ], [ pipeline.vertexProgram, vertexShader ] ] ) {
-+
-+				gl.detachShader( programGPU, shader );
-+				const stageData = this.get( stage );
-+				if ( stageData.shaderGPU !== shader ) continue; // (one compiled again since, and this one already let go)
-+				if ( -- stageData.linking > 0 ) continue;
-+				gl.deleteShader( shader );
-+				stageData.shaderGPU = null;
-+				stageData.linking = 0;
-+
-+			}
-+
-+		}
-+
++		if ( this.releaseShaders ) this._releaseLinkShaders( pipeline, pipelineData );
+ 
  		state.useProgram( programGPU );
  
- 		// Bindings
+@@ -37263,7 +37581,23 @@
+ 			programGPU,
+ 			pipeline: programGPU
+ 		} );
++
++	}
++
++	_releaseLinkShaders( pipeline, { programGPU, fragmentShader, vertexShader } ) {
++
++		for ( const [ stage, shader ] of [ [ pipeline.fragmentProgram, fragmentShader ], [ pipeline.vertexProgram, vertexShader ] ] ) {
++
++			this.gl.detachShader( programGPU, shader );
++			const stageData = this.get( stage );
++			if ( stageData.shaderGPU !== shader ) continue;
++			if ( -- stageData.linking > 0 ) continue;
++			this.gl.deleteShader( shader );
++			stageData.shaderGPU = null;
++			stageData.linking = 0;
+ 
++		}
++
+ 	}
+ 
+ 	/**

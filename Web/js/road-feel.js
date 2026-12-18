@@ -8,6 +8,7 @@
 //   and dirt lanes and lots, the parks' dirt and gravel trails and the boardwalks (GEO.trails kinds 1 and 3) and the
 //   footbridges' planks (GEO.riverBridges kind 2), and the
 //   mountain bike trails (data/mtb-trails.json). Everything else is plain pavement.
+import { segmentGrid } from './static-grid.js';
 import { TRAILS } from './hiking-trails.js';
 import { bridgeDecks } from './terrain.js';
 import { cityUniforms } from './tsl-materials.js';
@@ -41,31 +42,15 @@ export function roadCondition(position) {
   return cond;
 }
 
-// Surfaces as segments in a grid of CELL m squares: [kind, half width] per segment, kinds below
+// Surfaces as segments in a grid of 32 m squares: [kind, half width] per segment, kinds below
 export const SURFACE = { none: 0, brick: 1, gravel: 2, dirt: 3, boards: 4 };
 const NAMES = ['', 'brick', 'gravel', 'dirt', 'boards'];
-const CELL = 16;
-const cells = new Map();
-const key = (cx, cz) => cx * 100003 + cz;
-let ready = false, loading = false;
-
-function addLine(kind, half, pts, from) {
-  for (let i = from; i + 3 < pts.length; i += 2) {
-    const ax = pts[i], az = pts[i + 1], bx = pts[i + 2], bz = pts[i + 3];
-    const seg = [kind, half, ax, az, bx, bz];
-    const x0 = Math.floor((Math.min(ax, bx) - half) / CELL), x1 = Math.floor((Math.max(ax, bx) + half) / CELL);
-    const z0 = Math.floor((Math.min(az, bz) - half) / CELL), z1 = Math.floor((Math.max(az, bz) + half) / CELL);
-    for (let cx = x0; cx <= x1; cx++) for (let cz = z0; cz <= z1; cz++) {
-      const k = key(cx, cz);
-      let list = cells.get(k);
-      if (!list) cells.set(k, list = []);
-      list.push(seg);
-    }
-  }
-}
+let cells = null, loading = false;
 
 async function load() {
   loading = true;
+  const lines = [];
+  const addLine = (kind, half, pts, from) => lines.push({ kind, half, pts, from });
   // the parks' dirt and gravel trails and the boardwalks
   let n = 0;
   for (const t of TRAILS) {
@@ -91,17 +76,26 @@ async function load() {
     if (s[0] === 1) bricks++; else loose++;
   }
   for (const t of mtb?.trails || []) addLine(SURFACE.dirt, 0.9, t, 1);
-  ready = true;
+  cells = segmentGrid(32, add => {
+    for (const { kind, half, pts, from } of lines) {
+      for (let i = from; i + 3 < pts.length; i += 2) {
+        add(pts[i], pts[i + 1], pts[i + 2], pts[i + 3], half, kind);
+      }
+    }
+  });
   log(`[road feel] ${bricks} brick streets, ${loose} gravel or dirt ones, ${n} park trails, boardwalks and footbridges, ${mtb?.trails?.length || 0} mountain bike trails`);
 }
 
 // The surface at (x, z): a SURFACE kind (0, plain pavement, until the data has come)
 export function surfaceAt(x, z) {
-  if (!ready) { if (!loading) load(); return 0; }
-  const list = cells.get(key(Math.floor(x / CELL), Math.floor(z / CELL)));
-  if (!list) return 0;
+  if (!cells) { if (!loading) load(); return 0; }
+  const c = cells.cell(x, z);
+  if (c < 0) return 0;
+  const { start, ids, data } = cells;
   let best = 0, bestD = Infinity;
-  for (const [kind, half, ax, az, bx, bz] of list) {
+  for (let k = start[c]; k < start[c + 1]; k++) {
+    const i = ids[k], ax = data[i], az = data[i + 1], bx = data[i + 2], bz = data[i + 3];
+    const half = data[i + 4], kind = data[i + 5];
     const dx = bx - ax, dz = bz - az, len2 = dx * dx + dz * dz;
     const t = len2 > 0 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / len2)) : 0;
     const d = Math.hypot(x - ax - dx * t, z - az - dz * t);

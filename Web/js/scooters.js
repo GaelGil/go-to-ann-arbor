@@ -7,6 +7,7 @@ import { fitBicycle, blockLift } from './wheel-support.js';
 import { footprint, instancedFootprints } from './axle-contact.js';
 import { createContactShadowMaterial } from './tsl-materials.js';
 import { MOTO_SPECS, buildMotoGeometry, createMotoMaterial } from './motorcycles.js';
+import { staticGrid } from './static-grid.js';
 import { ROADS, blockAt } from './city-config.js';
 import { TIER } from './device-tier.js';
 
@@ -59,29 +60,25 @@ function strew() {
 
 // The feed's spots are a phone's GPS, often a few metres out in the street: one that lands in a roadway is moved to the
 // sidewalk on its side of the nearest street (else its tree lawn), where a rider would really have left it
-const CELL = 40;
 let segGrid = null;
-function segments() {
-  if (segGrid) return segGrid;
-  segGrid = new Map();
-  for (const r of ROADS) {
+function segments(visit) {
+  for (let n = 0; n < ROADS.length; n++) {
+    const r = ROADS[n];
     if (r.highway || !(r.w > 0)) continue;
     for (let i = 1; i < r.pts.length; i++) {
       const a = r.pts[i - 1], b = r.pts[i];
-      const x0 = Math.floor((Math.min(a.x, b.x) - r.w) / CELL), x1 = Math.floor((Math.max(a.x, b.x) + r.w) / CELL);
-      const z0 = Math.floor((Math.min(a.z, b.z) - r.w) / CELL), z1 = Math.floor((Math.max(a.z, b.z) + r.w) / CELL);
-      for (let cx = x0; cx <= x1; cx++) for (let cz = z0; cz <= z1; cz++) {
-        const k = cx + ',' + cz;
-        if (!segGrid.has(k)) segGrid.set(k, []);
-        segGrid.get(k).push([a, b, r.w]);
-      }
+      visit(Math.min(a.x, b.x) - r.w, Math.min(a.z, b.z) - r.w,
+        Math.max(a.x, b.x) + r.w, Math.max(a.z, b.z) + r.w, i * ROADS.length + n);
     }
   }
-  return segGrid;
 }
 function onSidewalk(x, z) {
   let best = null, bestD = Infinity;
-  for (const [a, b, w] of segments().get(Math.floor(x / CELL) + ',' + Math.floor(z / CELL)) || []) {
+  const { cell, start, ids } = segGrid ??= staticGrid(40, segments);
+  const c = cell(x, z);
+  if (c >= 0) for (let k = start[c]; k < start[c + 1]; k++) {
+    const { pts, w } = ROADS[ids[k] % ROADS.length], i = Math.floor(ids[k] / ROADS.length);
+    const a = pts[i - 1], b = pts[i];
     const dx = b.x - a.x, dz = b.z - a.z, L2 = dx * dx + dz * dz;
     if (L2 < 0.01) continue;
     const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / L2));

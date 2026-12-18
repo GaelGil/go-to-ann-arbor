@@ -15,7 +15,8 @@ import {
   ROLLBACK, rollbackCab, rollbackGeo, rollbackSpots, piece, box, cyl, rod, merge, lofted, truckTyre, SHINE, PAINT, GLOSS,
   rigMaterial, tinted, setTint, towStep, wrap
 } from './trailers.js';
-import { TIER, XBOX } from './device-tier.js';
+import { MOBILE as LIGHT } from './device-tier.js';
+import { compactModel } from './gpu-only.js';
 
 // Lamp: three vehicles of their own, parked about the town to be found and driven off (as the road work's machines
 // are, controllers.js `specials`, main.js):
@@ -63,7 +64,6 @@ const PAINTS = {
 const DK = 0x26282a, CH = 0xdfe2e5, STEEL = 0x55595d, AMBER = 0xf09018, RED = 0xb3141b, LAMP = 0xf3efe0, GL = 0x1b2329;
 // a box with its edges and corners rounded (radius `r`)
 // (on a phone, not the Xbox, two segments round each edge and fewer round a tyre: still rounded, about half the corners)
-const LIGHT = TIER.name === 'phone' && !XBOX;
 const rbox = (w, h, d, r, hex, x, y, z, rx, ry, rz, opt) => piece(new RoundedBoxGeometry(w, h, d, LIGHT ? 2 : 3, Math.min(r, w / 2, h / 2, d / 2) * 0.999), hex, x, y, z, rx, ry, rz, opt);
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -764,7 +764,7 @@ const _up = new THREE.Vector3(), _dir = new THREE.Vector3();
 async function buildSpecialVehicles(group, nearTrack = null, solids = [], avoid = [], keep = null) {
   group.name = 'SpecialVehicles';
   const parkedGeo = {};
-  const staticGeo = (kind) => parkedGeo[kind] ??= (() => {
+  const buildBody = (kind) => {
     if (kind === 'buggy') {
       const parts = [buggyGeo()], arm = ARM_GEO(), coil = COIL_GEO();
       // (its arms and coilovers posed as the driven one's are, at rest)
@@ -790,7 +790,8 @@ async function buildSpecialVehicles(group, nearTrack = null, solids = [], avoid 
     const parts = [plowGeo(), beaconGeo(false, 3.42, 2.3)];
     for (const w of TRUCK_WHEELS) parts.push(plowWheelGeo(!!w.front, Math.sign(w.x), w.x, 0.54, w.z));
     return merge(parts);
-  })();
+  };
+  const staticGeo = (kind) => parkedGeo[kind] ??= LIGHT ? compactModel(buildBody(kind)) : buildBody(kind);
   // A parked one's body: its kind's shape shared, its paint one instance's tint (the rigs' material reads it per
   // instance, as traffic's do) rather than a colour for each of its corners
   const PAINT_C = new THREE.Color();

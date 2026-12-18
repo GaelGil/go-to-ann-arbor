@@ -127,4 +127,8 @@ function curbStalls() {
   return stalls;
 }
 
+// The signs, road paint and parked cars keep the places they need. The
+// full survey can be rebuilt if another city part asks for it later.
+export function releaseCurbStalls() { stalls = null; }
+
 export { curbParking, curbStalls, linkOf, PARK_W };

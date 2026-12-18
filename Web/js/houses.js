@@ -1,6 +1,6 @@
 import { gpuOnly, dropBuffers } from './gpu-only.js';
 import { createShrubs } from './trees.js';
-import { TIER, uploadOnce } from './device-tier.js';
+import { MOBILE, TIER, uploadOnce } from './device-tier.js';
 import { nextTask } from './next-task.js';
 import * as THREE from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -158,7 +158,7 @@ function streetDirection(cx, cz) {
   return { x: (bx - cx) / L, z: (bz - cz) / L };
 }
 
-// Whether (x, z) is in a driveway's or an alley's mouth (yards.js curb cuts), in 20 m cells
+// Whether (x, z) is in a driveway's or an alley's mouth (yards.js curb cuts)
 function onCurbCut(x, z) {
   return drivewayCuts(curbCuts()).near(x, z);
 }
@@ -166,38 +166,8 @@ function onCurbCut(x, z) {
 // Whether (x, z) is on a driveway, within `pad` metres. The city's paving where it's a car's width or more (a front
 // walk is narrower), read square by square from the yards' files (loadDriveways, before the houses in a square are
 // built); and, where the paving doesn't reach the curb, each curb cut's drive taken as a strip its width from the curb
-// straight in away from the street for DRIVE_LEN (yards.js curb cuts), in 20 m cells
+// straight in away from the street for DRIVE_LEN (yards.js curb cuts)
 const DRIVE_LEN = 36, DRIVE_SQ = 500;
-let driveCells = null;
-function onCutDrive(x, z, pad) {
-  if (!driveCells) {
-    driveCells = new Map();
-    const C = curbCuts();
-    for (let i = 0; i < C.length; i += 5) {
-      const s = [C[i], C[i + 1], -C[i + 2], -C[i + 3], C[i + 4] / 2];
-      const seen = new Set();
-      for (let a = 0; a <= DRIVE_LEN; a += 5) {
-        for (const o of [-s[4], 0, s[4]]) {
-          const px = s[0] + s[2] * a - s[3] * o, pz = s[1] + s[3] * a + s[2] * o;
-          const k = Math.floor(px / 20) * 100000 + Math.floor(pz / 20);
-          if (seen.has(k)) continue;
-          seen.add(k);
-          if (!driveCells.has(k)) driveCells.set(k, []);
-          driveCells.get(k).push(s);
-        }
-      }
-    }
-  }
-  for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
-    const l = driveCells.get((Math.floor(x / 20) + a) * 100000 + Math.floor(z / 20) + b);
-    if (!l) continue;
-    for (const [cx, cz, ux, uz, hw] of l) {
-      const dx = x - cx, dz = z - cz, along = dx * ux + dz * uz;
-      if (along > -pad && along < DRIVE_LEN + pad && Math.abs(dz * ux - dx * uz) < hw + pad) return true;
-    }
-  }
-  return false;
-}
 const inRing = (r, x, z) => {
   let inside = false;
   for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
@@ -305,7 +275,7 @@ function widePaving(x, z, any) {
 // (`any`: any paving a car's width, a cut's or a garage's or not: beside a house, where it's a drive the map left
 // unjoined to the street, rather than out in front of it, where it's a front apron or a patio)
 function onDriveway(x, z, pad = 0, any = false) {
-  if (onCutDrive(x, z, pad)) return true;
+  if (drivewayCuts(curbCuts()).onDrive(x, z, DRIVE_LEN, pad)) return true;
   if (widePaving(x, z, any)) return true;
   return pad > 0 && [[pad, 0], [-pad, 0], [0, pad], [0, -pad]].some(([a, b]) => widePaving(x + a, z + b, any));
 }
@@ -2828,7 +2798,9 @@ function buildHouses(records, addresses = null, { quiet = false, streamed = fals
 // squares: those within `radius` of (x, z) now, the rest a square a frame as the player comes near (update, each
 // frame), and those left 300 m beyond it let go. Every house's collider stays, built or not. The porch details in a
 // square are hidden beyond their own distances (`cullDistance`, scaled by `farCut`), as the scene's culling would.
-const STREAM_CELL = 250;
+// A dense 250 m square can take multiple frames to build on a phone.
+// Split those jobs at the source so a whole house is always built together.
+const STREAM_CELL = MOBILE ? 125 : 250;
 async function streamHouses(records, addresses, { radius, x, z, farCut = 1 }) {
   indexHomes(records);
   const cells = new Map();
@@ -2875,8 +2847,19 @@ async function streamHouses(records, addresses, { radius, x, z, farCut = 1 }) {
     const cx = Math.round(key / 100000), cz = key - cx * 100000;
     return drivewaysRead(cx * STREAM_CELL, cz * STREAM_CELL, (cx + 1) * STREAM_CELL, (cz + 1) * STREAM_CELL);
   };
-  const near = (px, pz) => [...cells.keys()].filter((k) => !built.has(k) && distance(k, px, pz) < radius && pavingRead(k))
-    .sort((a, b) => distance(a, px, pz) - distance(b, px, pz));
+  // Search only the local grid. Most of the city's cells are far away.
+  const wanted = [];
+  function near(px, pz) {
+    wanted.length = 0;
+    const x1 = Math.floor((px + radius) / STREAM_CELL), z1 = Math.floor((pz + radius) / STREAM_CELL);
+    for (let a = Math.floor((px - radius) / STREAM_CELL); a <= x1; a++) {
+      for (let b = Math.floor((pz - radius) / STREAM_CELL); b <= z1; b++) {
+        const k = a * 100000 + b;
+        if (cells.has(k) && !built.has(k) && distance(k, px, pz) < radius && pavingRead(k)) wanted.push(k);
+      }
+    }
+    return wanted.sort((a, b) => distance(a, px, pz) - distance(b, px, pz));
+  }
   // First load only. A dense starting neighborhood can take several
   // seconds to build. Finish each square intact before yielding.
   let started = performance.now();

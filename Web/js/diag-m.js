@@ -5,6 +5,7 @@ import { positionWorld, texture, vec3 } from 'three/tsl';
 import { bumpNormal, gravel } from './surface-tile.js';
 import { drawOver } from './terrain.js';
 import { LIFT } from './ground-lifts.js';
+import { MOBILE } from './device-tier.js';
 
 // the open middle of the Diag's web of walks (its widest clear spot, from the survey's paving)
 const AT = { x: 839.5, z: 300.5 };
@@ -84,6 +85,7 @@ function buildDiagM(group, offsetPolygon) {
   const letter = new THREE.Mesh(geo, drawOver(bronze));
   letter.name = 'DiagBlockM';
   inlay.receiveShadow = letter.receiveShadow = true;
+  if (MOBILE) inlay.userData.cullDistance = letter.userData.cullDistance = 1500;
   group.add(inlay, letter);
 }
 

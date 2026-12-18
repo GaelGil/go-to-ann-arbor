@@ -14,7 +14,7 @@ import { groundHeight, groundTilt } from './terrain.js';
 import { curbStalls } from './curb-parking.js';
 import { vehicleContact, resolveVehicleContact } from './vehicle-physics.js';
 import { createContactShadowMaterial } from './tsl-materials.js';
-import { TIER, XBOX } from './device-tier.js';
+import { TIER, MOBILE } from './device-tier.js';
 import { decoOf, createCarDecor } from './holidays.js';
 import { rackOf, bikeHexOf, createCarBikes } from './car-bikes.js';
 import { cargoOf, cargoHexOf, createCarCargo } from './car-cargo.js';
@@ -31,9 +31,10 @@ import { OTHER_TUMBLE_DV, createTumble, kickTumble, pushTumble, stepTumble, pose
 
 const STALL_W = 2.7, MODULE = 18;
 const NEAR = 55, FAR = Math.round(320 * (TIER.farCut || 1)), SORT_STEP = 12;
-// (on a phone, not the Xbox, made within 350 m and let go past 450: beyond about 60 m they're the light stand-ins anyway)
-const SMALL = TIER.name === 'phone' && !XBOX;
-const CELL = 250, STREAM_R = SMALL ? 350 : 550, LET_GO = SMALL ? 450 : 750;
+// Keep the active physics neighbourhood wider than the visible cars and the parking manoeuvres.
+// On phones, build smaller blocks so crossing into a dense lot doesn't create hundreds of cars at once.
+const CELL = MOBILE ? 125 : 250, STREAM_R = MOBILE ? 205 : 550, LET_GO = MOBILE ? 280 : 750;
+const VISIT_R = 300;
 const LAWN_Y = LIFT.lawn + 0.004; // Lamp: the driveways' height (city-grid.js, LAWN_Y + 0.004)
 import { LIFT } from './ground-lifts.js';
 
@@ -233,6 +234,41 @@ function drivewayCars(out) {
   }
 }
 
+// Store ordinary stalls as six doubles and a reference to their lot until
+// their first visit. Full precision matters: the car, its paint and its
+// accessories are all chosen by hashing the exact coordinates. Keep special
+// stalls (garage chargers, trailers, parking decks) intact.
+function packStalls(cells) {
+  for (const [k, list] of cells) {
+    if (list.length < 8 || !list.every(s => (s.aisle && s.lot) || (s.street && s.curb))) continue;
+    const data = new Float64Array(list.length * 6);
+    for (let i = 0; i < list.length; i++) {
+      const s = list[i], p = i * 6;
+      data[p] = s.x; data[p + 1] = s.z; data[p + 2] = s.yaw;
+      if (s.street) data.set(s.curb, p + 3);
+      else { data[p + 3] = s.aisle.x; data[p + 4] = s.aisle.z; }
+      list[i] = s.lot || null;
+    }
+    cells.set(k, { data, lots: list });
+  }
+}
+
+// Unpack once. Parking jobs and reservations can retain the same stall
+// object through a reload even though its occupant is streamed out.
+function stallsIn(cells, k) {
+  const record = cells.get(k);
+  if (!record?.data) return record;
+  const { data, lots } = record;
+  for (let i = 0; i < lots.length; i++) {
+    const p = i * 6, x = data[p], z = data[p + 1], yaw = data[p + 2];
+    lots[i] = lots[i]
+      ? { x, z, yaw, y: LAWN_Y, lot: lots[i], aisle: { x: data[p + 3], z: data[p + 4] } }
+      : { x, z, yaw, y: 0, street: true, curb: [data[p + 3], data[p + 4], data[p + 5]] };
+  }
+  cells.set(k, lots);
+  return lots;
+}
+
 // `keepOut(x, z)`: where none is parked (a parked trailer rig stands there, trailers.js); `rigs`: the spots of the
 // pickups that tow the parked trailers, a pickup in each
 // `blocked(x, z)`: whether a building stands there (main.js, from the player's colliders), asked of a driveway's car
@@ -355,7 +391,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
       const kind = kindAt(s), c = counts.get(k);
       c[kind] = (c[kind] || 0) + 1;
     }
-    const reach = Math.ceil(LET_GO / CELL) + 1;
+    const reach = Math.ceil(Math.max(LET_GO, VISIT_R) / CELL) + 1;
     for (const k of counts.keys()) {
       const cx = Math.floor(k / 100000 + 0.5), cz = k - cx * 100000;
       const sum = {};
@@ -366,6 +402,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
       for (const kind in sum) most[kind] = Math.max(most[kind] || 0, sum[kind]);
     }
     for (const kind of Object.keys(most)) byKind[kind] = [];
+    if (MOBILE) { packStalls(spotCells); packStalls(emptyCells); }
   } else {
     for (const s of spots) {
       const car = carOf(s);
@@ -530,20 +567,25 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
     }
   }
   // (px, pz): the camera's place; a cell is near or far by its distance from it
-  function streamCells(px, pz) {
+  function streamCells(px, pz, radius = STREAM_R) {
     let changed = false;
     const cellDist = (k) => {
       const cx = Math.floor(k / 100000 + 0.5), cz = k - cx * 100000;
       return Math.hypot(Math.max(cx * CELL - px, 0, px - (cx + 1) * CELL), Math.max(cz * CELL - pz, 0, pz - (cz + 1) * CELL));
     };
     for (const [k, cars] of builtCells) {
-      if (cellDist(k) < LET_GO) continue;
+      if (cellDist(k) < Math.max(LET_GO, radius)) continue;
       releaseCell(cars);
       builtCells.delete(k);
       changed = true;
     }
-    for (const [k, list] of spotCells) {
-      if (builtCells.has(k) || cellDist(k) > STREAM_R) continue;
+    for (let i = Math.floor((px - radius) / CELL); i <= Math.floor((px + radius) / CELL); i++) {
+      for (let j = Math.floor((pz - radius) / CELL); j <= Math.floor((pz + radius) / CELL); j++) {
+        const k = i * 100000 + j;
+        if (!builtCells.has(k) && spotCells.has(k) && cellDist(k) <= radius) fillCell(k, stallsIn(spotCells, k));
+      }
+    }
+    function fillCell(k, list) {
       const cars = [];
       for (const s of list) {
         s.occ = null;
@@ -552,7 +594,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
         cars.push(s.occ = carOf(s));
       }
       // (an empty stall is empty again as its cell is made, whoever parked in it before)
-      for (const s of emptyCells.get(k) || []) { s.occ = null; if (blocked && s.roofed === undefined) s.roofed = underRoof(s); }
+      for (const s of stallsIn(emptyCells, k) || []) { s.occ = null; if (blocked && s.roofed === undefined) s.roofed = underRoof(s); }
       builtCells.set(k, cars);
       changed = true;
     }
@@ -1019,7 +1061,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
       for (let j = Math.floor((z - r) / CELL); j <= Math.floor((z + r) / CELL); j++) {
         const k = i * 100000 + j;
         if (spotCells.has(k) && !builtCells.has(k)) continue;
-        for (const list of [vacancies ? null : spotCells.get(k), emptyCells.get(k)]) {
+        for (const list of [vacancies ? null : stallsIn(spotCells, k), stallsIn(emptyCells, k)]) {
           if (list) for (const s of list) if ((s.street || s.aisle) && !s.roofed && (s.x - x) ** 2 + (s.z - z) ** 2 < r2) out.push(s);
         }
       }
@@ -1030,8 +1072,8 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
   // A trip can finish before the camera streams the neighbourhood. Check the
   // cars it will draw and only use bays that stay vacant after a reload.
   function visitStalls(x, z) {
-    if (streamed) streamCells(x, z);
-    return stallsNear(x, z, 300, [], true);
+    if (streamed) streamCells(x, z, Math.max(STREAM_R, VISIT_R));
+    return stallsNear(x, z, VISIT_R, [], true);
   }
 
   function carsNear(x, z, r, out = []) {

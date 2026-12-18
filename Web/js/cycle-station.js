@@ -3,6 +3,7 @@
 import * as THREE from 'three/webgpu';
 import { attribute, mix, texture } from 'three/tsl';
 import { metalwork, lettering } from './metalwork.js';
+import { MOBILE } from './device-tier.js';
 
 const midnight = 0x172d42, enamel = 0x244f67, edge = 0xaab5b8, black = 0x12191e;
 const mint = 0x5be5c2;
@@ -305,6 +306,7 @@ export function cycleStations(group, racks, floor, obstacles, dislodge) {
   const create = (g, n, name) => {
     const mesh = new THREE.InstancedMesh(g, mat, n);
     mesh.name = name;
+    if (MOBILE) mesh.userData.cullDistance = 1500;
     mesh.castShadow = mesh.receiveShadow = true;
     group.add(mesh);
     return mesh;

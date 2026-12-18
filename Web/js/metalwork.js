@@ -1,6 +1,7 @@
 // Batch panels, shafts and fittings into one indexed mesh, with a
 // compact per-vertex finish. A different finish never costs a draw.
 import * as THREE from 'three/webgpu';
+import { MOBILE } from './device-tier.js';
 
 const TAU = Math.PI * 2;
 const steel = { rough: .47, metal: .5 };
@@ -105,9 +106,13 @@ export function metalwork() {
 // for an entire assembly, with a clear gutter around every inscription.
 export function lettering(name, width, height) {
   const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
+  // Draw the larger sign sheets directly at phone resolution. The
+  // painters (including later kiosk updates) and UVs stay in design units.
+  const scale = MOBILE && Math.max(width, height) >= 1024 ? 0.5 : 1;
+  canvas.width = Math.round(width * scale);
+  canvas.height = Math.round(height * scale);
   const ctx = canvas.getContext('2d');
+  if (scale !== 1) ctx.scale(scale, scale);
   const map = new THREE.CanvasTexture(canvas);
   map.name = name;
   map.colorSpace = THREE.SRGBColorSpace;

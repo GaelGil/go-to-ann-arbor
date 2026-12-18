@@ -27,6 +27,7 @@ import { buildRailways } from './railways.js';
 import { setForecourts } from './wheel-support.js';
 import { pumpSpots, canopyFootprints, insideCanopy, addForecourts } from './gas-stations.js';
 import { buildParkedCars } from './parked-cars.js';
+import { releaseCurbStalls } from './curb-parking.js';
 import { parkPavilions, pavilionRoofs } from './pavilion-sites.js';
 import { REAL_BUILDINGS } from './building-geodata.js';
 import { buildCityBlocks } from './buildings.js';
@@ -50,8 +51,9 @@ import { TouchControls } from './touch-controls.js';
 import { reportTriangles, showTriangles } from './triangle-report.js';
 import { reportMemory, memoryCheckpoint, MEASURE_MEMORY } from './memory-report.js';
 import { gpuOnly, releaseUploaded, useRenderer, keepUndrawnArrays } from './gpu-only.js';
+import { createVertexPacker } from './vertex-pack.js';
 import { multiRange, setMultiRangeRenderer } from './multi-range.js';
-import { TIER, XBOX, QUALITY_CHOOSABLE, qualityChoice, setQualityChoice, richLights } from './device-tier.js';
+import { TIER, XBOX, MOBILE as mobile, QUALITY_CHOOSABLE, qualityChoice, setQualityChoice, richLights } from './device-tier.js';
 // (no squirrels, deer or their sounds where memory is short, as on the Xbox: their skinned bodies, shaders and calls)
 const NO_ANIMALS = XBOX || TIER.name === 'phone';
 import { FILLS, fillWindow, stageSize, RENDER_SCALE } from './stage.js';
@@ -258,7 +260,7 @@ async function initApp() {
     ao: !!TIER.ao,
     outskirts: TIER.outskirts
   };
-  const mobile = QUALITY.phone && !XBOX;
+  let pack = mobile ? createVertexPacker() : null;
   // Kept through a change: a new one would compile every shader again.
   const renderer = await live.keep('renderer', async () => {
     // (on a phone the canvas has no depth buffer of its own: everything is drawn into the passes' targets, each with its
@@ -394,7 +396,7 @@ async function initApp() {
     // phone, where memory is short: the merge holds a second copy of the part's vertices while it's made, and comes
     // before the shared corners above could shrink them)
     const merged = still && TIER.name !== 'phone' ? multiRange(group, renderer) : [];
-    if (still) gpuOnly(group, { compact: TIER.name === 'phone' });
+    if (still) gpuOnly(group, { compact: TIER.name === 'phone', pack });
     for (const m of merged) gpuOnly(m);
     return {
       group, made, culled,
@@ -427,7 +429,8 @@ async function initApp() {
   restoreCityGrid(cityGrid.shared);
   markInit('cityGrid');
   // Lamp: the Argo Cascades' rocks and white water, on the steps of their water (cascades.js)
-  const cascadesPart = live.keep('cascades', () => cityPart((g) => buildCascades(g, waterLevel, riverbedHeight, onB2B, cityUniforms), { still: true }), { inputs: [heights, grid] });
+  const cascadesPart = live.keep('cascades', () => cityPart((g) => buildCascades(g, waterLevel, riverbedHeight, onB2B, cityUniforms),
+    { cull: mobile ? setupSceneCulling : null, still: true }), { inputs: [heights, grid] });
   // Lamp: kayakers and tubers on their way down the river from the cascades (river-people.js)
   const riverPeoplePart = live.keep('riverPeople', () => cityPart((g) => buildRiverPeople(g)), { inputs: [heights, grid], from: ['js/river-people.js', 'js/touring-kayak.js', 'js/river-tube.js', 'js/watercraft.js'] });
   // the real aircraft overhead (planes.js)
@@ -612,6 +615,9 @@ async function initApp() {
   markInit('roadPaint');
   // the protected bike lanes' flex posts and curbs, the boardwalks and steps, and the BIKE ROUTE signs (bike-routes.js)
   const bikeRoutesPart = await live.keep('bikeRoutes', () => cityPart((g) => buildBikeRoutes(g, traffic.made.network), { cull: setupSceneCulling, still: true }), { inputs: [heights, traffic], from: [CITY_MAP, 'js/bike-routes.js', 'js/street-edges.js', 'js/street-plan.js', 'js/street-sites.js', 'js/gallup-docks.js', 'js/timber.js'] });
+  // The snapshot of every pre-routing lane is only used to build the
+  // paint and bikeways. Keep it for live edits and higher tiers' lane wear.
+  if (mobile && !window.webkit?.messageHandlers?.lampLive) trafficSystem.network.paintEdges = null;
   // Traffic lights and stop & yield signs where the road network put them (traffic-controls.js)
   const controlsPart = live.keep('trafficControls', () => cityPart((g) => buildTrafficControls(g, traffic.made.network), { cull: setupSceneCulling, still: true }), { inputs: [heights, traffic, details], from: ['js/traffic-controls.js'] });
   // the crosswalks between junctions, with their flashing beacons and hybrid beacons where the map has them
@@ -672,7 +678,8 @@ async function initApp() {
   const specials = specialsPart.made;
   // The heaps of snow the plows leave in the parking lots' corners, shown on a snowy day and driven up like ramps
   // (snow-banks.js); the lots' parked cars keep off them
-  const snowBanksPart = live.keep('snowBanks', () => cityPart((g) => buildSnowBanks(g)), { inputs: [heights], from: ['js/snow-banks.js'] });
+  const snowBanksPart = live.keep('snowBanks', () => cityPart((g) => buildSnowBanks(g),
+    { cull: mobile ? setupSceneCulling : null }), { inputs: [heights], from: ['js/snow-banks.js'] });
   const snowBanks = snowBanksPart.made;
   // Cars parked in the lots and along the main streets downtown, solid to the player (parked-cars.js)
   const parkedPart = live.keep('parkedCars', () => cityPart((g) => buildParkedCars(g, railways.nearTrack, [...parkingPart.made.stalls, ...pumpSpots(gasStations), ...ARGUS_STALLS], (x, z) => truckRigs.keepOut(x, z) || specials.keepOut(x, z) || snowBanks.keepOut(x, z) || humpsPart.made.keepOut(x, z) || bikeRoutesPart.made.keepOut(x, z), truckRigs.pickupSpots,
@@ -736,7 +743,8 @@ async function initApp() {
     for (const cm of colliderManagers) cm.parkedRevision = (cm.parkedRevision || 0) + 1;
   };
   // Road work: the blocks traffic.js closed, barricaded, coned and dug up (road-work.js); the machines are solid
-  const roadWorkPart = live.keep('roadWork', () => cityPart((g) => buildRoadWork(g, traffic.made.closures)), { inputs: [heights, traffic], from: ['js/road-work.js'] });
+  const roadWorkPart = live.keep('roadWork', () => cityPart((g) => buildRoadWork(g, traffic.made.closures),
+    { cull: mobile ? setupSceneCulling : null }), { inputs: [heights, traffic], from: ['js/road-work.js', 'js/scene-culling.js'] });
   const roadWork = roadWorkPart.made;
   // Potholes from the City's 311 reports (potholes.js, build-potholes.py), felt as a jolt through the car
   const potholeBytes = await asset('data/potholes.json');
@@ -872,6 +880,7 @@ async function initApp() {
   { inputs: [heights, grid, details, traffic, cartsPart], from: ['js/parking-meters.js', 'js/scene-culling.js', 'js/curb-parking.js', 'js/street-plan.js', 'js/street-sites.js'] });
   log(`[meters] ${metersPart.made.kiosks} pay stations and ${metersPart.made.meters} single meters along ${metersPart.made.runs} metered block faces`);
   for (const o of metersPart.made.obstacles || []) allColliders.push(obstacleBox(o));
+  if (mobile) releaseCurbStalls();
   // the utility poles: solid, knocked over by a fast car (utility-poles.js), falling the way it was going, or the
   // nearest way to that clear of a building's wall, so it lies where it can be seen
   const FALL_TRIES = [0, 0.5, -0.5, 1, -1, 1.5, -1.5, 2, -2, 2.6, -2.6];
@@ -1000,6 +1009,7 @@ async function initApp() {
   // their furniture in full only near the player
   const walkInsPart = live.keep('walkIns', () => cityPart((g) => buildWalkIns(g, landmarks.made.walkIns, landmarks.made.covered)), { inputs: [landmarks], from: ['js/more-landmarks.js'] });
   const parts = [rigsPart, specialsPart, shopRoomsPart, walkInsPart, grid, bandShellPart, restroomsPart, draftedPart, cascadesPart, riverPeoplePart, animalsPart, outskirtsPart, landmarks, blocks, details, traffic, highway, arterial, farCityPart, roadPaint, controlsPart, pedSignalsPart, midblockPart, signsPart, railPart, parkedPart, snowBanksPart, launchesPart, liveryPart, roadWorkPart, potholesPart, humpsPart, cartsPart, metersPart, planesPart, scootersPart, racksPart, poolsPart, seatingPart, diamondsPart, footballPart, bleachersPart, roundaboutsPart, barriersPart, docksPart, skatePart, mtbPart, b2bPart, bikeRoutesPart, parkingPart, airportPart, moonPart, starsPart, helipadsPart, brickPart, polesPart];
+  pack = null; // the static city is complete, release its packing workspace
   for (const part of parts) {
     scene.add(part.group);
     cullAlso(part.culled);
@@ -3871,6 +3881,14 @@ async function initApp() {
   }
 
   // Lamp's preview plays out of sight, frame by frame, with no screen to wait for: the warm-up frame compiles there.
+  // Painting every roof and tree in the aerial atlas took a whole third
+  // of a second just as the player accelerated. On phones, paint before
+  // compile so even its first texture upload already has the final pixels.
+  const paintOutskirts = () => paintTown({ blocks: cityBlocks.allBlocks, canopy: streetDetails.canopy });
+  if (mobile && QUALITY.outskirts) {
+    await nextTask();
+    paintOutskirts();
+  }
   if (!window.lampPreview && !warmStart) await precompileShaders();
   markInit('compile');
   // (what the compile just sent up let go now, before the pause that collects it, not a few frames into play)
@@ -4231,6 +4249,12 @@ async function initApp() {
     const warmupFrame = !warmedUp && !warmStart && QUALITY.shadows && !XBOX;
     if (!warmupFrame && !mapCovers && (!warmedUp || !XBOX || leapt || checkTick % 3 === 0)) {
       updateSceneCulling(camAt);
+      // Parked heavy vehicles keep their colliders when out of draw range.
+      if (mobile) {
+        for (const v of specials.parked) {
+          v.group.visible = !v.gone && (v.x - camAt.x) ** 2 + (v.z - camAt.z) ** 2 < 240 ** 2;
+        }
+      }
       lastChecked.copy(camAt);
     }
     if (warmedUp && TIER.warmReach) warmAhead(elapsed);
@@ -4339,6 +4363,9 @@ async function initApp() {
     }
     if (!warmedUp) {
       warmedUp = true;
+      // The first frame must be complete. Once driving, a new scene material
+      // can wait for the browser to link it while existing draws keep moving.
+      if (mobile) scene.userData.linkInBackground = true;
       // The first real draw uploads more static geometry than the shader
       // warm-up. Free those copies before streaming new blocks on a phone.
       if (mobile) freedSinceReport += releaseUploaded(renderer);
@@ -4369,7 +4396,7 @@ async function initApp() {
         audioSystem.unlock();
         setLoadingProgress(1);
         // the town painted from above for the far ground (outskirts.js), once the city's on screen
-        if (QUALITY.outskirts) setTimeout(() => paintTown({ blocks: cityBlocks.allBlocks, canopy: streetDetails.canopy }), 1000);
+        if (!mobile && QUALITY.outskirts) setTimeout(paintOutskirts, 1000);
       });
     }
 

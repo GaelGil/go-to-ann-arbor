@@ -338,39 +338,48 @@ function createPedestrianRoutes({ walkable, onSidewalk }, blockAt, trails = null
   // paved, 1 dirt, 2 asphalt; boardwalks and steps left out), as walk-only tracks of their own: each polyline a chain
   // of segments (before/after), and at either end of it a way on into any other path with a point within 3 m (OSM's
   // ways meet at shared nodes, ends or mid-way). Nothing joins them to the sidewalks: a park's walkers stay in it.
-  // Built on first use; trailsNear finds the segments round a point from a 64 m grid.
+  // Index the survey by path and segment number. Only make the linked
+  // tracks for a path once a pedestrian actually needs it.
   const TRAIL_CELL = 64, JOIN = 3;
-  let trailGrid = null, pointGrid = null;
+  let trailGrid, paths;
+  const chains = [];
   const cellKey = (ix, iz) => ix * 100003 + iz;
   function buildTrails() {
-    trailGrid = new Map(); pointGrid = new Map();
-    const push = (grid, k, v) => { let c = grid.get(k); if (!c) grid.set(k, (c = [])); c.push(v); };
-    for (const t of pathsAcrossWater(trails || [])) {
-      const kind = t[0], chain = [];
-      let previous = null;
+    trailGrid = new Map();
+    paths = pathsAcrossWater(trails || []);
+    for (let n = 0; n < paths.length; n++) {
+      const t = paths[n];
+      let id = n;
       for (let i = 4; i < t.length; i += 2) {
-        const a = { x: t[i - 2], z: t[i - 1] }, b = { x: t[i], z: t[i + 1] };
-        if (Math.hypot(b.x - a.x, b.z - a.z) < 0.05) continue;
-        const track = segment(a, b, { trail: true, kind, width: t[1], chain });
-        if (previous) { previous.after = track; track.before = previous; }
-        chain.push(track);
-        previous = track;
-        // every segment in each cell it passes through
-        const steps = Math.ceil(track.len / (TRAIL_CELL * 0.5));
+        const x = t[i - 2], z = t[i - 1], dx = t[i] - x, dz = t[i + 1] - z;
+        const len = Math.hypot(dx, dz);
+        if (len < 0.05) continue;
+        const steps = Math.ceil(len / (TRAIL_CELL * 0.5));
         let last = null;
         for (let k = 0; k <= steps; k++) {
-          const key = cellKey(Math.floor((a.x + (b.x - a.x) * k / steps) / TRAIL_CELL), Math.floor((a.z + (b.z - a.z) * k / steps) / TRAIL_CELL));
-          if (key !== last) push(trailGrid, key, track);
+          const key = cellKey(Math.floor((x + dx * k / steps) / TRAIL_CELL), Math.floor((z + dz * k / steps) / TRAIL_CELL));
+          if (key === last) continue;
+          let cell = trailGrid.get(key);
+          if (!cell) trailGrid.set(key, cell = []);
+          cell.push(id);
           last = key;
         }
-      }
-      // its points (each segment's start, and the last one's end), to join others' ends to
-      for (let k = 0; k <= chain.length; k++) {
-        const tr = chain[Math.min(k, chain.length - 1)], end = k === chain.length ? 1 : 0;
-        const q = point(tr, end);
-        push(pointGrid, cellKey(Math.floor(q.x / JOIN), Math.floor(q.z / JOIN)), { x: q.x, z: q.z, chain, k });
+        id += paths.length;
       }
     }
+  }
+  function chainFor(n) {
+    if (chains[n]) return chains[n];
+    const t = paths[n], chain = chains[n] = [];
+    for (let i = 4; i < t.length; i += 2) {
+      const a = { x: t[i - 2], z: t[i - 1] }, b = { x: t[i], z: t[i + 1] };
+      const track = segment(a, b, { trail: true, kind: t[0], width: t[1], chain });
+      if (track.len < 0.05) continue;
+      const previous = chain.at(-1);
+      if (previous) { previous.after = track; track.before = previous; }
+      chain.push(track);
+    }
+    return chain;
   }
   function trailsNear(x, z, r, out) {
     if (!trailGrid) buildTrails();
@@ -380,7 +389,10 @@ function createPedestrianRoutes({ walkable, onSidewalk }, blockAt, trails = null
     const c0z = Math.floor((z - r) / TRAIL_CELL), c1z = Math.floor((z + r) / TRAIL_CELL);
     for (let cx = c0x; cx <= c1x; cx++) for (let cz = c0z; cz <= c1z; cz++) {
       const c = trailGrid.get(cellKey(cx, cz));
-      if (c) for (const t of c) if (!seen.has(t)) { seen.add(t); out.push(t); }
+      if (c) for (const id of c) if (!seen.has(id)) {
+        seen.add(id);
+        out.push(chainFor(id % paths.length)[Math.floor(id / paths.length)]);
+      }
     }
     return out;
   }
@@ -393,15 +405,17 @@ function createPedestrianRoutes({ walkable, onSidewalk }, blockAt, trails = null
     const continuation = end ? track.after : track.before;
     if (continuation) { result.push([{ track: continuation, dir }]); return result; }
     const a = point(track, end);
-    const ix = Math.floor(a.x / JOIN), iz = Math.floor(a.z / JOIN);
-    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
-      for (const q of pointGrid.get(cellKey(ix + dx, iz + dz)) || []) {
-        const d = Math.hypot(q.x - a.x, q.z - a.z);
-        if (q.chain === track.chain || d > JOIN) continue;
-        // on along the other path either way from the point they share (a short step across first if they don't quite)
+    // Reuse the same grid for joins. Each vertex occurs just once, at
+    // a segment start or at the final end of its path.
+    for (const t of trailsNear(a.x, a.z, JOIN, [])) {
+      if (t.chain === track.chain) continue;
+      for (let side = 0; side <= (t.after ? 0 : 1); side++) {
+        const q = point(t, side), d = Math.hypot(q.x - a.x, q.z - a.z);
+        if (d > JOIN) continue;
         const lead = d > 0.3 ? [{ track: segment(a, q, { trail: true, kind: track.kind, width: track.width }), dir: 1 }] : [];
-        if (q.k < q.chain.length) result.push([...lead, { track: q.chain[q.k], dir: 1 }]);
-        if (q.k > 0) result.push([...lead, { track: q.chain[q.k - 1], dir: -1 }]);
+        if (!side) result.push([...lead, { track: t, dir: 1 }]);
+        const back = side ? t : t.before;
+        if (back) result.push([...lead, { track: back, dir: -1 }]);
       }
     }
     return result;

@@ -4,6 +4,7 @@
 // only as the player comes near when the city streams (device-tier.js), and the trees of the woods and the curb cuts,
 // small enough to read whole (data/woods.bin.gz, data/curb-cuts.bin.gz). loadYardData() reads the small ones and the
 // squares' index once, before the city is built; the whole city's yards are read at once only where it's built whole.
+import { drivewayCuts } from './driveway-cuts.js';
 import { asset } from './city-asset.js';
 import { ACCESS_CUTS, ACCESS_VERSION } from './airport-district-data.js';
 import { unpackPoints, magicOf } from './packed-data.js';
@@ -126,19 +127,6 @@ export async function allYards() {
 
 // Whether (x, z) is within `r` of a curb cut (a driveway's or an alley's mouth)
 export function curbCutTest() {
-  const cutGrid = new Map();
-  const C = curbCuts();
-  for (let i = 0; i < C.length; i += 5) {
-    const k = `${Math.floor(C[i] / 20)},${Math.floor(C[i + 1] / 20)}`;
-    if (!cutGrid.has(k)) cutGrid.set(k, []);
-    cutGrid.get(k).push(C[i], C[i + 1]);
-  }
-  return (x, z, r = 4.5) => {
-    const gx = Math.floor(x / 20), gz = Math.floor(z / 20);
-    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
-      const c = cutGrid.get(`${gx + i},${gz + j}`);
-      if (c) for (let k = 0; k < c.length; k += 2) if (Math.hypot(c[k] - x, c[k + 1] - z) < r) return true;
-    }
-    return false;
-  };
+  const cuts = drivewayCuts(curbCuts());
+  return (x, z, r = 4.5) => cuts.near(x, z, r);
 }

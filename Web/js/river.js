@@ -12,7 +12,7 @@ import { overpassBuries } from './ground-core.js';
 import { GEO } from './city-geodata.js';
 import { cityUniforms, createParkLawnMaterial, createRoadSurfaceMaterial } from './tsl-materials.js';
 import { bridgeArt, rng } from './rail-bridge-art.js';
-import { TIER } from './device-tier.js';
+import { MOBILE, TIER } from './device-tier.js';
 
 // The Huron River and its ponds sunk into their banks (terrain.js digs the bed from data/river.bin.gz): grassy banks
 // sloping down through mud to the silt of the bed, the water lying flat at the river's level over it, and the bridges
@@ -20,14 +20,13 @@ import { TIER } from './device-tier.js';
 // footbridges with railings, all with open water under them to paddle through.
 
 // Every triangle split at its longest edge until `tooBig(a, b, c)` says it's small enough; positions only
-function subdivide(geometry, tooBig) {
+function subdivide(geometry, tooBig, emit) {
   const src = (geometry.index ? geometry.toNonIndexed() : geometry).attributes.position.array;
-  const out = [];
+  const d2 = (p, q) => (p[0] - q[0]) ** 2 + (p[2] - q[2]) ** 2;
+  const mid = (p, q) => [(p[0] + q[0]) / 2, 0, (p[2] + q[2]) / 2];
   const split = (a, b, c, depth) => {
-    if (depth > 22 || !tooBig(a, b, c)) { out.push(...a, ...b, ...c); return; }
-    const d2 = (p, q) => (p[0] - q[0]) ** 2 + (p[2] - q[2]) ** 2;
+    if (depth > 22 || !tooBig(a, b, c)) return emit(a, b, c);
     const ab = d2(a, b), bc = d2(b, c), ca = d2(c, a), m = Math.max(ab, bc, ca);
-    const mid = (p, q) => [(p[0] + q[0]) / 2, 0, (p[2] + q[2]) / 2];
     if (m === ab) { const k = mid(a, b); split(a, k, c, depth + 1); split(k, b, c, depth + 1); }
     else if (m === bc) { const k = mid(b, c); split(a, b, k, depth + 1); split(a, k, c, depth + 1); }
     else { const k = mid(c, a); split(a, b, k, depth + 1); split(k, b, c, depth + 1); }
@@ -35,7 +34,6 @@ function subdivide(geometry, tooBig) {
   for (let i = 0; i < src.length; i += 9) {
     split([src[i], 0, src[i + 2]], [src[i + 3], 0, src[i + 5]], [src[i + 6], 0, src[i + 8]], 0);
   }
-  return out;
 }
 
 const longest = (a, b, c) => Math.max((a[0] - b[0]) ** 2 + (a[2] - b[2]) ** 2, (b[0] - c[0]) ** 2 + (b[2] - c[2]) ** 2,
@@ -67,11 +65,25 @@ function buildRiver(group, geos, waterMat) {
   const byCascades = (a, b, k) => Math.max(a[0], b[0], k[0]) > 140 && Math.min(a[0], b[0], k[0]) < 660
     && Math.max(a[2], b[2], k[2]) > -1300 && Math.min(a[2], b[2], k[2]) < -1030;
   const dry = (x, z) => { const lv = waterLevel(x, z); return lv === null || riverbedHeight(x, z) > lv + 0.1; };
-  const waterPos = [];
+  // Send the split triangles straight to their tiles. A temporary copy of
+  // the whole river is only needed for the full tier's screen reflections.
+  const TILE = MOBILE ? 250 : 700, tiles = new Map();
+  const waterPos = waterMat.outputNode ? [] : null;
+  const level = ([x, , z]) => waterLevel(x, z) ?? riverbedHeight(x, z) + 0.05;
+  function addWater(a, b, c) {
+    // Omit dry land beside the cascades.
+    if (byCascades(a, b, c) && dry(a[0], a[2]) && dry(b[0], b[2]) && dry(c[0], c[2])) return;
+    const key = Math.floor((a[0] + b[0] + c[0]) / 3 / TILE) * 1000
+      + Math.floor((a[2] + b[2] + c[2]) / 3 / TILE);
+    if (!tiles.has(key)) tiles.set(key, []);
+    const t = tiles.get(key), y0 = level(a), y1 = level(b), y2 = level(c);
+    t.push(a[0], y0, a[2], b[0], y1, b[2], c[0], y2, c[2]);
+    if (waterPos) waterPos.push(a[0], y0, a[2], b[0], y1, b[2], c[0], y2, c[2]);
+  }
   for (const geo of geos) {
     // The water: flat at the river's level, cut every 20 m so it follows the level down the river
     // and every 60 cm over the Argo Cascades' drops, so each step shows (cascades.js)
-    const water = subdivide(geo, (a, b, k) => {
+    subdivide(geo, (a, b, k) => {
       const l = longest(a, b, k);
       if (l > 400) return true;
       if (l <= 0.36) return false;
@@ -89,25 +101,12 @@ function buildRiver(group, geos, waterMat) {
       if (l <= 2.25) return false;
       const avg = (waterLevel(a[0], a[2]) + waterLevel(b[0], b[2]) + waterLevel(k[0], k[2])) / 3;
       return Math.abs(waterLevel(x, z) - avg) > .044;
-    });
-    for (let i = 0; i < water.length; i += 9) {
-      const a = [water[i], 0, water[i + 2]], b = [water[i + 3], 0, water[i + 5]], k = [water[i + 6], 0, water[i + 8]];
-      // none over the land beside the cascades, where the water would show through the ground
-      if (byCascades(a, b, k) && dry(a[0], a[2]) && dry(b[0], b[2]) && dry(k[0], k[2])) continue;
-      for (const [x, , z] of [a, b, k]) waterPos.push(x, waterLevel(x, z) ?? riverbedHeight(x, z) + 0.05, z);
-    }
+    }, addWater);
   }
-  if (waterPos.length) {
-    if (waterMat.outputNode) waterMat.userData.needsViewport = waterReads(waterPos);
-    // in tiles, so only what's in view is drawn
-    const TILE = 700, tiles = new Map();
-    for (let i = 0; i < waterPos.length; i += 9) {
-      const key = Math.floor((waterPos[i] + waterPos[i + 3] + waterPos[i + 6]) / 3 / TILE) * 1000
-        + Math.floor((waterPos[i + 2] + waterPos[i + 5] + waterPos[i + 8]) / 3 / TILE);
-      if (!tiles.has(key)) tiles.set(key, []);
-      const t = tiles.get(key);
-      for (let k = 0; k < 9; k++) t.push(waterPos[i + k]);
-    }
+  if (tiles.size) {
+    if (waterPos) waterMat.userData.needsViewport = waterReads(waterPos);
+    // The river is a single sheet, so both faces can share a pass.
+    if (MOBILE) waterMat.forceSinglePass = true;
     for (const t of tiles.values()) {
       const m = meshOf(t, waterMat, 'RiverWater');
       const n = m.geometry.attributes.normal;

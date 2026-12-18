@@ -4,6 +4,8 @@ import { log } from '../lamp-game.js';
 import { PARKING_LOTS } from './city-config.js';
 import { groundHeight } from './terrain.js';
 import { BLADE } from './special-vehicles.js';
+import { MOBILE } from './device-tier.js';
+import { detailRange } from './scene-culling.js';
 
 // The heaps the plows leave in the corners of the parking lots on a snowy day: a steep, lumpy mound of pushed-up snow
 // two metres or so high, grey with grit at its foot, in a corner or two of each lot of any size, along its longer side.
@@ -152,6 +154,12 @@ function buildSnowBanks(group) {
     if (!mine.length) continue;
     const mesh = new THREE.InstancedMesh(heapGeo(1.7 + v * 2.9), mat, mine.length);
     mesh.name = `Snow heaps ${v}`;
+    // Draw only nearby lot heaps. The plow's movable piles and all
+    // ramp/parking queries stay independent of visibility.
+    if (MOBILE) {
+      mesh.userData.cullDistance = 1500;
+      detailRange(mesh);
+    }
     mesh.castShadow = mesh.receiveShadow = true;
     mine.forEach((hp, i) => {
       // its local x along the lot's side (ux, uz), z out from it

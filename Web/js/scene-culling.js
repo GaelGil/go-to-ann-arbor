@@ -66,10 +66,11 @@ function isStaticMesh(o) {
 
 // A few highly detailed street props are clustered very tightly
 // downtown. Keep the authoritative matrices for knockdowns, blackouts
-// and shadow copies. Draw just two batches per type, near and far.
-export function detailRange(mesh, far, distance) {
+// and shadow copies. Draw just the nearby instances, optionally adding
+// a second, lower-detail batch beyond the switch distance.
+export function detailRange(mesh, far = null, distance = Infinity) {
   mesh.userData.detailRange = { far, distance };
-  if (mesh.castShadow) mesh.userData.shadowStandIn = far;
+  if (far && mesh.castShadow) mesh.userData.shadowStandIn = far;
 }
 
 function detailBatches(source) {
@@ -100,7 +101,7 @@ function detailBatches(source) {
     return m;
   };
   const close = batch(source.geometry, '');
-  const distant = batch(far, 'Far');
+  const distant = far ? batch(far, 'Far') : null;
   source.removeFromParent();
   let mx = Infinity, mz = Infinity, my = Infinity, poses = -1, shades = -1;
   const local = new THREE.Vector3();
@@ -124,13 +125,14 @@ function detailBatches(source) {
       (x - mx) ** 2 + (y - my) ** 2 + (z - mz) ** 2 < 16) return;
     mx = x; my = y; mz = z;
     poses = a.version; shades = c?.version;
-    close.count = distant.count = 0;
+    close.count = 0;
+    if (distant) distant.count = 0;
     const src = a.array;
     for (let i = 0, j = 0; i < source.count; i++, j += 16) {
       const dx = src[j + 12] - x, dy = src[j + 13] - y, dz = src[j + 14] - z;
       const d2 = dx * dx + dy * dy + dz * dz;
       if (d2 > reach * reach) continue;
-      const m = d2 < distance * distance ? close : distant;
+      const m = distant && d2 >= distance * distance ? distant : close;
       const dst = m.instanceMatrix.array;
       const offset = m.count * 16;
       for (let k = 0; k < 16; k++) dst[offset + k] = src[j + k];
@@ -142,7 +144,7 @@ function detailBatches(source) {
       m.count++;
     }
     upload(close);
-    upload(distant);
+    if (distant) upload(distant);
   }
   return show;
 }
@@ -343,7 +345,7 @@ function setupSceneCulling(scene, roots, shadow = null) {
     // since its sphere's radius (~850 m) would keep it on far beyond its props' own distance: each kind of sign, lens
     // or drum then draws in the square or two near the player, not the three or four within a kilometre
     // (every chunk with its copies' box: one with a longer distance was kept on by its sphere in squares far past it)
-    const spread = XBOX && mesh.userData.spread ? mesh.userData.spread : null;
+    const spread = TIER.name === 'phone' ? mesh.userData.spread : null;
     culled.push({
       box: spread, near: spread ? (cullDist + 8) ** 2 : 0,
       mesh,
@@ -391,9 +393,9 @@ function setupSceneCulling(scene, roots, shadow = null) {
     // unlit (glowing) props, like signal lenses & lamp bulbs, read from much further away at night; a mesh may also
     // set its own (userData.cullDistance)
     const glow = mesh.material.isMeshBasicNodeMaterial || mesh.material.type === 'MeshBasicNodeMaterial' ? 3 : 1;
-    // (on the Xbox the distance a prop's size gives is cut as the far things are, as a distance of its own is: a lamp
+    // (on phones and Xbox the distance a prop's size gives is cut as the far things are, as a distance of its own is: a lamp
     // post's ~1 km kept it on in squares well past the 600 m the ground and houses reach there)
-    const bySize = instanceSize(mesh) * CULL_PER_METRE * glow * (XBOX ? TIER.farCut : 1);
+    const bySize = instanceSize(mesh) * CULL_PER_METRE * glow * (TIER.name === 'phone' ? TIER.farCut : 1);
     const cullDist = (mesh.userData.cullDistance ?? 0) * TIER.farCut || Math.max(CULL_MIN, bySize);
     if (cullDist > CULL_MAX) {
       largeMeshes.push(mesh);

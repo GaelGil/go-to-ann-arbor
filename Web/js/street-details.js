@@ -12,7 +12,7 @@ import { anchorFrame, settleParkSeats } from './park-ground.js';
 import { blockLift } from './wheel-support.js';
 import { b2bTop } from './b2b-trail.js';
 import { bridgeLampSeat } from './bridge-structure.js';
-import { TIER } from './device-tier.js';
+import { MOBILE, TIER } from './device-tier.js';
 import { nextTask } from './next-task.js';
 import { twinLamp, singlePost, castIron, frostedGlass } from './globe-lamps.js';
 import { detailRange } from './scene-culling.js';
@@ -748,7 +748,7 @@ async function buildStreetDetails(scene, colliders = [], streetFurniture = null,
   const pedPosts = addMatrixArrayInstanced(pedLampPostGeo, ornateMetalMat, pedPostMatrices);
   if (pedPosts) {
     pedPosts.name = 'SingleLampPosts';
-    if (fineLamps) {
+    if (fineLamps || MOBILE) {
       pedPosts.userData.cullDistance = 780;
       detailRange(pedPosts, singlePost('far'), 42);
     }
@@ -760,14 +760,19 @@ async function buildStreetDetails(scene, colliders = [], streetFurniture = null,
   }
   // (the globes each their own colour too, white, to go dark in a blackout as the lenses do)
   const globeMeshes = new Map();
-  globeMeshes.set(pedPostMatrices, addMatrixArrayInstanced(pedGlobeGeo, pedGlobeGlow, pedPostMatrices, false));
+  const singleGlobes = addMatrixArrayInstanced(pedGlobeGeo, pedGlobeGlow, pedPostMatrices, false);
+  globeMeshes.set(pedPostMatrices, singleGlobes);
+  if (singleGlobes && MOBILE) {
+    singleGlobes.userData.cullDistance = 1160;
+    detailRange(singleGlobes, new THREE.SphereGeometry(0.23, 6, 4).translate(0, 3.84, 0), 42);
+  }
   const stems = addMatrixArrayInstanced(nearLamp.pole, ornateMetalMat, ornateMatrices);
   const globes = addMatrixArrayInstanced(nearLamp.glass, pedGlobeGlow, ornateMatrices, false);
   globeMeshes.set(ornateMatrices, globes);
   if (stems && globes) {
     stems.name = 'OrnatePosts';
     globes.name = 'OrnateGlobes';
-    if (fineLamps) {
+    if (fineLamps || MOBILE) {
       const farLamp = twinLamp('far');
       stems.userData.cullDistance = 780;
       globes.userData.cullDistance = 1160;

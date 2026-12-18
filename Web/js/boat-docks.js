@@ -3,6 +3,8 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { fitMoorings } from './dock-fit.js';
 import { log } from '../lamp-game.js';
 import { asset } from './city-asset.js';
+import { MOBILE } from './device-tier.js';
+import { detailRange } from './scene-culling.js';
 import { kayakGeometry } from './touring-kayak.js';
 import { board, timberMaterial } from './timber.js';
 import { cityUniforms } from './tsl-materials.js';
@@ -164,7 +166,10 @@ function createBoatDocks(group, data) {
       if (colored) m.setColorAt(k, col.setHex(it.color));
     });
     m.castShadow = m.receiveShadow = true;
-    m.userData.cullDistance = cull;
+    // A single batch spans the entire river. Use nearby copies on phones,
+    // retaining the mooring index for taking and returning individual boats.
+    m.userData.cullDistance = MOBILE ? Math.max(700, cull) : cull;
+    if (MOBILE) detailRange(m);
     m.instanceMatrix.needsUpdate = true;
     m.computeBoundingSphere();
     group.add(m);

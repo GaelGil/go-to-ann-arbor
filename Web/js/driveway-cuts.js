@@ -1,56 +1,79 @@
 // Surveyed driveway and alley mouths. Each row is [x, z, outward
 // normal, width]. Share the same lookup for a post and a moving tyre.
+import { staticGrid } from './static-grid.js';
 import { LIFT } from './ground-lifts.js';
 
 export const CURB_DEPTH = .25;
 export const flareWidth = width => Math.min(.42, width * .2);
-const cell = (x, z) => Math.floor(x / 20) * 100000 + Math.floor(z / 20);
+const CELL = 40;
+const bin = x => Math.floor(x / CELL);
 
 let last;
 export function drivewayCuts(data) {
   if (last?.data === data) return last;
-  const cells = new Map();
-  for (let i = 0; i < data.length; i += 5) {
-    const x = data[i], z = data[i + 1], r = data[i + 4] * .5 + 1;
-    for (let u = Math.floor((x - r) / 20); u <= Math.floor((x + r) / 20); ++u) {
-      for (let v = Math.floor((z - r) / 20); v <= Math.floor((z + r) / 20); ++v) {
-        const k = u * 100000 + v;
-        let l = cells.get(k);
-        if (!l) cells.set(k, l = []);
-        l.push(i);
+  // One index for parking, house entrances and tyre contact. Keep
+  // offsets into the survey, even for the long drives behind the curb.
+  let widest = 0;
+  const { bucket, start, ids } = staticGrid(CELL, visit => {
+    for (let i = 0; i < data.length; i += 5) {
+      const x = data[i], z = data[i + 1];
+      widest = Math.max(widest, data[i + 4] * .5);
+      visit(x, z, x, z, i);
+    }
+  });
+  function near(x, z, radius = null) {
+    const r = radius ?? widest + 1;
+    for (let u = bin(x - r); u <= bin(x + r); u++) for (let v = bin(z - r); v <= bin(z + r); v++) {
+      const k = bucket(u, v);
+      if (k < 0) continue;
+      for (let j = start[k]; j < start[k + 1]; j++) {
+        const i = ids[j];
+        if ((data[i] - x) ** 2 + (data[i + 1] - z) ** 2 < (radius ?? data[i + 4] * .5 + 1) ** 2) return true;
       }
     }
+    return false;
   }
-  function near(x, z) {
-    const list = cells.get(cell(x, z));
-    if (list) for (const i of list) {
-      if ((data[i] - x) ** 2 + (data[i + 1] - z) ** 2 < (data[i + 4] * .5 + 1) ** 2) return true;
+  function onDrive(x, z, length, pad = 0) {
+    const r = length + widest + 2 * pad;
+    for (let u = bin(x - r); u <= bin(x + r); u++) for (let v = bin(z - r); v <= bin(z + r); v++) {
+      const k = bucket(u, v);
+      if (k < 0) continue;
+      for (let j = start[k]; j < start[k + 1]; j++) {
+        const i = ids[j], dx = data[i] - x, dz = data[i + 1] - z;
+        const nx = data[i + 2], nz = data[i + 3], along = dx * nx + dz * nz;
+        if (along > -pad && along < length + pad && Math.abs(dz * nx - dx * nz) < data[i + 4] * .5 + pad) return true;
+      }
     }
     return false;
   }
   // Negative off the opening. The two shoulders of the cut return
   // gradually to the full height of the adjoining granite.
   function support(x, z, ux, uz, radius, surface, paved) {
-    const list = cells.get(cell(x, z));
+    const r = widest + Math.max(radius, CURB_DEPTH);
     let best = -1;
-    if (list) for (const i of list) {
-      const dx = data[i] - x, dz = data[i + 1] - z;
-      const nx = data[i + 2], nz = data[i + 3], width = data[i + 4];
-      const depth = dx * nx + dz * nz;
-      if (depth < -radius || depth >= CURB_DEPTH) continue;
-      const edge = width * .5 - Math.abs(dx * nz - dz * nx);
-      if (edge <= 0) continue;
-      const facing = Math.abs(ux * nx + uz * nz);
-      const lip = LIFT.curb * Math.max(0, 1 - edge / flareWidth(width));
-      const top = surface(x - nx * (CURB_DEPTH + .02 - depth), z - nz * (CURB_DEPTH + .02 - depth), paved);
-      if (top < LIFT.curb) continue;
-      // Prefer the deeper cut where adjacent driveway mouths overlap.
-      const h = rollOnApron(depth, facing, radius, lip, top);
-      if (best < 0 || h < best) best = h;
+    for (let u = bin(x - r); u <= bin(x + r); u++) for (let v = bin(z - r); v <= bin(z + r); v++) {
+      const k = bucket(u, v);
+      if (k < 0) continue;
+      for (let j = start[k]; j < start[k + 1]; j++) {
+        const i = ids[j];
+        const dx = data[i] - x, dz = data[i + 1] - z;
+        const nx = data[i + 2], nz = data[i + 3], width = data[i + 4];
+        const depth = dx * nx + dz * nz;
+        if (depth < -radius || depth >= CURB_DEPTH) continue;
+        const edge = width * .5 - Math.abs(dx * nz - dz * nx);
+        if (edge <= 0) continue;
+        const facing = Math.abs(ux * nx + uz * nz);
+        const lip = LIFT.curb * Math.max(0, 1 - edge / flareWidth(width));
+        const top = surface(x - nx * (CURB_DEPTH + .02 - depth), z - nz * (CURB_DEPTH + .02 - depth), paved);
+        if (top < LIFT.curb) continue;
+        // Prefer the deeper cut where adjacent driveway mouths overlap.
+        const h = rollOnApron(depth, facing, radius, lip, top);
+        if (best < 0 || h < best) best = h;
+      }
     }
     return best;
   }
-  return last = { data, near, support };
+  return last = { data, near, onDrive, support };
 }
 
 // Highest support under a wheel: road, leading corner, tangent to

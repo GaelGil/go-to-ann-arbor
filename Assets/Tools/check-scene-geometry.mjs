@@ -1,7 +1,7 @@
 // Run with node Assets/Tools/check-scene-geometry.mjs. No game, GPU,
 // network access or assets outside this checkout are needed.
 import assert from 'node:assert/strict';
-import { register } from 'node:module';
+import './offline-scene.mjs';
 import { stopIndex, linesAt, nextBuses } from '../../Web/js/stop-routes.js';
 import { createSeats } from '../../Web/js/seats.js';
 import { shelterPlan, HIP, WALK_Y } from '../../Web/js/transit-shelter.js';
@@ -26,7 +26,6 @@ import { fitDraft, draftEntries } from '../../Web/js/drafted-steps.js';
 import { bedPlan, gardenSite, habit, withinYard } from '../../Web/js/garden-plan.js';
 import { entryGrade, lowerFloors, upperStorey } from '../../Web/js/entry-grade.js';
 import { soleField, STRIDE_MAP } from '../../Web/js/sole-field.js';
-register(new URL('./kit-hooks.mjs', import.meta.url));
 const THREE = await import('three/webgpu');
 const { fallenTree, foldBranches } = await import('../../Web/js/fallen-tree.js');
 const { MIRROR_LIMIT, mirrorTraffic } = await import('../../Web/js/mirror-traffic.js');

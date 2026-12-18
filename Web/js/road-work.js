@@ -4,6 +4,8 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { groundHeight } from './terrain.js';
 import { random, log, texture as loadTexture } from '../lamp-game.js';
 import { afterFirstFrame } from './first-frame.js';
+import { MOBILE } from './device-tier.js';
+import { detailRange } from './scene-culling.js';
 import { roundedBox, roundedRectShape } from './vehicles.js';
 
 // Michigan's other season: road work. A few dozen blocks around town are shut, a Type III "ROAD CLOSED" barricade
@@ -688,7 +690,12 @@ function buildRoadWork(group, closures) {
     m.count = count;
     m.castShadow = shadow;
     m.receiveShadow = true;
-    m.frustumCulled = false;
+    // The simulation keeps its original indices. Draw just the cones,
+    // machinery, lamps and debris near the camera on a phone.
+    if (MOBILE && count) {
+      m.userData.cullDistance = 1100;
+      detailRange(m);
+    } else m.frustumCulled = false;
     m.userData.terrain = 'set';
     group.add(m);
     return m;
@@ -853,7 +860,7 @@ function buildRoadWork(group, closures) {
     for (const m of drawnMeshes) m.visible = near;
   }
   function update(dt, ent, mode, cars, buses, view = null) {
-    if (view) cull(dt, view);
+    if (view && !MOBILE) cull(dt, view);
     const body = ent && bodyOf(ent, mode);
     if (body && Math.abs(ent.speed || 0) > 0.6) {
       ent.speed *= strike(ent.position.x, ent.position.y, ent.position.z, ent.heading, ent.speed, body[0], body[1], 'player');

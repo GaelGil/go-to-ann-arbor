@@ -619,6 +619,7 @@ function buildCascades(group, waterLevel, riverbedHeight, onTrail, weather) {
   rockMat.roughnessNode = mix(0.32, 0.92, dry);
   const rocks = new THREE.InstancedMesh(rockGeo, rockMat, places.length);
   rocks.name = 'CascadeRocks';
+  rocks.userData.cullDistance = 1500;
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), c = new THREE.Color();
   places.forEach(([x, y, z, r, yaw], i) => {
     q.setFromEuler(e.set((random() - 0.5) * 0.4, yaw, (random() - 0.5) * 0.4));

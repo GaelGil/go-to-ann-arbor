@@ -1,5 +1,5 @@
 import { Vector2 } from 'three/webgpu';
-import { freedBytes } from './gpu-only.js';
+import { freedBytes, packedBuffer } from './gpu-only.js';
 import { groundStreamBytes } from './terrain.js';
 import { GEO } from './city-geodata.js';
 
@@ -23,6 +23,16 @@ function geometryBytes(geo, seen) {
   const attrs = [...Object.values(geo.attributes), ...Object.values(geo.morphAttributes || {}).flat()];
   if (geo.index) attrs.push(geo.index);
   for (const a of attrs) {
+    // Reading .array here would decompress the entire city just to count it.
+    const cold = packedBuffer(a);
+    if (cold) {
+      if (!seen.has(a)) {
+        seen.add(a);
+        bytes += cold.bytes;
+        script += cold.data.byteLength;
+      }
+      continue;
+    }
     const array = a.isInterleavedBufferAttribute ? a.data.array : a.array;
     if (!array || seen.has(array)) continue;
     seen.add(array);

@@ -87,23 +87,13 @@ export function inPark(x, z) {
 }
 const downtown = (x, z) => Math.abs(x - 40) < 330 && Math.abs(z + 20) < 420;
 
-// The street trees in 20 m cells, made the first time they're asked about: how many stand within 9 m
-let treeCells = null;
+// Sampled twice a second. Scan the existing packed coordinates, stopping when
+// the canopy is saturated, rather than copying the survey into 20 m buckets.
 function treesNear(x, z) {
-  if (!treeCells) {
-    treeCells = new Map();
-    for (let i = 0; i < REAL_TREES.length; i += 2) {
-      const k = Math.floor(REAL_TREES[i] / 20) * 65536 + Math.floor(REAL_TREES[i + 1] / 20);
-      let c = treeCells.get(k);
-      if (!c) treeCells.set(k, (c = []));
-      c.push(REAL_TREES[i], REAL_TREES[i + 1]);
-    }
-  }
   let n = 0;
-  const i0 = Math.floor((x - 9) / 20), i1 = Math.floor((x + 9) / 20), j0 = Math.floor((z - 9) / 20), j1 = Math.floor((z + 9) / 20);
-  for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
-    const c = treeCells.get(i * 65536 + j);
-    if (c) for (let q = 0; q < c.length; q += 2) if ((c[q] - x) ** 2 + (c[q + 1] - z) ** 2 < 81) n++;
+  for (let i = 0; i < REAL_TREES.length; i += 2) {
+    const dx = REAL_TREES[i] - x;
+    if (Math.abs(dx) < 9 && dx * dx + (REAL_TREES[i + 1] - z) ** 2 < 81 && ++n === 4) break;
   }
   return n;
 }

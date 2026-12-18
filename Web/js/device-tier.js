@@ -16,11 +16,11 @@ const TIERS = {
   light: { name: 'light', stream: 950, warmReach: 1250, shadows: true, bloom: true, ao: true, antialias: true, scale: 0.85, traffic: 0.75, people: 0.75, farCut: 0.75, outskirts: true },
   // the Xbox's lean city (below), held tighter still: iPhone Safari ends a page at well under 2 GB, and the whole of
   // 1 km built (and the ground cut within 10 cm) came to more than that once the drafted houses and bike routes came in.
-  // Within 500 m, let go of 120 m beyond that (it crashed after a few minutes of driving keeping 300 m), the ground
+  // Within 350 m, let go 80 m beyond that so a drive doesn't keep two neighbourhoods resident at once. The ground
   // within 35 cm, uploads spread over frames, 1056x594, a seventh of the cars, a tenth of the people. Its trees are drawn
   // each in its own shape, not all shapes merged as on the Xbox (every tree ran every shape's corners there: 7.3M
   // triangles a frame, against 3M so, for a hundred or so more draws)
-  phone: { name: 'phone', stream: 500, keepBeyond: 120, ground: 0.35, shadows: false, groundShade: true, far: 9000, landmarkReach: 700, spreadLoads: true, warmReach: 400, shadowTile: 768, shadowFar: 110, bloom: false, antialias: false, scale: 0.55, traffic: 0.15, people: 0.1, farCut: 0.2, outskirts: true },
+  phone: { name: 'phone', stream: 350, keepBeyond: 80, ground: 0.35, shadows: false, groundShade: true, far: 9000, landmarkReach: 700, spreadLoads: true, warmReach: 400, shadowTile: 768, shadowFar: 110, bloom: false, antialias: false, scale: 0.55, traffic: 0.15, people: 0.1, farCut: 0.2, outskirts: true },
   // a slower computer (a few cores, little memory, a laptop's built-in graphics, or one whose frames took too long to
   // work out last time): the city within 750 m, let go of 200 m beyond, no sun shadows (soft blobs on the ground instead) or glow,
   // drawn at 1536x864, under half the cars and people, and less drawn far off
@@ -154,3 +154,5 @@ function gpuName() {
   } catch { return ''; }
 }
 await chooseTier();
+// Xbox shares the phone shader tier, with different streaming and draw budgets.
+export const MOBILE = TIER.name === 'phone' && !XBOX;

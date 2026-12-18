@@ -37360,17 +37360,27 @@ class WebGLBackend extends Backend {
 			vertexShader
 		} );
 
-		if ( promises !== null && this.parallel ) {
+		// Lamp: allow the phone's main scene to link new materials between frames.
+		// Pipelines.isReady skips only those draws until _completeCompile publishes them.
+		if ( this.parallel && ( promises !== null || renderObject.scene?.userData.linkInBackground ) ) {
 
-			const p = new Promise( ( resolve /*, reject*/ ) => {
+			const watchLink = ( resolve ) => {
 
 				const parallel = this.parallel;
 				const checkStatus = () => {
 
+					// A streamed chunk can leave before its program finishes linking.
+					if ( this.data.get( pipeline )?.programGPU !== programGPU || gl.isContextLost() ) {
+
+						resolve?.();
+						return;
+
+					}
+
 					if ( gl.getProgramParameter( programGPU, parallel.COMPLETION_STATUS_KHR ) ) {
 
 						this._completeCompile( renderObject, pipeline );
-						resolve();
+						resolve?.();
 
 					} else {
 
@@ -37380,11 +37390,15 @@ class WebGLBackend extends Backend {
 
 				};
 
-				checkStatus();
+				// A query in the middle of a live frame can wait for every
+				// outstanding draw in WebKit, even with the parallel extension.
+				if ( promises === null ) requestAnimationFrame( checkStatus );
+				else checkStatus();
 
-			} );
+			};
 
-			promises.push( p );
+			if ( promises === null ) watchLink();
+			else promises.push( new Promise( watchLink ) );
 
 			return;
 
@@ -37412,6 +37426,7 @@ class WebGLBackend extends Backend {
 
 		}
 
+		if ( this.releaseShaders && data.fragmentShader ) this._releaseLinkShaders( pipeline, data );
 		gl.deleteProgram( data.programGPU );
 
 		this.delete( pipeline );
@@ -37550,21 +37565,7 @@ class WebGLBackend extends Backend {
 		// needs and the compiled shaders go: each is taken off the program, and let go once no program still being linked
 		// holds it (ANGLE keeps a shader's translation for as long as it lives). A later pipeline that shares a stage
 		// compiles it again (createRenderPipeline).
-		if ( this.releaseShaders ) {
-
-			for ( const [ stage, shader ] of [ [ pipeline.fragmentProgram, fragmentShader ], [ pipeline.vertexProgram, vertexShader ] ] ) {
-
-				gl.detachShader( programGPU, shader );
-				const stageData = this.get( stage );
-				if ( stageData.shaderGPU !== shader ) continue; // (one compiled again since, and this one already let go)
-				if ( -- stageData.linking > 0 ) continue;
-				gl.deleteShader( shader );
-				stageData.shaderGPU = null;
-				stageData.linking = 0;
-
-			}
-
-		}
+		if ( this.releaseShaders ) this._releaseLinkShaders( pipeline, pipelineData );
 
 		state.useProgram( programGPU );
 
@@ -37580,6 +37581,22 @@ class WebGLBackend extends Backend {
 			programGPU,
 			pipeline: programGPU
 		} );
+
+	}
+
+	_releaseLinkShaders( pipeline, { programGPU, fragmentShader, vertexShader } ) {
+
+		for ( const [ stage, shader ] of [ [ pipeline.fragmentProgram, fragmentShader ], [ pipeline.vertexProgram, vertexShader ] ] ) {
+
+			this.gl.detachShader( programGPU, shader );
+			const stageData = this.get( stage );
+			if ( stageData.shaderGPU !== shader ) continue;
+			if ( -- stageData.linking > 0 ) continue;
+			this.gl.deleteShader( shader );
+			stageData.shaderGPU = null;
+			stageData.linking = 0;
+
+		}
 
 	}
 

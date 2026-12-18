@@ -4,7 +4,7 @@ import { log } from '../lamp-game.js';
 import { groundHeight } from './terrain.js';
 import { ROUNDABOUTS } from './roundabout-data.js';
 import { cityUniforms, createParkLawnMaterial } from './tsl-materials.js';
-import { phoneCanvas, uploadOnce } from './device-tier.js';
+import { MOBILE, phoneCanvas, uploadOnce } from './device-tier.js';
 
 // Lamp: Ann Arbor's roundabouts (roundabout-data.js, from OpenStreetMap's rings: Earhart Rd's three, Geddes Rd's,
 // N Maple's, Nixon's...). Each gets its central island: a raised, curbed disc of lawn inside a truck apron of red
@@ -180,14 +180,18 @@ function tuftGeometry() {
 }
 
 function buildRoundabouts(group) {
-  const SEG = 128; // pieces round a ring: a 15 m island's edge within 5 mm of true
+  const SEG = MOBILE ? 64 : 128; // a 15 m island's edge within 2 cm on a phone, 5 mm elsewhere
   const lin = (c) => c.map((v) => v ** 2.2);
-  const apronP = part(), graniteP = part(), lawnP = part(), bedP = part();
+  // One city-wide bound kept every brick course on screen, even from Main
+  // Street. Give each island a separate bound on phones, sharing materials.
+  const batches = [];
   const gy = (x, z) => groundHeight(x, z);
   const tufts = [];
   const colliders = [];
   let n = 0, drifts = 0;
   for (let i = 0; i < ROUNDABOUTS.length; i += 3) {
+    if (MOBILE || !batches.length) batches.push([part(), part(), part(), part()]);
+    const [apronP, graniteP, lawnP, bedP] = batches[batches.length - 1];
     const cx = ROUNDABOUTS[i], cz = ROUNDABOUTS[i + 1], r = ROUNDABOUTS[i + 2];
     const { apron, curb } = islandOf(r);
     const rnd = seeded(Math.abs(Math.round(cx * 7 + cz * 13)) % 2147483646 + 1);
@@ -352,12 +356,18 @@ function buildRoundabouts(group) {
     n++;
   }
   if (n) {
-    for (const m of [
-      apronP.mesh(stoneMaterial(paverTexture(), 0.88, 0.34), 'Roundabout aprons'),
-      graniteP.mesh(stoneMaterial(graniteTexture(), 0.62, 0.22), 'Roundabout curbs'),
-      lawnP.mesh(createParkLawnMaterial(false), 'Roundabout lawns'),
-      bedP.mesh(new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 1 }), 'Roundabout beds'),
-    ]) if (m) group.add(m);
+    const finishes = [
+      [stoneMaterial(paverTexture(), 0.88, 0.34), 'Roundabout aprons'],
+      [stoneMaterial(graniteTexture(), 0.62, 0.22), 'Roundabout curbs'],
+      [createParkLawnMaterial(false), 'Roundabout lawns'],
+      [new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 1 }), 'Roundabout beds']
+    ];
+    for (const batch of batches) for (let i = 0; i < batch.length; i++) {
+      const mesh = batch[i].mesh(...finishes[i]);
+      if (!mesh) continue;
+      if (MOBILE) mesh.userData.cullDistance = 2000;
+      group.add(mesh);
+    }
     if (tufts.length) {
       // the grass's colour by the season: fresh green through the summer, copper and straw from late fall, standing
       // through the winter (cityUniforms.uLawnDormant, seasons.js)
@@ -372,6 +382,7 @@ function buildRoundabouts(group) {
       mesh.instanceMatrix.needsUpdate = true;
       mesh.computeBoundingSphere();
       mesh.name = 'Roundabout grasses';
+      if (MOBILE) mesh.userData.cullDistance = 1100;
       mesh.receiveShadow = true;
       group.add(mesh);
     }

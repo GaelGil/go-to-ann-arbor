@@ -5,7 +5,7 @@ import { createRoadPaintMaterial } from './tsl-materials.js';
 import { curbStalls } from './curb-parking.js';
 import { curbCutTest } from './yards.js';
 import { bridgeDecks, groundHeight, drawOver, fingerprint, STREAM_TILE, tileKeyOf, streamFromSquares } from './terrain.js';
-import { TIER, phoneCanvas, uploadOnce } from './device-tier.js';
+import { TIER, MOBILE, phoneCanvas, uploadOnce } from './device-tier.js';
 import { reflectedPaint } from './reflected-paint.js';
 import { frameAt, paintFrameInputs } from './brick-streets.js';
 import { streetEdges } from './street-plan.js';
@@ -306,6 +306,20 @@ function laneWords(spots) {
   const tex = uploadOnce(new THREE.CanvasTexture(phoneCanvas(laneMarkCanvas()))); // (half its size on a phone)
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 8;
+  const mat = drawOver(new THREE.MeshStandardNodeMaterial({ map: tex, alphaTest: 0.5, roughness: 0.7, side: THREE.DoubleSide }), ROAD_LAYER_PULL.paint);
+  if (!MOBILE) return laneWordMesh(spots, mat);
+  // Keep the draped arrows and lettering, but cull distant streets independently.
+  const cells = new Map(), group = new THREE.Group();
+  for (const spot of spots) {
+    const key = Math.floor(spot[0] / 400) * 100000 + Math.floor(spot[1] / 400);
+    let cell = cells.get(key);
+    if (!cell) cells.set(key, cell = []);
+    cell.push(spot);
+  }
+  for (const cell of cells.values()) group.add(laneWordMesh(cell, mat));
+  return group;
+}
+function laneWordMesh(spots, mat) {
   const NU = 8, NV = 4;
   const pos = [], uv = [], idx = [];
   for (const [x0, z0, dx, dz, pic] of spots) {
@@ -332,12 +346,11 @@ function laneWords(spots) {
   geo.setIndex(idx);
   geo.computeVertexNormals();
   // (over the asphalt and any paving on it, as the lines are: ROAD_LAYER_PULL)
-  const mat = drawOver(new THREE.MeshStandardNodeMaterial({ map: tex, alphaTest: 0.5, roughness: 0.7, side: THREE.DoubleSide }), ROAD_LAYER_PULL.paint);
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = 'RoadLaneMarks';
   mesh.receiveShadow = true;
   mesh.userData.terrain = 'set';
-  mesh.userData.cullDistance = 220;
+  mesh.userData.cullDistance = MOBILE ? 850 : 220;
   return mesh;
 }
 

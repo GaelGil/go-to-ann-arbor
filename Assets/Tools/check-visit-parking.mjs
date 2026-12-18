@@ -2,6 +2,8 @@
 import './offline-scene.mjs';
 import assert from 'node:assert/strict';
 
+if (process.argv.includes('--phone')) location.search = '?season=12-15&tier=phone';
+
 const THREE = await import('three/webgpu');
 const { ThirdPersonControllerManager } = await import('../../Web/js/controllers.js');
 const { TELEPORT_LOCATIONS: places, setSledHills } = await import('../../Web/js/city-config.js');

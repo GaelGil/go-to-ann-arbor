@@ -1,4 +1,4 @@
-import { TIER, XBOX } from './device-tier.js';
+import { MOBILE, TIER, XBOX } from './device-tier.js';
 // Trees kept apart on the Xbox were tried (half the triangles, ~140 more draws) and made frames no faster: there each
 // draw costs ~70 us, and triangles barely count. Set here, not in its tier, so a change rebuilds only the street details.
 const MERGE_TREES = TIER.mergeTrees;
@@ -1650,8 +1650,8 @@ const LIT_CELL = 125;
 // 5. TREE FIELD: per-tree level of detail, with spatial cells culled separately in the view and shadow passes
 // =====================================================================================================================
 const TREE_CELL_SIZE = 400; // (twice the side it was: a cell is a draw per kind and level, in the view and each shadow cascade)
-const LOD_NEAR = 105; // full detail within (m)
-const LOD_MID = 420; // coarse cards & branches within; whole-crown cards beyond
+const LOD_NEAR = MOBILE ? 65 : 105; // full detail within (m)
+const LOD_MID = MOBILE ? 225 : 420; // coarse cards & branches within; whole-crown cards beyond
 const LOD_HYSTERESIS = 6;
 // The far whole-crown cards are batched in cells this big: from the helicopter thousands of small cells' species
 // meshes were each a draw (in the view and both shadow cascades)
@@ -2376,6 +2376,13 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
       for (const type of types) { const k = type.meshes.indexOf(mesh); if (k >= 0) type.meshes.splice(k, 1); }
       // the renderer's own objects for it (its render objects and bindings) go too; its shared shape is not disposed
       mesh.dispose();
+      // The geometry wrapper belongs only to this cell. Detach the
+      // species' shared buffers before releasing the wrapper, so Three
+      // can untrack it immediately without deleting another tree's data.
+      const geo = mesh.geometry;
+      geo.setIndex(null);
+      for (const key of Object.keys(geo.attributes)) geo.deleteAttribute(key);
+      geo.dispose();
     }
   }
   return { group, update, info, pose, stem, instanced, dispose, get N() { return N; }, indexOf, list };

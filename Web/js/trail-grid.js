@@ -1,6 +1,7 @@
 // One path index for planting, the grass patches and the ground under
 // nearby feet. Each bucket covers entire 10 m grass patches and also
 // includes the six metres of clearance needed by the largest shrubs.
+import { staticGrid } from './static-grid.js';
 import { LIFT, TRAIL_RISE, TRAIL_PULL } from './ground-lifts.js';
 
 const CELL = 20;
@@ -19,49 +20,24 @@ export function trailGrid(trails = empty) {
   // Keep one offset per cell and one integer per segment visit.
   // Positions and widths already live in GEO. Only grass generation
   // needs the wider record with the bounds of each strip.
-  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
-  function sections(visit) {
+  const { cell, start, ids } = staticGrid(CELL, visit => {
     for (let n = 0; n < trails.length; n++) {
       const p = trails[n], r = p[1] / 2 + 6;
       for (let i = 2; i + 3 < p.length; i += 2) {
         const ax = p[i], az = p[i + 1], bx = p[i + 2], bz = p[i + 3];
         if ((bx - ax) ** 2 + (bz - az) ** 2 < .0025) continue;
-        visit(Math.floor((Math.min(ax, bx) - r) / CELL), Math.floor((Math.min(az, bz) - r) / CELL),
-          Math.floor((Math.max(ax, bx) + r) / CELL), Math.floor((Math.max(az, bz) + r) / CELL), i * trails.length + n);
+        visit(Math.min(ax, bx) - r, Math.min(az, bz) - r,
+          Math.max(ax, bx) + r, Math.max(az, bz) + r, i * trails.length + n);
       }
     }
-  }
-  sections((a, b, c, d) => {
-    x0 = Math.min(x0, a); z0 = Math.min(z0, b);
-    x1 = Math.max(x1, c); z1 = Math.max(z1, d);
   });
-  const cols = Math.max(0, x1 - x0 + 1), rows = Math.max(0, z1 - z0 + 1);
-  const start = new Uint32Array(cols * rows + 1);
-  function cell(x, z) {
-    const i = Math.floor(x / CELL) - x0, j = Math.floor(z / CELL) - z0;
-    return i >= 0 && j >= 0 && i < cols && j < rows ? j * cols + i : -1;
-  }
-  // Count first, then fill backwards from each bucket's end. The
-  // offsets become the starts and the last one stays the total count.
-  function fill(ids) {
-    sections((a, b, c, d, id) => {
-      for (let j = b; j <= d; j++) for (let i = a; i <= c; i++) {
-        const k = (j - z0) * cols + i - x0;
-        if (ids) ids[--start[k]] = id;
-        else start[k]++;
-      }
-    });
-  }
-  fill(null);
-  for (let i = 1; i < start.length; i++) start[i] += start[i - 1];
-  const ids = new Uint32Array(start[start.length - 1]);
-  fill(ids);
 
   function near(x, z) {
     const c = cell(x, z);
     if (c < 0 || start[c] === start[c + 1]) return empty;
     const found = [];
-    for (let k = start[c]; k < start[c + 1]; k++) {
+    // Preserve the original reverse order for grass generation.
+    for (let k = start[c + 1] - 1; k >= start[c]; k--) {
       const p = trails[ids[k] % trails.length];
       found.push(pathSegment(p, Math.floor(ids[k] / trails.length), p[1]));
     }

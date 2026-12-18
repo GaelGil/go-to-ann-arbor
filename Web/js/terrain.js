@@ -10,6 +10,8 @@
 // under it, so nothing leans or floats. What moves asks groundHeight each frame.
 
 import { gpuOnly, dropBuffers, byteAttribute } from './gpu-only.js';
+import { createVertexPacker, packGroundTile, readGroundTile } from './vertex-pack.js';
+import { nextTask } from './next-task.js';
 import { bankTiles } from './river-bed.js';
 import { gradeBakerLot } from './baker-commons.js';
 import { railApproachHeight } from './rail-profile.js';
@@ -24,7 +26,7 @@ import { OVERPASSES } from './overpass-data.js';
 import { carveCascades, cascadeDepth, cascadeLevel, cascadeCrossing } from './cascades.js';
 import { baseHeight, digAt, levelAt, onDeck, BUCKET, bucketKey, drapeLayer, CORE_SOURCE, coreHeight, inCore, splitsOf, CORE_FLOOR } from './ground-core.js';
 import { LIFT } from './ground-lifts.js';
-import { TIER, XBOX } from './device-tier.js';
+import { TIER, XBOX, MOBILE } from './device-tier.js';
 import { unpackGrid, magicOf } from './packed-data.js';
 
 let grid = null; // { x0, z0, step, cols, rows, heights: Float32Array }
@@ -1981,43 +1983,69 @@ function splitLong(layer) {
   let any = false;
   for (let i = 0; i < count && !any; i += 3) any = long(i);
   if (!any) return layer;
-  // Each long triangle as a list of smaller ones, in vertices of every attribute side by side (`stride` numbers)
+  // Count first, then write into arrays of exactly the right size. Keep
+  // one midpoint per recursion level. Holding every split vertex in a JS
+  // array until the entire city's ground was ready peaked during startup.
   const sizes = attrs.map((a) => a.itemSize), stride = sizes.reduce((n, k) => n + k, 0);
   const P = sizes.slice(0, attrs.findIndex((a) => a.name === 'position')).reduce((n, k) => n + k, 0);
-  const extra = [];
-  const vertex = (i) => { const v = []; attrs.forEach((a, n) => { for (let k = 0; k < sizes[n]; k++) v.push(a.array[i * sizes[n] + k]); }); return v; };
+  const vertex = () => new Float64Array(stride);
+  const A = vertex(), B = vertex(), C = vertex(), mids = [];
   const d2 = (p, q) => (p[P] - q[P]) ** 2 + (p[P + 2] - q[P + 2]) ** 2;
-  const mid = (p, q) => p.map((x, k) => (x + q[k]) / 2);
-  const split = (a, b, c, into) => {
-    const ab = d2(a, b), bc = d2(b, c), ca = d2(c, a), longest = Math.max(ab, bc, ca);
-    if (longest <= max2) { into.push(a, b, c); return; }
-    if (longest === ab) { const m = mid(a, b); split(a, m, c, into); split(m, b, c, into); }
-    else if (longest === bc) { const m = mid(b, c); split(a, b, m, into); split(a, m, c, into); }
-    else { const m = mid(c, a); split(a, b, m, into); split(m, b, c, into); }
-  };
-  let total = 0;
-  const plan = [];
-  for (let i = 0; i < count; i += 3) {
-    if (!long(i)) { plan.push(i); total += 3; continue; }
-    const into = [];
-    split(vertex(i), vertex(i + 1), vertex(i + 2), into);
-    plan.push(into); total += into.length;
-  }
-  const out = attrs.map((a) => new a.array.constructor(total * a.itemSize));
-  let at = 0;
-  for (const item of plan) {
-    if (typeof item === 'number') {
-      attrs.forEach((a, n) => out[n].set(a.array.subarray(item * sizes[n], (item + 3) * sizes[n]), at * sizes[n]));
-      at += 3;
-    } else {
-      for (const v of item) {
-        let o = 0;
-        attrs.forEach((a, n) => { for (let k = 0; k < sizes[n]; k++) out[n][at * sizes[n] + k] = v[o++]; });
-        at++;
-      }
+  let at = 0, out = null;
+  function read(i, v) {
+    let off = 0;
+    for (let n = 0; n < attrs.length; n++) {
+      const a = attrs[n].array, s = sizes[n];
+      for (let k = 0; k < s; k++) v[off++] = a[i * s + k];
     }
   }
-  return { count: total, attrs: attrs.map((a, n) => ({ ...a, array: out[n] })) };
+  function write(v) {
+    let off = 0;
+    for (let n = 0; n < attrs.length; n++) {
+      const a = out[n], s = sizes[n];
+      for (let k = 0; k < s; k++) a[at * s + k] = v[off++];
+    }
+    at++;
+  }
+  function split(a, b, c, depth) {
+    const ab = d2(a, b), bc = d2(b, c), ca = d2(c, a), longest = Math.max(ab, bc, ca);
+    if (longest <= max2) {
+      if (out) { write(a); write(b); write(c); }
+      else at += 3;
+      return;
+    }
+    const p = longest === ab ? a : longest === bc ? b : c;
+    const q = longest === ab ? b : longest === bc ? c : a;
+    const m = mids[depth] ||= vertex();
+    for (let i = 0; i < stride; i++) m[i] = (p[i] + q[i]) / 2;
+    if (longest === ab) { split(a, m, c, depth + 1); split(m, b, c, depth + 1); }
+    else if (longest === bc) { split(a, b, m, depth + 1); split(a, m, c, depth + 1); }
+    else { split(a, b, m, depth + 1); split(m, b, c, depth + 1); }
+  }
+  // Copy runs of ordinary triangles in bulk, including all attributes.
+  function copy(from, to) {
+    if (out && to > from) for (let n = 0; n < attrs.length; n++) {
+      const s = sizes[n];
+      out[n].set(attrs[n].array.subarray(from * s, to * s), at * s);
+    }
+    at += to - from;
+  }
+  function visit() {
+    at = 0;
+    let from = 0;
+    for (let i = 0; i < count; i += 3) {
+      if (!long(i)) continue;
+      copy(from, i);
+      read(i, A); read(i + 1, B); read(i + 2, C);
+      split(A, B, C, 0);
+      from = i + 3;
+    }
+    copy(from, count);
+  }
+  visit();
+  out = attrs.map((a) => new a.array.constructor(at * a.itemSize));
+  visit();
+  return { count: at, attrs: attrs.map((a, n) => ({ ...a, array: out[n] })) };
 }
 
 // A layer in square tiles by where each triangle's middle falls (as splitIntoTiles), as layers (`keyed`: a Map of them
@@ -2353,10 +2381,19 @@ async function writeTiles(made) {
 // A whole layer's tile kept flat is let go once its cut is in the database (it's read back from there whenever it's
 // wanted again): about a hundred megabytes for the whole town. This marks it.
 const SAVED = 'saved';
+// Storage can be denied to a frame entirely, or run out midway through
+// saving a layer. Keep only its remaining unsaved tiles compressed.
+function packUnstored(layer) {
+  if (!MOBILE) return;
+  const pack = createVertexPacker();
+  for (const [k, t] of layer.flat) {
+    if (t?.attrs && !t.packed) layer.flat.set(k, packGroundTile(t, pack));
+  }
+}
 // The tiles of a layer an earlier play already cut and saved, let go of flat at once
 async function forgetSavedFlats(layer) {
   const db = await tileDatabase();
-  if (!db) return;
+  if (!db) return packUnstored(layer);
   try {
     const store = db.transaction('tiles').objectStore('tiles');
     const names = await asked(store.getAllKeys(IDBKeyRange.bound(`${layer.key}/`, `${layer.key}/\uffff`)));
@@ -2377,7 +2414,9 @@ const flatName = (layer, k) => `${layer.key}/flat/${k}`;
 // are still being built, rather than every layer's held through the start's peak and all written together after it)
 let flatQueue = Promise.resolve();
 function storeFlats(layer) {
-  flatQueue = flatQueue.then(() => storeFlatsNow(layer)).catch(() => {});
+  flatQueue = flatQueue.then(() => storeFlatsNow(layer)).catch(() => false).then(saved => {
+    if (!saved) packUnstored(layer);
+  });
   return flatQueue;
 }
 async function storeFlatsNow(layer) {
@@ -2403,7 +2442,7 @@ async function storeFlatsNow(layer) {
     for (const a of t.attrs) bytes += a.array.byteLength;
     if (bytes > 4e6 && !(await flush())) return;
   }
-  await flush();
+  return flush();
 }
 
 // Takes a ground layer's job (setOnTerrain) to stream: a group in the mesh's place, filled with its tiles near (x, z)
@@ -2478,7 +2517,7 @@ async function buildTiles(list, now = false) {
     if (!layer.make) {
       let flat = layer.flat.get(k);
       if (flat === STORED) flat = (await readTiles([flatName(layer, k)]))[0] || SAVED;
-      if (flat !== SAVED) return flat;
+      if (flat !== SAVED) return flat?.packed ? readGroundTile(flat) : flat;
       // let go as saved, but not found there now (the browser cleared some of its storage): asked again a little
       // later, and after a third miss no more, the coarse ground under the town showing there instead
       const misses = (layer.misses ||= new Map()).set(k, (layer.misses.get(k) || 0) + 1).get(k);
@@ -2718,7 +2757,7 @@ function setOnTerrain(root, tolerance = 0.16) {
   if (!jobs.length) { finish(); return null; }
   const began = performance.now();
   // Streamed, the big layers are drawn only near the player (streamGround): the tiles near them now are waited for
-  if (stream.radius) {
+  async function drapeNear() {
     const { key: groundKey } = groundOfGrid(grid);
     // (a layer of a few big triangles, a lawn, comes to millions of vertices once cut: only what's small on the map, or
     // has few vertices over a small area, is drawn whole)
@@ -2730,21 +2769,36 @@ function setOnTerrain(root, tolerance = 0.16) {
       const { min, max } = geo.boundingBox;
       return Math.max(max.x - min.x, max.z - min.z) > STREAM_TILE || geo.attributes.position.count > 2000;
     });
-    const layers = big.map((job) => {
-      const layer = streamLayer(root.name, job, groundKey);
-      replace.push([job.obj, layer.group]);
-      return layer;
-    });
-    forgetOldTiles(root.name, layers.map((layer) => layer.key));
     const rest = jobs.filter((job) => !big.includes(job));
     jobs.length = 0;
     jobs.push(...rest);
+    const layers = [];
+    let bytes = 0;
+    for (let i = 0; i < big.length; i++) {
+      const job = big[i], layer = streamLayer(root.name, job, groundKey);
+      layers.push(layer);
+      if (MOBILE) {
+        // Nothing draws this group until setOnTerrain resolves. Release
+        // each city-wide source as soon as its tiles exist and give Safari
+        // a chance to store them before starting another large batch.
+        job.obj.parent.add(layer.group);
+        job.obj.removeFromParent();
+        for (const a of job.inputs) bytes += a.byteLength;
+        big[i] = null;
+        if (bytes >= 10 * 1024 * 1024) {
+          bytes = 0;
+          await nextTask();
+        }
+      } else replace.push([job.obj, layer.group]);
+    }
+    forgetOldTiles(root.name, layers.map((layer) => layer.key));
     const near = wantedTiles(stream.x, stream.z, layers);
     return Promise.all([rest.length ? drapeLayers(root.name, rest) : 0, buildTiles(near, true)]).then(([cut, cutTiles]) => {
       finish();
       log(`[drape] ${root.name}: ${rest.length} layers (${cut} cut), ${layers.length} streamed: ${near.length} tiles within ${stream.radius} m (${cutTiles} cut), in ${Math.round(performance.now() - began)} ms`);
     });
   }
+  if (stream.radius) return drapeNear();
   return drapeLayers(root.name, jobs).then((cut) => {
     finish();
     log(`[drape] ${root.name}: ${jobs.length} layers, ${jobs.length - cut} read back, ${cut} cut, in ${Math.round(performance.now() - began)} ms`);

@@ -19,7 +19,7 @@ import { curbCutTest } from './yards.js';
 import { blockAt, nearestRoads, TOWN_BOUNDS } from './city-config.js';
 import { landUseAt, LAND_USE } from './districts.js';
 import { detailRange } from './scene-culling.js';
-import { TIER, XBOX } from './device-tier.js';
+import { TIER, XBOX, MOBILE } from './device-tier.js';
 
 // (the middle of town where curb-parking.js meters the curbs: build-annarbor.py PARK_TOWN, x east and z south of Main &
 // Liberty, m)
@@ -346,14 +346,14 @@ function buildParkingMeters(group, { avoid = [], trees = [], stops = [], busBays
   metalMat.userData.snow = 0.6;
   glassMat.userData.snow = 0;
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1), up = new THREE.Vector3(0, 1, 0);
-  // The desktop batches gather the nearby copies once for both
-  // materials. Small devices keep their original 250 m cells.
+  // The desktop and phone batches gather nearby copies for both materials.
+  // Xbox and the slow tier keep their original 250 m cells.
   const CELL = 250;
   const lay = (list, geos, kind, r, height, label) => {
-    const far = low ? null : distantStation(kind === 'paystation');
+    const far = low && !MOBILE ? null : distantStation(kind === 'paystation');
     const cellsOf = new Map();
     for (const s of list) {
-      const k = low ? Math.floor(s.x / CELL) * 1000 + Math.floor(s.z / CELL) : 0;
+      const k = far ? 0 : Math.floor(s.x / CELL) * 1000 + Math.floor(s.z / CELL);
       if (!cellsOf.has(k)) cellsOf.set(k, []);
       cellsOf.get(k).push(s);
     }
