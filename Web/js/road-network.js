@@ -463,6 +463,12 @@ function buildRoadNetwork(sidewalks, obstacles, signalIntersections = []) {
       const t = Math.max(0, Math.min(1, ((p.x - a.x) * ex + (p.z - a.z) * ez) / (ex * ex + ez * ez || 1)));
       return Math.hypot(a.x + ex * t - p.x, a.z + ez * t - p.z);
     };
+    function approach(node, other, surveyed) {
+      const x = surveyed.x - node.x, z = surveyed.z - node.z;
+      if (Math.hypot(x, z) < 0.4) return node;
+      const dx = other.x - surveyed.x, dz = other.z - surveyed.z;
+      return Math.abs(x * dx + z * dz) < Math.hypot(dx, dz) ? surveyed : node;
+    }
     const CHORD_TOLERANCE = 0.75; // m the drawn street may stray from the straight edge standing in for it
     const CHORD_MIN = 10; // m, the shortest edge a gentle curve is cut into (addEdgeGeneral drops those under 8 m)
     // (Lamp: and on a short one-way link no closer than this to the junctions at its ends, so an approach keeps the room
@@ -524,7 +530,18 @@ function buildRoadNetwork(sidewalks, obstacles, signalIntersections = []) {
       }
       stations.push(B);
       const lanes = lanesOf(l);
-      for (let k = 0; k + 1 < stations.length; k++) runs.push({ from: stations[k], to: stations[k + 1], ...lanes });
+      for (let k = 0; k + 1 < stations.length; k++) {
+        const from = stations[k], to = stations[k + 1], run = { from, to, ...lanes };
+        // Collapsing staggered junctions puts the shared node as much as 5 m
+        // sideways from its street (Catherine at Division). Keep that node
+        // for routing and lights, but lay both directions, paint and walks
+        // along the surveyed approach. Leave longitudinal setbacks alone.
+        if (l.bike & 512) {
+          if (!k) run.a = approach(from, to, pos[l.a]);
+          if (k + 2 === stations.length) run.b = approach(to, from, pos[l.b]);
+        }
+        runs.push(run);
+      }
     }
     console.info(`[roads] centreline streets: ${links.length} links not on the grid, ${runs.length} straight runs`);
     return runs;
@@ -588,13 +605,12 @@ function buildRoadNetwork(sidewalks, obstacles, signalIntersections = []) {
     }
     return curbs <= Math.floor(n * 0.12);
   };
-  function addEdgeGeneral(from, to, axis, lanes, half, divided, info = null) {
-    const x0 = from.x;
-    const z0 = from.z;
-    const span = Math.hypot(to.x - x0, to.z - z0);
+  function addEdgeGeneral(from, to, axis, lanes, half, divided, info, a = from, b = to) {
+    const x0 = a.x, z0 = a.z;
+    const span = Math.hypot(b.x - x0, b.z - z0);
     if (span < 8) return;
-    const dx = (to.x - x0) / span;
-    const dz = (to.z - z0) / span;
+    const dx = (b.x - x0) / span;
+    const dz = (b.z - z0) / span;
     const open = lanes.filter((o) => laneOpen(x0, z0, dx, dz, span, o));
     if (!open.length) return;
     edges.push({ from, to, axis, x0, z0, dx, dz, rx: -dz, rz: dx, span, half, lanes: open.sort((p, q) => p - q), moves: [], general: true, cand: lanes, divided: !!divided, ...(info || {}) });
@@ -630,8 +646,8 @@ function buildRoadNetwork(sidewalks, obstacles, signalIntersections = []) {
     if (r.half >= 7.25) r.axis = o.axis = 'ave'; // as wide as a major road (see lanesOf)
   }
   for (const r of genRuns) {
-    if (r.fwd.length) addEdgeGeneral(r.from, r.to, r.axis, r.fwd, r.half, r.divided, r.fi);
-    if (r.back.length) addEdgeGeneral(r.to, r.from, r.axis, r.back, r.half, r.divided, r.bi);
+    if (r.fwd.length) addEdgeGeneral(r.from, r.to, r.axis, r.fwd, r.half, r.divided, r.fi, r.a, r.b);
+    if (r.back.length) addEdgeGeneral(r.to, r.from, r.axis, r.back, r.half, r.divided, r.bi, r.b, r.a);
   }
   // Two edges from one node to the same next one (a service road whose ends were drawn onto its main road's junctions)
   // would drive through each other: keep the grid's, else the one with the most lanes

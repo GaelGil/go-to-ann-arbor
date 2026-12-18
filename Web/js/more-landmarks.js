@@ -1649,8 +1649,16 @@ function towerPlaza(B, T) {
   const e = edgeFacing(r, 0, 1);
   if (e) {
     const u0 = e.L * 0.2, u1 = e.L * 0.8;
-    T.ebox(e, u0, u1, Y(3.9), Y(4.6), 0, 5.5, CONCRETE);
-    for (const u of [u0 + 0.6, (u0 + u1) / 2, u1 - 0.6]) T.ebox(e, u - 0.3, u + 0.3, Y(0), Y(3.9), 4.6, 5.2, CONCRETE);
+    // Only 4.56 m from the surveyed facade to the William bikeway. Keep
+    // the columns on the sidewalk, with a clear walking line behind them.
+    const P = (u, d) => [e.ax + e.tx * u + e.nx * d, e.az + e.tz * u + e.nz * d];
+    T.ebox(e, u0, u1, Y(3.9), Y(4.6), 0, 4.1, CONCRETE);
+    B.covered.push({ ring: [...P(u0, 0), ...P(u1, 0), ...P(u1, 4.1), ...P(u0, 4.1)], floor: g, ceil: Y(3.9) });
+    for (const u of [u0 + 0.6, (u0 + u1) / 2, u1 - 0.6]) {
+      const base = groundHeight(...P(u, 3.5)) - 0.1;
+      T.ebox(e, u - 0.3, u + 0.3, base, Y(3.9), 3.2, 3.8, CONCRETE);
+      B.solids.push(polyCollider([P(u - .3, 3.2), P(u + .3, 3.2), P(u + .3, 3.8), P(u - .3, 3.8)], base, Y(3.9), { thin: true }));
+    }
   }
   return { s, maxY: Y(h) };
 }

@@ -1,3 +1,5 @@
+import { streetCounts } from './downtown-counts.js';
+
 // Ann Arbor's clock for how busy the town is: how many cars are out, and how many people on campus, downtown and in
 // the neighborhoods, by the hour shown (the real Detroit time under "Now", or a look's own hour), the weekday and
 // U-M's term. Classes keep Michigan Time (start on the hour or the half hour, let out ten minutes early), so on class
@@ -67,7 +69,7 @@ function crowdShares(t) {
   else if (t.hour >= 22 || t.hour < 3) downtown *= 0.75; // a school night
   if (lastCall(t)) { downtown = 1; campus = Math.max(campus, 0.7); }
   else if ((t.day === 6 || t.day === 0) && t.hour >= 2.5 && t.hour < 4) { downtown *= 0.4; campus *= 0.4; }
-  return { campus, downtown, homes, surge };
+  return { campus, downtown, homes, surge, counts: streetCounts(t, downtown) };
 }
 
 // Share of traffic's cars out on the streets (1 = all of them)

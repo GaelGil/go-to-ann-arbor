@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { TIER, XBOX } from './device-tier.js';
+import { COUNTERS, bikeway } from './downtown-counts.js';
 import { blockAt, districtAt, LANDMARKS, HIKES } from './city-config.js';
 import { blockLift } from './wheel-support.js';
 import { seatFooting, seatInPlace } from './seats.js';
@@ -44,8 +45,8 @@ const DIAG = LANDMARKS.find((l) => l.id === 'diag') || { x: 900, z: 200 };
 // campus, downtown and the homes each by their own share, scaling the place's weight
 const CAMPUS = new Set(['state_street', 'central_campus', 'north_campus', 'medical_campus', 'athletic_campus']);
 const DOWNTOWN = new Set(['downtown', 'kerrytown']);
-const share = { campus: 1, downtown: 1, homes: 1 };
-const edgeCrowd = (e) => placeCrowd(e) * share[e.crowdPart];
+const share = { campus: 1, downtown: 1, homes: 1, walk: 1 };
+const edgeCrowd = (e) => placeCrowd(e) * share[e.crowdPart] * (e.walkSample ? 1 + e.walkSample * (share.walk - 1) : 1);
 function placeCrowd(e) {
   if (e.crowd !== undefined) return e.crowd;
   const mx = (e.from.x + e.to.x) * 0.5, mz = (e.from.z + e.to.z) * 0.5;
@@ -60,6 +61,15 @@ function placeCrowd(e) {
   // (and round the hangouts, street-life.js: as busy as State Street outside them)
   const hang = nearHangout(mx, mz);
   if (hang > 0) w = Math.max(w, 0.35 + 0.6 * Math.min(1, hang * 1.6));
+  const counter = bikeway(e);
+  if (counter) {
+    // Only the adjacent sidewalk was counted. Bias both sidewalks toward the measured
+    // mix near the post, blending back to local destinations over a couple of blocks.
+    const d = Math.hypot(mx - counter.x, mz - counter.z);
+    e.walkSample = 0.85 * clamp((320 - d) / 210, 0, 1);
+    const target = 1.2 * Math.sqrt(counter.foot / COUNTERS[0].foot);
+    w += (target - w) * e.walkSample;
+  }
   return (e.crowd = w);
 }
 
@@ -258,7 +268,15 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
   function sidewalkTrack(e) {
     const choices = pedRoutes.along(e);
     if (!choices.length) return false;
-    const route = choices[Math.floor(Math.random() * choices.length)];
+    // A two-metre jog around a lamp should not attract the same number of
+    // arrivals as the rest of the counted block.
+    let route;
+    if (e.walkSample && choices.length > 1) {
+      let total = 0;
+      for (const part of choices) total += part.len;
+      let pick = Math.random() * total;
+      for (const part of choices) { route = part; if ((pick -= part.len) <= 0) break; }
+    } else route = choices[Math.floor(Math.random() * choices.length)];
     Object.assign(track, route, { route });
     return true;
   }
@@ -1818,6 +1836,7 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
   function setBusy(value, shares = null) {
     busy = clamp(value, 0.05, 1);
     for (const k of ['campus', 'downtown', 'homes']) share[k] = shares ? clamp(shares[k], 0.02, 1.5) : 1;
+    share.walk = shares?.counts?.walk ?? 1;
     crowdCheck = -Infinity;
   }
   const stats = () => {

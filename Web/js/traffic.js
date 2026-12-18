@@ -54,6 +54,7 @@ import { outfitBuses } from './bus-finish.js';
 import { fleetNumber } from './bus-layout.js';
 import { busOccupants, MAX_CREW } from './bus-people.js';
 import { createTrailRides } from './b2b-riders.js';
+import { createBikeways } from './downtown-riders.js';
 import { b2bTop } from './b2b-trail.js';
 import { decoOf, createCarDecor } from './holidays.js';
 import { rackOf, bikeHexOf, createCarBikes } from './car-bikes.js';
@@ -419,6 +420,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   }
   // Lamp: and the bikes out on the Border to Border Trail (b2b-riders.js): bicycles and every fourth an e-bike, riders
   // like any others', riding the trail rather than a street (`ride`; their `edge` is TRAIL_EDGE while they're out)
+  const bikeways = createBikeways(network);
+  const streetBikes = cars.filter(c => c.bodyType === 'bicycle' || c.bodyType === 'ebike');
   const trailRides = createTrailRides();
   const TRAIL_EDGE = { trail: true, len: Infinity, lanes: [0], occ: [[]], to: {}, from: {}, axisIndex: 0, moves: [] }; // (no lights, no turns: audio-sources.js reads its `to`)
   const STRAIGHT_ON = { turn: 'S' };
@@ -857,6 +860,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     nearEdges.length = 0;
     nearFreeways.length = 0;
     nearHangoutEdges.length = 0;
+    bikeways.refresh(focusX, focusZ);
     nearSignals.length = 0;
     for (const e of edges) {
       const s = clamp((focusX - e.sx) * e.dx + (focusZ - e.sz) * e.dz, 0, e.len);
@@ -2423,7 +2427,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // to their ride (which coasts to a stop and falls on its side) and getting on again, if it's still within 40 m;
   // otherwise they stand there till both are out of sight, and the rider is back on it.
   // (up on the Border to Border Trail's surface where it's laid: b2b-trail.js)
-  const riderGround = (v, x, z) => v.edge === TRAIL_EDGE ? trailRides.top(x, z) : Math.max(groundHeight(x, z) + .012, b2bTop(x, z));
+  const riderGround = (v, x, z) => v.onTrail ? trailRides.top(x, z) : Math.max(groundHeight(x, z) + .012, b2bTop(x, z));
   function throwRider(v, vx, vz, hit, speed) {
     const rig = v.riderRig;
     const side = Math.sign((hit.x - v.x) * Math.cos(v.yaw) - (hit.z - v.z) * Math.sin(v.yaw)) || 1;
@@ -2589,6 +2593,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   }
 
   function place(v, e, lane, s) {
+    v.ride = null;
     v.edge = e;
     v.lane = lane;
     v.s = s;
@@ -2622,9 +2627,62 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     if (v.tr) straightenTrailer(v);
   }
 
+  // A cyclist on either kind of separated path still uses its normal vehicle,
+  // wheels, rider, collision handling and controls for taking the bike.
+  function separated(v) {
+    v.edge = TRAIL_EDGE; v.move = STRAIGHT_ON; v.conn = v.trail = v.commit = null;
+    v.dl = v.dlv = v.vx = v.vz = v.yawOffset = v.yawVel = v.pitch = v.pitchVel = v.roll = v.rollVel = 0;
+    v.impactTime = v.acc = v.nose = v.blink = v.delta = v.yawRate = 0;
+    v.hornReply = null;
+    v.shaken = v.wait = v.steer = 0;
+    v.yielding = false;
+    calm(v);
+    if (v.passing) endPass(v);
+  }
+
+  function enterBikeway(v, jump) {
+    const site = bikeways.pick(focusX, focusZ, streetBikes, jump, visible, clock);
+    if (!site || nearStill(site.x, site.z, 6) || (player.active && Math.hypot(site.x - player.x, site.z - player.z) < 25)) return false;
+    trailRides.start(v, site.way, site.s, v.curbSpeed, clock);
+    separated(v);
+    return true;
+  }
+
+  // Carry a nearby ride through a short hop. Reconsider more distant slots
+  // so e.g. a trip from William to Division doesn't leave all the riders
+  // circling William. While moving normally, only trade an unseen, distant
+  // bicycle, at most one per check, and never a fallen or player-held bike.
+  let checkBikesAt = 0;
+  function balanceBikes(jump) {
+    if (!jump && clock < checkBikesAt) return;
+    checkBikesAt = clock + 1.5;
+    let onWay = 0, street = null, way = null, farStreet = 95, farWay = 95;
+    for (const v of streetBikes) {
+      if (!v.edge || v.held) continue;
+      const d = Math.hypot(v.x - focusX, v.z - focusZ);
+      if (v.ride && !v.riderOff && jump && d > 145) {
+        v.edge = v.ride = null;
+        v.speed = 0;
+        continue;
+      }
+      if (v.ride) onWay++;
+      if (v.riderOff || v.conn || v.rank >= carTarget || v.impactTime > 0 || d < 95 || (!jump && visible(v.x, v.z, 12))) continue;
+      if (v.ride) {
+        if (d > farWay) { way = v; farWay = d; }
+      } else if (d > farStreet) { street = v; farStreet = d; }
+    }
+    const want = bikeways.target(clock);
+    if (street && onWay < want) enterBikeway(street, jump);
+    if (way && onWay > want) {
+      way.edge = way.ride = null;
+      way.speed = 0;
+    }
+  }
+
   // Put v in a free lane around the focus. Normal replenishment protects the near view; teleports can fill it.
   function spawnVehicle(v, rMin, rMax, protectView) {
     if (v.riderOff) remount(v);
+    if ((v.bodyType === 'bicycle' || v.bodyType === 'ebike') && enterBikeway(v, !protectView)) return true;
     for (let attempt = 0; attempt < 12; attempt++) {
       // Lamp: a third of new cars go on a freeway nearby: its few long links would otherwise get few of them
       // (Lamp: the freeway's own cars only there; bikes and scooters never)
@@ -2942,7 +3000,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     const rawStep = forwardDist / spec.wheelRadius;
     c.wheelSpin = (c.wheelSpin + Math.sign(rawStep) * Math.min(Math.abs(rawStep), 0.48)) % (Math.PI * 2);
     if (!seen(c, 18)) return;
-    if (c.edge === TRAIL_EDGE) c._gy = trailRides.top(c.x, c.z); // (up on the trail's surface, or a footbridge)
+    if (c.onTrail) c._gy = trailRides.top(c.x, c.z); // (up on the trail's surface, or a footbridge)
     if (c.ay != null) c._gy = c.ay; // (a cruiser after the player: up a ramp, or in the air off it, chaseVertical)
     settle(c, rotY, 4.4, 1.8);
     // (in the air: pitched as it left the ramp, levelling at the top of its arc and nose down coming down)
@@ -4368,6 +4426,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     }
     gatherStill(playerEntity);
     releaseTaken();
+    balanceBikes(jump);
 
     // 1. Cars & buses
     // Limit attempted placements, not just successes, and rotate through the pool so an awkward location
@@ -4382,7 +4441,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       // Lamp: more cars than the hour has out (setTrafficShare): one out of sight goes home, and none comes in for it
       if (v.freewayCar ? v.fwRank >= freewayTarget : v.rank >= carTarget) {
         if (v.edge && !v.conn && !v.isPolice && !v.riderOff && (jump || !hasView || !visible(v.x, v.z, 22))) {
-          v.edge = null; v.trail = null; v.commit = null; v.speed = 0; v.pullUntil = 0;
+          v.edge = null; v.ride = null; v.trail = null; v.commit = null; v.speed = 0; v.pullUntil = 0;
           budget--;
         }
         continue;
@@ -4401,18 +4460,18 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     scheduleBuses(dt, jump);
     // Lamp: everyone on the Border to Border Trail round about, for its riders' etiquette (b2b-riders.js step): its
     // riders, its walkers and runners (pedestrian-system.js, on its segments: `b2b`) and the player; every third frame
-    if (trailRides.count && (++trailUsersTick % 3 === 0 || jump)) gatherTrailUsers();
+    rideFocus.x = focusX; rideFocus.z = focusZ;
+    if (++trailUsersTick % 3 === 0 || jump) gatherTrailUsers();
     // Lamp: the Border to Border Trail's riders: brought out on it, out of sight, up to how many the hour has out
     if (trailRides.count) {
-      const cam = { x: focusX, z: focusZ }, target = trailRides.want(cam);
+      const cam = rideFocus, target = trailRides.want(cam);
       let out = 0;
       for (const v of cars) if (v.onTrail && v.edge) out++;
       for (const v of cars) {
         if (!v.onTrail || v.edge || v.held || out >= target || (!jump && Math.random() > dt * 0.8)) continue;
         if (v.riderOff) remount(v);
         if (!trailRides.spawn(v, cam, (x, z, r) => hasView && visible(x, z, r))) break;
-        Object.assign(v, { edge: TRAIL_EDGE, move: STRAIGHT_ON, conn: null, trail: null, commit: null, dl: 0, dlv: 0, vx: 0, vz: 0,
-          yawOffset: 0, yawVel: 0, pitch: 0, pitchVel: 0, roll: 0, rollVel: 0, impactTime: 0, acc: 0, nose: 0, blink: 0 });
+        separated(v);
         out++;
       }
     }
@@ -4446,7 +4505,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       if (v.edge === TRAIL_EDGE) {
         v.prevX = v.x;
         v.prevZ = v.z;
-        if (!trailRides.step(v, dt, { x: focusX, z: focusZ }, trailUsers, ringTrailBell)) {
+        if (!trailRides.step(v, dt, rideFocus, trailUsers, ringTrailBell, clock)) {
           if (v.riderOff) remount(v);
           v.edge = null; v.ride = null; v.speed = 0;
           continue;
@@ -4580,24 +4639,40 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     updateSparks(dt);
   }
 
-  const trailUsers = [];
+  const rideFocus = { x: 0, z: 0 }, trailUsers = [], userPool = [], protectedRiders = [];
   let trailUsersTick = 0, onTrailBell = null;
+  function addTrailUser(key, vx, vz, foot) {
+    const i = trailUsers.length;
+    const u = userPool[i] || (userPool[i] = {});
+    u.key = key; u.x = key.x; u.z = key.z; u.vx = vx; u.vz = vz; u.foot = foot;
+    trailUsers.push(u);
+  }
+  function nearBikewayRider(p) {
+    for (const c of protectedRiders) if (Math.abs(p.x - c.x) < 35 && Math.abs(p.z - c.z) < 35) return true;
+    return false;
+  }
   function gatherTrailUsers() {
-    trailUsers.length = 0;
-    let riding = false;
+    trailUsers.length = protectedRiders.length = 0;
     for (const c of cars) {
       if (c.edge !== TRAIL_EDGE) continue;
-      riding = true;
-      trailUsers.push({ key: c, x: c.x, z: c.z, vx: Math.sin(c.yaw) * c.speed, vz: Math.cos(c.yaw) * c.speed, foot: false });
+      if (!c.onTrail) protectedRiders.push(c);
+      addTrailUser(c, Math.sin(c.yaw) * c.speed, Math.cos(c.yaw) * c.speed, false);
     }
-    if (!riding) return;
+    if (!trailUsers.length) return;
     if (player.active && player.mode !== 'helicopter' && player.mode !== 'kayak') {
-      trailUsers.push({ key: player, x: player.x, z: player.z, vx: player.vx, vz: player.vz, foot: player.mode === 'person' });
+      addTrailUser(player, player.vx, player.vz, player.mode === 'person');
+    }
+    // People crossing the protected lane and turning drivers are not on a trail.
+    if (protectedRiders.length) for (const c of vehicles) {
+      if (!c.edge || c.edge === TRAIL_EDGE || !nearBikewayRider(c)) continue;
+      addTrailUser(c, Math.sin(c.yaw) * c.speed, Math.cos(c.yaw) * c.speed, false);
     }
     for (const p of pedestrianSystem.peds) {
-      if (!p.placed || !p.trail || !p.route?.b2b || Math.abs(p.x - focusX) > 160 || Math.abs(p.z - focusZ) > 160) continue;
+      if (!p.placed) continue;
+      if (!(p.trail && p.route?.b2b && Math.abs(p.x - focusX) <= 160 && Math.abs(p.z - focusZ) <= 160)
+        && !(protectedRiders.length && nearBikewayRider(p))) continue;
       const sp = (p.v || 0) * (p.dir || 1);
-      trailUsers.push({ key: p, x: p.x, z: p.z, vx: (p.ux || 0) * sp, vz: (p.uz || 0) * sp, foot: true });
+      addTrailUser(p, (p.ux || 0) * sp, (p.uz || 0) * sp, true);
     }
   }
   const ringTrailBell = (x, z) => onTrailBell?.({ x, y: trailRides.top(x, z), z });
@@ -4860,7 +4935,10 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     peds: pedestrianSystem.peds,
     dogs: pedestrianSystem.dogs,
     dogService,
-    setCrowdBusy: pedestrianSystem.setBusy,
+    setCrowdBusy(value, shares) {
+      pedestrianSystem.setBusy(value, shares);
+      bikeways.setRate((shares?.counts?.bike ?? 0) * value);
+    },
     setTrafficShare,
     setNotice(fn) { onNotice = fn; },
     // the static colliders near (x, z): fn(x, z, r) -> a list (controllers.js nearColliders), so a cruiser after the

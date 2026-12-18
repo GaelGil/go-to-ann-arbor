@@ -1,5 +1,6 @@
 import { groundUnderStreets, footbridgeTop } from './terrain.js';
 import { LIFE } from './street-life.js';
+import { bikewayLimit } from './downtown-riders.js';
 import { TIER, XBOX } from './device-tier.js';
 import { B2B_ROUTE } from './b2b-route.js';
 import { b2bTop } from './b2b-trail.js';
@@ -46,6 +47,11 @@ function along(w, s, out) {
   const [ax, az] = w.pts[k], [bx, bz] = w.pts[k + 1], l = w.cum[k + 1] - w.cum[k] || 1, f = (s - w.cum[k]) / l;
   out.x = ax + (bx - ax) * f; out.z = az + (bz - az) * f;
   out.tx = (bx - ax) / l; out.tz = (bz - az) / l;
+  if (w.tangents) {
+    const end = f < 0.5 ? k : k + 1, t = Math.max(0, 1 - Math.abs(s - w.cum[end]) / Math.min(l / 2, 2));
+    out.tx += (w.tangents[end][0] - out.tx) * t;
+    out.tz += (w.tangents[end][1] - out.tz) * t;
+  }
   return out;
 }
 
@@ -76,9 +82,26 @@ function createTrailRides() {
   // where it is on the trail: its lane to the right of the way it's going; its heading along it returned
   function place(v) {
     const r = v.ride, p = along(r.way, r.s, r.at), hx = p.tx * r.dir, hz = p.tz * r.dir;
+    // At the end of a protected lane, slow down and turn through a semicircle
+    // within its 3 m width instead of snapping across to the opposite side.
+    if (r.way.stops && (r.s < 0 || r.s > r.way.len)) {
+      const angle = Math.max(-r.s, r.s - r.way.len) / 0.75;
+      const a = Math.sin(angle), b = Math.cos(angle);
+      v.x = p.x + 0.75 * (hx * a - hz * b);
+      v.z = p.z + 0.75 * (hz * a + hx * b);
+      v.tx = hx * b + hz * a; v.tz = hz * b - hx * a;
+      return Math.atan2(v.tx, v.tz);
+    }
     v.x = p.x - hz * r.lane; v.z = p.z + hx * r.lane;
     v.tx = hx; v.tz = hz;
     return Math.atan2(hx, hz);
+  }
+  function start(v, way, s, cruise, clock = 0, dir = Math.random() < 0.5 ? 1 : -1) {
+    cruise ??= 4.4 + Math.random() * 2.4;
+    v.ride = { way, s, dir, at: {}, lane: 0.75, cruise };
+    v.speed = way.stops ? bikewayLimit(v.ride, clock) : cruise;
+    v.yaw = place(v);
+    v.prevX = v.x; v.prevZ = v.z;
   }
   function spawn(v, cam, visible) {
     refresh(cam);
@@ -87,16 +110,21 @@ function createTrailRides() {
       const p = along(w, s, {});
       const d = Math.hypot(p.x - cam.x, p.z - cam.z);
       if (d < SPAWN_MIN || d > NEAR || visible(p.x, p.z, 4)) continue;
-      v.ride = { way: w, s, dir: Math.random() < 0.5 ? 1 : -1, at: {}, lane: 0.75, cruise: 4.4 + Math.random() * 2.4 };
-      v.speed = v.ride.cruise;
-      v.yaw = place(v);
-      v.prevX = v.x; v.prevZ = v.z;
+      start(v, w, s);
       return true;
     }
     return false;
   }
   // on to the next way at a junction (the straightest on), else back the way it came
   function carryOn(r) {
+    if (r.way.stops) {
+      const over = Math.max(-r.s, r.s - r.way.len) - Math.PI * 0.75;
+      if (over >= 0) {
+        r.s = r.dir > 0 ? r.way.len - over : over;
+        r.dir = -r.dir;
+      }
+      return;
+    }
     const endNode = r.dir > 0 ? r.way.nodes[r.way.nodes.length - 1] : r.way.nodes[0];
     const here = along(r.way, r.dir > 0 ? r.way.len : 0, {});
     const hx = here.tx * r.dir, hz = here.tz * r.dir;
@@ -121,19 +149,20 @@ function createTrailRides() {
   // follow them at their pace, 4 m back. Slower (8 mph) by people on foot, giving them a wider berth. Never into
   // anyone. `users`: everyone on the trail round about, { key, x, z, vx, vz, foot }, refreshed every few frames by
   // traffic.js; `bell(x, z)` rings this rider's bell
-  function step(v, dt, cam, users, bell) {
+  function step(v, dt, cam, users, bell, clock = 0) {
     const r = v.ride;
     if (!r || Math.hypot(v.x - cam.x, v.z - cam.z) > KEEP) return false;
-    let want = v.riderOff ? 0 : r.cruise, lane = 0.75;
+    const street = r.way.stops;
+    let want = v.riderOff ? 0 : street ? bikewayLimit(r, clock) : r.cruise, lane = 0.75;
     const hx = Math.sin(v.yaw), hz = Math.cos(v.yaw);
-    let lead = null, leadAhead = Infinity, leadSpeed = 0, oncoming = Infinity, foot = false, passed = null, block = Infinity;
+    let lead = null, leadAhead = Infinity, leadSpeed = 0, oncoming = Infinity, foot = false, passed = -Infinity, block = Infinity;
     for (const u of users) {
       if (u.key === v) continue;
       const dx = u.x - v.x, dz = u.z - v.z;
       if (dx > 45 || dx < -45 || dz > 45 || dz < -45) continue;
       const ahead = dx * hx + dz * hz, side = dx * hz - dz * hx; // (side: to the left of the rider's line)
       if (ahead < -6 || ahead > 45 || Math.abs(side) > 3.2) continue;
-      if (u.key === r.passing) passed = { ahead };
+      if (u.key === r.passing) passed = ahead;
       const along = u.vx * hx + u.vz * hz;
       if (u.foot && ahead > -2 && ahead < 10) foot = true;
       // right in its path, close: brakes, whatever else (never into anyone)
@@ -146,13 +175,13 @@ function createTrailRides() {
     if (foot) want = Math.min(want, 3.6);
     if (r.passing) {
       // out on the left until the one passed is 4 m behind; back in at once if someone comes the other way close
-      if (!passed || passed.ahead < -4 || oncoming < 18) r.passing = null;
+      if (passed < -4 || oncoming < 18) r.passing = null;
       else lane = Math.max(-1.65, Math.min(-0.75, r.passLane ?? -0.75));
     }
     if (!r.passing && lead && leadAhead < 14) {
       // (past them on their left, 1.2 m to spare from someone on foot, 1.1 from a rider: only if that stays on the trail)
       const passLane = Math.min(-0.75, lead.lane - (lead.foot ? 1.2 : 1.1));
-      if (oncoming > 35 && !v.riderOff && passLane > -1.65) {
+      if (!street && oncoming > 35 && !v.riderOff && passLane > -1.65) {
         r.passing = lead.key;
         r.passLane = passLane;
         lane = passLane;
@@ -163,7 +192,7 @@ function createTrailRides() {
     const stopping = block < 2.5 + v.speed * 0.7;
     if (stopping) want = 0;
     r.lane += (lane - r.lane) * Math.min(1, dt * 1.2);
-    v.acc = Math.max(v.riderOff || stopping ? -6 : -4, Math.min(1.5, (want - v.speed) * (stopping ? 3 : 0.8)));
+    v.acc = Math.max(v.riderOff || stopping ? -6 : -4, Math.min(1.5, (want - v.speed) * (stopping || (street && want < v.speed) ? 3 : 0.8)));
     v.speed = Math.max(0, v.speed + v.acc * dt);
     r.s += v.speed * dt * r.dir;
     if (r.s > r.way.len || r.s < 0) carryOn(r);
@@ -184,7 +213,7 @@ function createTrailRides() {
     r.lane = Math.max(-2.5, Math.min(2.5, r.lane + dx * -v.tz + dz * v.tx));
     place(v);
   }
-  return { count: TRAIL_BIKES, want, spawn, step, shove, top: trailTop };
+  return { count: TRAIL_BIKES, want, spawn, start, step, shove, top: trailTop };
 }
 
 export { createTrailRides };
