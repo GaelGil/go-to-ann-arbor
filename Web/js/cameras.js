@@ -25,6 +25,32 @@ const floorUnder = (x, z, y) => {
 const clamp01 = (t) => Math.max(0, Math.min(1, t));
 const angleDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
 
+// The jump camera that rides along with a car or motorbike in the air (CameraSystem.updateJumpCam). `u` is how far
+// through the flight it is, 0 at the cut and 1 on landing. The angle off the tail eases from a rear three-quarter
+// (35°) out to near side-on (o.peak, 80° to 95°) by the top of the arc and back to 45° for the landing, so it sweeps
+// about 50° in all. It sits a little above the car at the start, lags a metre below it through the climb so the car
+// rises over the skyline, and comes up again to show the ground it lands on, never under 0.8 m above the ground or
+// water there. `r` is how far out, `lift` how much higher to stay clear of something.
+const DEG = Math.PI / 180;
+const ORBIT_START = 35 * DEG, ORBIT_LAND = 45 * DEG;
+// how far out and how much higher to try, in turn, when something hides the car (as a fraction of the full radius)
+const ORBIT_TRIES = [1, 0, .82, 0, 1, 1.5, .64, 0, .64, 1.5];
+const ORBIT_AT = new THREE.Vector3();
+const ease = (t) => t * t * (3 - 2 * t);
+function jumpOrbit(o, side, u, px, py, pz, r, lift, out) {
+  const up = u < o.apex;
+  const f = up ? ease(u / o.apex) : ease(Math.min(1, (u - o.apex) / (1 - o.apex)));
+  const angle = up ? ORBIT_START + (o.peak - ORBIT_START) * f : o.peak - (o.peak - ORBIT_LAND) * f;
+  const back = Math.cos(angle) * r, across = Math.sin(angle) * r * side;
+  const x = px - o.fx * back + o.sx * across, z = pz - o.fz * back + o.sz * across;
+  const rise = up ? .8 - 1.8 * f : -1 + 2.6 * f;
+  return out.set(x, Math.max(py + rise + lift, o.above(x, z) + .8), z);
+}
+// clear for the camera: not in a building, a tree or the ground, with nothing between it and the car
+function orbitClear(o, x, y, z, px, py, pz) {
+  return !o.hides(x, y, z) && !o.solidAt?.(x, y, z) && o.sees(x, y, z, px, py + .6, pz);
+}
+
 // The follow views' feel of speed and of a hit (CameraSystem.feel): the view widens with speed, up to this many degrees
 // (less on the Xbox, whose drawing budget a wider view strains); a hit shakes it briefly, a fast car hums it faintly
 // and it leans a touch into a bend. The shake, hum and lean are left out for a player who asks their system for
@@ -365,8 +391,8 @@ class CameraSystem {
         }
         return false;
       };
-      const sees = (x, y, z, m) => {
-        const dx = m[0] - x, dy = m[1] - y, dz = m[2] - z, len = Math.hypot(dx, dy, dz), n = Math.ceil(len / 0.8);
+      const sees = (x, y, z, mx, my, mz) => {
+        const dx = mx - x, dy = my - y, dz = mz - z, len = Math.hypot(dx, dy, dz), n = Math.ceil(len / 0.8);
         // (not the last metre or so round the car itself)
         for (let i = 1; i < n; i++) {
           const f = i / n;
@@ -413,7 +439,7 @@ class CameraSystem {
             if (hides(x, y, z)) continue;
             let missed = 0;
             for (let i = 0; i < marks.length; i++) {
-              if (!sees(x, y, z, marks[i])) missed += weights[i];
+              if (!sees(x, y, z, marks[i][0], marks[i][1], marks[i][2])) missed += weights[i];
               if (best && missed * 10 >= best.n) break;
             }
             if (driveBy && treeInPan(x, y, z)) missed += 1;
@@ -440,13 +466,49 @@ class CameraSystem {
       this.currentPos.copy(jc.pos);
       this.currentLookAt.set(p.x, p.y + 0.6, p.z);
       jc.wideFov = (nearBike ? 35 : 40) - 16 * highArc;
-      if (ride) {
-        jc.windowTime = Math.min(3.32, tLeft*.94);
-        jc.windowYaw = entity.heading;
-        jc.windowAge = 0;
+      // A car or motorbike off a real jump gets a camera that rides along with it instead, sweeping slowly from behind
+      // one rear corner out to nearly side-on over the top and back toward the rear for the landing (jumpOrbit). The
+      // stationary shot just chosen stays as the fallback if buildings or trees close in on the moving one.
+      let orbit = null;
+      if (driveBy && hv > .01) {
+        const t0 = entity.flightTime || 0;
+        orbit = {
+          t0, tLeft, u: 0, side: 1, blocked: 0, lift: 0,
+          fx: vx / hv, fz: vz / hv, sx, sz,
+          apex: Math.max(.25, Math.min(.6, Math.max(0, vy) / 9.8 / tLeft)),
+          peak: (80 + 15 * highArc) * DEG,
+          R: entity.bike ? Math.min(8, 6 + hv * .035 + highArc) : Math.min(10.5, 7.5 + hv * .045 + 1.5 * highArc),
+          hides, sees, above, solidAt: this.controllerManager.solidAt?.bind(this.controllerManager)
+        };
+        orbit.r = orbit.R;
+        // the side with the clearer path for the whole flight; with a dog leaning out of the passenger window, that
+        // side when it's clear, so the dog is seen in profile from a few metres off
+        const misses = (side) => {
+          let m = 0;
+          for (let i = 0; i <= 8; i++) {
+            const t = tLeft * i / 8;
+            const x = p.x + vx * t, y = p.y + vy * t - 4.9 * t * t, z = p.z + vz * t;
+            const c = jumpOrbit(orbit, side, i / 8, x, y, z, orbit.R, 0, ORBIT_AT);
+            if (!orbitClear(orbit, c.x, c.y, c.z, x, y, z)) m++;
+          }
+          return m;
+        };
+        const first = entity.dogPassenger?.out > .4 ? -1 : 1;
+        const a = misses(first), b = a ? misses(-first) : 9;
+        orbit.side = b < a ? -first : first;
+        if (Math.min(a, b) > 4) orbit = null;
       }
-      this.setFov(ride ? 41 : jc.wideFov);
-      log((launch ? `[jump cam] cut to the side of a wipeout at ${Math.round(hv * 2.237)} mph` : `[jump cam] cut to the side for about ${tLeft.toFixed(1)} s in the air`) + `, ${best.lift} m up${best.missed ? ' (partly hidden)' : ''}`);
+      if (orbit) {
+        jc.orbit = orbit;
+        jc.panClose = jc.close;
+        jc.close = true;
+        jumpOrbit(orbit, orbit.side, 0, p.x, p.y, p.z, orbit.r, 0, this.currentPos);
+        this.setFov(45 - 3 * highArc);
+        log(`[jump cam] circling slowly on the ${orbit.side > 0 ? 'left' : 'right'} for about ${tLeft.toFixed(1)} s in the air`);
+      } else {
+        this.setFov(jc.wideFov);
+        log((launch ? `[jump cam] cut to the side of a wipeout at ${Math.round(hv * 2.237)} mph` : `[jump cam] cut to the side for about ${tLeft.toFixed(1)} s in the air`) + `, ${best.lift} m up${best.missed ? ' (partly hidden)' : ''}`);
+      }
     }
     // a body is down once it lies still (or has tumbled a good while), a car once it lands
     const s = jc.stats;
@@ -499,28 +561,35 @@ class CameraSystem {
     }
     const copHolds = cop && jc.copFlew && (cop.airborne || jc.copSeen < 0.6) && jc.after < 3;
     if (jc.after > (jc.trick ? .16 : jc.stats ? 1.0 : 0.8) && !copHolds) return this.endJumpCam(), false;
-    // A riding dog gets a moving shot, with the usual jump camera as
-    // fallback if a building cuts it off or a cruiser follows the jump.
-    if (jc.windowTime) {
-      const ride = entity.dogPassenger;
-      if (ride && !cop?.airborne && (jc.windowAge > jc.windowTime*.7 || (ride.out > .59 && !entity.tumble))) {
-        const eye = this.currentPos, at = this.currentLookAt;
-        ride.jumpView(eye, at, Math.min(1,jc.windowAge/jc.windowTime), jc.windowYaw);
-        jc.windowAge += dt;
-        if (eye.y > s.surface(eye.x,eye.z) + .42 && !this.controllerManager.solidAt?.(eye.x,eye.y,eye.z)) {
-          this.camera.userData.sightLine = at;
-          this.camera.position.copy(eye);
-          this.camera.lookAt(at);
-          return true;
-        }
+    // The camera riding along: progress through the flight sets the angle off the tail, held at the landing's angle
+    // once down. Pull in or rise a little, eased, when something closes in on it or its view of the car; with no way
+    // clear for a moment, or a cruiser following them off the jump, glide over to the stationary shot instead.
+    const o = jc.orbit;
+    if (o && cop?.airborne) this.leaveOrbit(jc, 'a cruiser follows them off it');
+    else if (o) {
+      o.u = Math.max(o.u, entity.airborne ? Math.min(1, ((entity.flightTime || 0) - o.t0) / o.tLeft) : 1);
+      let want = -1, wantLift = 0;
+      for (let i = 0; i < ORBIT_TRIES.length; i += 2) {
+        const r = Math.max(5.4, o.R * ORBIT_TRIES[i]), lift = ORBIT_TRIES[i + 1];
+        const c = jumpOrbit(o, o.side, o.u, p.x, p.y, p.z, r, lift, ORBIT_AT);
+        if (orbitClear(o, c.x, c.y, c.z, p.x, p.y, p.z)) { want = r; wantLift = lift; break; }
       }
-      jc.windowTime = 0;
-      this.currentLookAt.set(p.x,p.y+.6,p.z);
-      this.setFov(jc.wideFov);
+      if (want < 0 && (o.blocked += dt) > .2) this.leaveOrbit(jc, 'its view closed in');
+      else {
+        if (want > 0) o.blocked = 0;
+        const k = 1 - Math.exp(-dt * 3);
+        if (want > 0) { o.r += (want - o.r) * k; o.lift += (wantLift - o.lift) * k; }
+        jumpOrbit(o, o.side, o.u, p.x, p.y, p.z, o.r, o.lift, this.currentPos);
+        this.currentLookAt.set(p.x, p.y + 0.6, p.z);
+        this.camera.position.copy(this.currentPos);
+        this.camera.lookAt(this.currentLookAt);
+        return true;
+      }
     }
     // Stationary camera pans with the car. For an airborne cruiser,
     // aim between the two and open wide enough to hold both.
-    this.currentPos.copy(jc.pos);
+    if (jc.glide) this.currentPos.lerp(jc.pos, 1 - Math.exp(-dt * 2.5));
+    else this.currentPos.copy(jc.pos);
     this._desiredLook.set(p.x, p.y + 0.6, p.z);
     if (cop) {
       const c = jc.pos;
@@ -751,6 +820,15 @@ class CameraSystem {
     this.camera.position.copy(this.currentPos);
     this.camera.lookAt(this.currentLookAt);
     return true;
+  }
+
+  // from the jump camera riding along to the stationary one beside the arc, glided over rather than cut
+  leaveOrbit(jc, why) {
+    jc.orbit = null;
+    jc.glide = true;
+    jc.close = jc.panClose;
+    this.setFov(jc.wideFov);
+    log(`[jump cam] over to the side: ${why}`);
   }
 
   endJumpCam() {

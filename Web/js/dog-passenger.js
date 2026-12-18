@@ -12,7 +12,6 @@ const mix = (a,b,t) => a+(b-a)*t;
 const ease = t => t*t*(3-2*t);
 const smooth = (a,b,t) => ease(clamp((t-a)/(b-a),0,1));
 const angle = a => a - Math.PI*2*Math.round(a/(Math.PI*2));
-const local = new Vector3();
 
 export class DogPassenger {
   constructor(game) {
@@ -319,21 +318,6 @@ export class DogPassenger {
     r.wag = .64+.31*Math.sin(d.age*4);
     r.bark = Math.sin(Math.PI*g.barkTime/.33);
     stepDog(d,dt,0,0,0,1,g.ground,true,1,true);
-  }
-
-  // Track the muzzle, reveal the airborne car, then swing up behind it
-  // with the horizon level so the landing is visible even on a long jump.
-  jumpView(eye, at, t, heading) {
-    const out = smooth(.03,.65,t), arc = smooth(.32,1,t);
-    const y = this.sill + .19*this.size;
-    const a = 2.02 - 1.53*arc, arm = 2.17 + 3.76*out + 2.97*arc;
-    const x = -Math.sin(a)*arm, z = -Math.cos(a)*arm;
-    eye.set(x,y+.14-.26*out,z).applyMatrix4(this.matrix);
-    at.set(-this.width*(1-out), y-.43*out, this.at*(1-out)).applyMatrix4(this.matrix);
-    const p = this.car.position, sn = Math.sin(heading), cs = Math.cos(heading);
-    local.set(p.x+cs*x+sn*z,p.y+1.65+2.52*arc,p.z+cs*z-sn*x);
-    eye.lerp(local,arc);
-    at.lerp(local.set(p.x+sn,p.y+.8,p.z+cs),arc);
   }
 
   // Follow the actual door. The driver may have to exit into the other

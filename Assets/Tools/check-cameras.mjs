@@ -62,19 +62,38 @@ inSeat();
 tick(.32, 2); // a small hop
 inSeat();
 tick();
+// A real jump rides along with the car: from behind a rear corner, out to
+// nearly side-on over the top, back toward the rear for the landing. The
+// angle never whips round, and the camera stays well clear of the car.
+const offTail = () => {
+  const dx = cs.camera.position.x - car.position.x, dz = cs.camera.position.z - car.position.z;
+  return Math.atan2(Math.abs(dx), -dz) * 180 / Math.PI;
+};
 for (const view of ['pov', 'chase']) {
   cs.setCameraPreset(view, true);
   tick();
+  let last = null, peak = 0, lowest = 180, lastRel = null;
   for (let i = 1; i < 120; i++) {
     tick(i/60, 9.8);
     assert.equal(cs.activePresetId, view);
     if (i < 18) { assert(!cs.jumpCam); continue; }
-    assert(cs.jumpCam);
+    assert(cs.jumpCam?.orbit, 'riding along');
     assert.equal(cm.viewInside, false);
     assert.equal(cs.camera.near, .35);
-    assert.equal(cs.camera.fov, 40);
+    assert(cs.camera.fov >= 42 && cs.camera.fov <= 46);
     assert(cs.camera.position.distanceTo(car.position) > 5);
+    const a = offTail();
+    if (last === null) assert(a > 30 && a < 40, 'starts behind a rear corner');
+    else assert(Math.abs(a - last) < 2.5, 'turns slowly');
+    // follows the car smoothly: no jump in where it sits relative to the car
+    const rel = cs.camera.position.clone().sub(car.position);
+    if (lastRel) assert(rel.distanceTo(lastRel) < .35, 'moves smoothly');
+    lastRel = rel;
+    last = a; peak = Math.max(peak, a); lowest = Math.min(lowest, a);
   }
+  assert(peak > 78 && peak < 96, 'near side-on over the top');
+  assert(peak - lowest > 40 && peak - lowest < 66, 'a partial sweep');
+  assert(last > 40 && last < 55, 'back toward the rear for the landing');
   tick();
   assert(cs.jumpCam); // hold the landing
   for (let i = 0; i < 65 && cs.jumpCam; i++) tick();
@@ -86,29 +105,75 @@ for (const view of ['pov', 'chase']) {
 assert.equal(stats.length, 2);
 assert.deepEqual(stats[0].air, stats[1].air);
 assert(stats.every(s => s.distanceFt > 150 && s.heightFt > 15));
-// A trunk in front of the first camera passes across the car between
-// the apex and landing checks. The opposite side has an open view.
+// The side the camera rides on: the open one, away from a tree; the
+// passenger side with a dog leaning out of its window, unless that's the
+// side blocked; and nearer the car for a motorbike.
 {
   cs.setCameraPreset('chase', true);
-  cs.resetForTeleport();
+  const sideOf = (setup) => {
+    cs.resetForTeleport();
+    car.position.set(0, 0, 0);
+    setup?.();
+    tick(.3, 10);
+    assert(cs.jumpCam?.orbit);
+    const x = cs.camera.position.x, d = cs.camera.position.distanceTo(car.position);
+    let near = Infinity;
+    for (let i = 19; i < 120 && cs.jumpCam?.orbit; i++) {
+      tick(i / 60, 10);
+      near = Math.min(near, cs.camera.position.distanceTo(car.position));
+    }
+    cm.nearColliders = () => [];
+    delete car.dogPassenger;
+    delete car.bike;
+    tick();
+    for (let i = 0; i < 70 && cs.jumpCam; i++) tick();
+    return { x, d, near };
+  };
   car.speed = 32;
-  const tree = { kind: 'tree', x: 12, z: car.position.z + 37.5, height: 13, g: 0, trunk: .5 };
-  cm.nearColliders = () => [{ knock: tree }];
-  tick(.3, 10);
-  assert(cs.jumpCam && cs.camera.position.x < 0, 'trunk in the pan');
+  const tree = (x) => () => { cm.nearColliders = () => [{ knock: { kind: 'tree', x, z: 32, height: 13, g: 0, trunk: .5 } }]; };
+  assert(sideOf(tree(8)).x < 0, 'tree on the left');
+  const open = sideOf();
+  assert(open.x > 0, 'open on the left');
+  const dog = sideOf(() => { car.dogPassenger = { out: 1 }; });
+  assert(dog.x < 0 && dog.near > 5, 'the dog in profile, never close up');
+  assert(sideOf(() => { car.dogPassenger = { out: 1 }; tree(-8)(); }).x > 0, 'passenger side blocked');
+  const bike = sideOf(() => { car.bike = true; });
+  assert(bike.x > 0 && bike.d < open.d, 'frame the rider more closely');
+  // A building closing in on the moving camera hands over to the
+  // stationary shot beside the arc, glided rather than cut.
   cs.resetForTeleport();
-  cm.nearColliders = () => [];
+  car.position.set(0, 0, 0);
+  let wall = false;
+  cm.solidAt = (x) => wall && x > 2;
   tick(.3, 10);
-  assert(cs.jumpCam && cs.camera.position.x > 0, 'unobstructed low shot');
-  const carSide = cs.camera.position.x;
+  assert(cs.jumpCam?.orbit);
+  wall = true;
+  let prev = cs.camera.position.clone();
+  for (let i = 19; i < 40; i++) {
+    tick(i / 60, 10);
+    assert(cs.camera.position.distanceTo(prev) < 1.6, 'glides over');
+    prev = cs.camera.position.clone();
+  }
+  assert(cs.jumpCam && !cs.jumpCam.orbit && cs.jumpCam.glide);
+  delete cm.solidAt;
+  tick();
+  for (let i = 0; i < 70 && cs.jumpCam; i++) tick();
+  // A cruiser following them off it: both held in the stationary shot.
   cs.resetForTeleport();
-  car.bike = true;
+  car.position.set(0, 0, 0);
+  const cop = { x: 0, y: 0, z: -12, airborne: false };
+  cs.pursuers = () => [cop];
   tick(.3, 10);
-  assert(cs.jumpCam && cs.camera.position.x > 0 && cs.camera.position.x < carSide && cs.camera.fov === 35, 'frame the rider more closely');
-  delete car.bike;
+  assert(cs.jumpCam?.orbit);
+  cop.airborne = true;
+  for (let i = 19; i < 30; i++) { cop.z = car.position.z - 12; cop.y = car.position.y; tick(i / 60, 10); }
+  assert(cs.jumpCam && !cs.jumpCam.orbit && cs.jumpCam.glide, 'cruiser in the shot');
+  delete cs.pursuers;
+  tick();
+  for (let i = 0; i < 70 && cs.jumpCam; i++) tick();
   cs.resetForTeleport();
-  // On a flight out of the stadium, wait for the rim, then frame the
-  // car side-on at the top of its arc in either driving view.
+  // On a flight out of the stadium, wait for the rim, then ride along
+  // high with the car at the top of its arc in either driving view.
   car.speed = 53;
   for (const view of ['pov', 'chase']) {
     cs.setCameraPreset(view, true);
@@ -116,7 +181,9 @@ assert(stats.every(s => s.distanceFt > 150 && s.heightFt > 15));
     tick(.35, 22);
     assert(!cs.jumpCam);
     tick(.75, 22);
-    assert(cs.jumpCam && cs.camera.position.y > 20 && cs.camera.fov < 35);
+    assert(cs.jumpCam?.orbit && cs.camera.fov < 45 && cs.camera.fov >= 42);
+    tick(1.8, 22);
+    assert(cs.camera.position.y > 20 && cs.camera.position.distanceTo(car.position) > 7.5);
     cs.resetForTeleport();
   }
   car.speed = 24;
@@ -133,6 +200,7 @@ delete car.cockpit;
 car.bike = car.quiet = true;
 car.riderMesh = { visible: true, position: eye.clone() };
 car.bmx = { spinning: false };
+const told = stats.length;
 for (const speed of [0, 6]) {
   car.speed = speed;
   cs.setCameraPreset('pov', true);
@@ -148,7 +216,7 @@ for (const speed of [0, 6]) {
   for (let i = 0; i < 16; i++) tick();
   assert(!cs.jumpCam && cm.viewInside);
   assert.equal(cs.activePresetId, 'pov');
-  assert.equal(stats.length, 2);
+  assert.equal(stats.length, told);
 }
 
 // One V press, one frame. The LCD should never lag a change of
@@ -260,7 +328,7 @@ person.fallen = { launch: { vx: 0, vy: 4.1, vz: 18 } };
 cm.solidAt = (x, y, z) => z > 1 && z < 8;
 cm.nearColliders = () => [{ minX: -40, maxX: 40, minZ: 1, maxZ: 8, minY: 0, maxY: 12 }];
 cs.update(1/60, elapsed += 1/60);
-assert(cs.jumpCam && lens.position.z < 1);
+assert(cs.jumpCam && !cs.jumpCam.orbit && lens.position.z < 1, 'a wipeout keeps the stationary shot');
 assert(lens.position.distanceTo(person.position) < 9);
 
 // A light fall can leave the rider facing out with their back to a wall.
