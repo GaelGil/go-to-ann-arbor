@@ -1824,11 +1824,12 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
     const y = (t.y || 0) + (t.world ? 0 : groundHeight(t.x, t.z));
     dummy.position.set(t.x, y, t.z);
     dummy.rotation.set(0, t.yaw ?? r2 * Math.PI * 2, 0);
-    // a champion tree (champion-trees.js) as it was measured: its height and its crown's spread, both exactly
+    // A fitted crown already specifies both dimensions. Do not widen mature trees twice.
     if (t.spread) {
       const b = treeBounds[sp][variant].bounds, wide = Math.max(b.max.x - b.min.x, b.max.z - b.min.z) || 1;
       const hs = Math.min(45, t.height) / heightOf[sp][variant], ws = t.spread / wide;
       dummy.scale.set(ws, hs, ws);
+      dummy.userData.spread = 1;
     } else {
       // a grown tree spreads wider than its model does at scale: an old street maple or oak over 12 m reaches out
       // about as far as it stands tall, so its crown is widened up to a third (not an evergreen's)
@@ -1838,7 +1839,7 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
     }
     dummy.updateMatrix();
     // (a champion stands where it really does, whatever the city's outlines say is next to it)
-    if (!cleared && !t.spread) {
+    if (!cleared && !t.champion) {
       const tree = treeBounds[sp][variant];
       worldBounds.copy(tree.bounds).applyMatrix4(dummy.matrix).expandByScalar(tree.margin);
       // (widened into a building, it keeps its model's own spread instead)
@@ -1852,7 +1853,7 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
         // a street tree by the facades (downtown's tree pits, a sidewalk hard by the shops) is pruned back off the
         // building, not left out: its crown narrowed to two thirds, the test then only round its trunk and the
         // middle of its crown, so a crown may brush the wall as the real ones do
-        if (t.likeStreet || !(t.pitRot != null || t.tier)) return null;
+        if (!t.spread && (t.likeStreet || !(t.pitRot != null || t.tier))) return null;
         dummy.scale.x *= 0.66;
         dummy.scale.z *= 0.66;
         dummy.updateMatrix();
@@ -2383,7 +2384,7 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
     for (const t of field.list) {
       const size = field.info(t);
       // a champion tree (champion-trees.js) is solid but never knocked over
-      if (size) out.push({ x: t.x, z: t.z, r: 0.22, kind: 'tree', trunk: size.r, height: size.h, fixed: !!(t.champion || t.spread),
+      if (size) out.push({ x: t.x, z: t.z, r: 0.22, kind: 'tree', trunk: size.r, height: size.h, fixed: !!t.champion,
         stem: () => field.stem(t), pose: (turn, tree) => field.pose(t, turn, tree) });
     }
     return out;
@@ -2414,18 +2415,20 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
       info: field.info, pose: field.pose, obstacles: () => obstaclesOf(field) };
   }
 
-  // Streamed: the sites packed by square kilometre (x, y, z, scale, species, yaw, sx, sz, tier, height, world, a
-  // champion's crown spread, cleared), planted as the camera comes within `stream` of one and let go 400 m further off.
+  // Streamed: the sites packed by square kilometre (x, y, z, scale, species, yaw, sx, sz, tier, height, world,
+  // crown spread, clearance), planted as the camera comes within `stream` of one and let go 400 m further off.
   // The canopy's fill trees (`likeStreet`, most of the sites) are checked against the buildings as they're planted,
   // not all at start-up; the others now, since the street details ask which of their street trees were planted.
   // (on a phone, not the Xbox, planted in 400 m squares, and let go TIER.keepBeyond past the reach rather than 400 m:
   // the kilometre squares kept up to 900 m off held about three times the trees there)
   const SMALL = TIER.name === 'phone' && !XBOX;
+  // The last word distinguishes trees awaiting clearance (0), cleared (1) and
+  // protected champions (2). A measured spread alone grants no protection.
   const PACK = 13, CHUNK = SMALL ? 400 : FAR_CELL_SIZE, KEEP = SMALL ? TIER.keepBeyond ?? 300 : 400;
   const chunkKey = (x, z) => Math.floor(x / CHUNK) * 100000 + Math.floor(z / CHUNK);
   const lists = new Map();
   for (const t of sites) {
-    const later = t.likeStreet && !t.spread;
+    const later = t.likeStreet && !t.champion;
     if (!later) {
       if (!placeOf(t)) continue;
       plantedSites.add(t);
@@ -2435,7 +2438,7 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
     let l = lists.get(k);
     if (!l) lists.set(k, (l = []));
     l.push(t.x, t.y ?? 0, t.z, t.scale ?? 1, t.species ?? 0, t.yaw ?? NaN, t.sx ?? 1, t.sz ?? 1, t.tier ?? 0, t.height ?? 0,
-      t.world ? 1 : 0, t.spread ?? 0, later ? 0 : 1);
+      t.world ? 1 : 0, t.spread ?? 0, later ? 0 : t.champion ? 2 : 1);
   }
   const chunks = new Map([...lists].map(([k, l]) => [k, Float32Array.from(l)]));
   const unpack = (a) => {
@@ -2445,7 +2448,8 @@ function createTreeField(_scene, sites, colliders = [], { stream = 0, at = null 
       if (!Number.isNaN(a[o + 5])) t.yaw = a[o + 5];
       if (a[o + 9]) t.height = a[o + 9];
       if (a[o + 10]) t.world = true;
-      if (a[o + 11]) { t.spread = a[o + 11]; t.champion = true; }
+      if (a[o + 11]) t.spread = a[o + 11];
+      if (a[o + 12] === 2) t.champion = true;
       if (a[o + 12]) t.cleared = true;
       out.push(t);
     }

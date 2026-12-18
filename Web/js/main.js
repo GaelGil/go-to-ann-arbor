@@ -172,7 +172,7 @@ liveRuns.n++;
 // the map or new tree points, builds those parts again in place.
 const CITY_MAP = 'js/city-geodata.js';
 const BUILDING_DATA = ['js/airport-district-data.js', 'js/building-geodata.js', 'js/building-geodata.bin.gz', 'js/facade-data.js'];
-const TREE_DATA = ['js/tree-geodata.js', 'js/tree-geodata.bin.gz', 'js/tree-placements.js'];
+const TREE_DATA = ['js/tree-geodata.js', 'js/tree-geodata.bin.gz', 'js/tree-placements.js', 'js/campus-trees.js'];
 
 async function initApp() {
   // where an uncaught error came from, for the log (Lamp's loop rethrows it, so the log's own line names only the loop)

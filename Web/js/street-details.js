@@ -41,6 +41,7 @@ import { yardTreeSites, yardLeaves } from './drafted-yards.js';
 import { woodsTrees } from './yards.js';
 import { LIFT } from './ground-lifts.js';
 import { REAL_BUILDINGS } from './building-geodata.js';
+import { campusGrounds, campusTrees } from './campus-trees.js';
 import { CHAMPION_TREES } from './champion-trees.js';
 import { createFoodCartParts } from './street-props.js';
 import { pavedPlazaRects, bigParkClearings, parkTreeSites, parkLampSites, parkLampMeshes } from './city-grid.js';
@@ -1403,7 +1404,10 @@ async function buildStreetDetails(scene, colliders = [], streetFurniture = null,
   }
 
   // B5. The squares, the other parks & the plazas (sites laid out by city-grid.js)
-  for (const s of parkTreeSites || []) treePositions.push(s);
+  for (const s of parkTreeSites || []) {
+    if (s.likeStreet && !s.height && campusGrounds(s.x, s.z)) continue;
+    treePositions.push(s);
+  }
 
   // B6. The drafted houses' yard trees (drafted-yards.js), as Open Facades saw them in the street photos: the canopy's
   // fill trees close to one are left out, since the canopy data saw the same tree from above
@@ -1480,6 +1484,9 @@ async function buildStreetDetails(scene, colliders = [], streetFurniture = null,
     keepWhere(treePositions, (t) => !under(t));
   }
   const keptTrees = dropCanopyFill(treePositions);
+  const campus = campusTrees(sidewalkTreePositions, yardTrees, champions,
+    (x, z) => blockAt(x, z) && isClearOfPoles(x, z, 1.5));
+  keptTrees.push(...campus);
   keptTrees.push(...champions);
   // Lamp: none on the Border to Border Trail (b2b-route.js): a tree whose trunk stands within its half width and 0.6 m
   // of its line is taken off it: a real one (surveyed, a champion, an Open Facades yard tree) stepped just clear of its
@@ -1577,7 +1584,8 @@ async function buildStreetDetails(scene, colliders = [], streetFurniture = null,
     // out (most of Washtenaw's and Eisenhower's edges have a tree or two to 1,000 m²), there's nothing to put one by)
     const fill = [], FC = 10, fillCells = new Map();
     for (let i = 0; i < W.length; i += 3) {
-      if (W[i + 2] === 0) continue;
+      // Keep woodland undergrowth off the mown campus lawns.
+      if (W[i + 2] === 0 || campusGrounds(W[i], W[i + 1])) continue;
       const t = { x: W[i], z: W[i + 1] }, k = Math.floor(t.x / FC) + ',' + Math.floor(t.z / FC);
       fill.push(t);
       if (!fillCells.has(k)) fillCells.set(k, []);
