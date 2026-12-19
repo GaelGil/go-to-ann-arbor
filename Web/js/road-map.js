@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { texture, vec2 } from 'three/tsl';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 import { fingerprint, traceRoads, roadValue, SIDE, STEP, WEST, NORTH } from './road-field.js';
 import { paintWinter } from './winter-roads.js';
 import { pavementRatings, pavementKey } from './pavement-ratings.js';

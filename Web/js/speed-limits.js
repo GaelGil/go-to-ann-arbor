@@ -1,5 +1,5 @@
 import { segmentGrid } from './static-grid.js';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 
 // The speed limit of the street under (x, z): its posted limit from OpenStreetMap's maxspeed or the city's
 // (build-annarbor.py), else Ann Arbor's usual for its class, as traffic.js drives it and traffic-controls.js posts it.

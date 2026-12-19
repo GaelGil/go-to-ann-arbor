@@ -13,7 +13,9 @@
 // length and weight (from the published length-weight relation); then it's let go, as every fish here is. The best of each kind is kept (`fishingBest`).
 import * as THREE from 'three/webgpu';
 import { attribute } from 'three/tsl';
-import { hot, log, random, rumble, sound, save, load } from '../lamp-game.js';
+import { hot, log, random, rumble, sound } from '../lamp-game.js';
+import { worldLoad, worldSave } from './world-state.js';
+import { ACTIVE_WORLD } from './world-pack.js';
 import { groundHeight, waterLevel, riverDepth, riverFlow, riverbedHeight, nearestWater } from './terrain.js';
 import { sunTimes } from './lighting.js';
 import { gameMoment } from './game-clock.js';
@@ -271,7 +273,7 @@ export class FishingPlay {
     this.sounds = makeSounds();
     this.fullSpeed = castSpeed(MAX_CAST);
     this.spots = null; // laid out once the river is (spotsHere)
-    this.best = load('fishingBest') || {};
+    this.best = worldLoad('fishingBest') || {};
     this.build();
   }
 
@@ -519,7 +521,7 @@ export class FishingPlay {
   biteOdds(lureSpeed, depthFrac) {
     const o = this.on, s = this.spots[o.spot], now = new Date(gameMoment()); // (the game's hour: a preset's dawn or night too)
     const temp = waterTempC(now);
-    const hr = (t) => { const d = new Date(t); const p = d.toLocaleTimeString('en-GB', { timeZone: 'America/Detroit', hour12: false }).split(':').map(Number); return p[0] + p[1] / 60; };
+    const hr = (t) => { const d = new Date(t); const p = d.toLocaleTimeString('en-GB', { timeZone: ACTIVE_WORLD.timeZone, hour12: false }).split(':').map(Number); return p[0] + p[1] / 60; };
     const { rise, set } = sunTimes(now.getTime());
     const hour = hr(now.getTime()), dawn = hr(rise), dusk = hr(set);
     const bait = BAITS[o.bait];
@@ -996,7 +998,7 @@ export class FishingPlay {
     const inch = f.cm / IN;
     const best = this.best[sp.id];
     const pb = !best || f.grams > best.g;
-    if (pb) { this.best[sp.id] = { g: Math.round(f.grams), in: Math.round(inch * 4) / 4, at: this.spots[o.spot].name, when: Date.now() }; save('fishingBest', this.best); }
+    if (pb) { this.best[sp.id] = { g: Math.round(f.grams), in: Math.round(inch * 4) / 4, at: this.spots[o.spot].name, when: Date.now() }; worldSave('fishingBest', this.best); }
     // the catch in the words under the view, kept clear of the fish held up in the middle; every one goes back
     this.text.textContent = `${sp.name} · ${inches(f.cm)} · ${lb(f.grams)}${pb && best ? ' · Your biggest' : ''} · Tap to throw it back`;
     this.box.classList.remove('swinging');

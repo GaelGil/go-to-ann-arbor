@@ -1,4 +1,6 @@
-// Lamp: what the people out in town go by: Ann Arbor's hour (the clock under the "Now" sky, or the hour a picked look
+import { ACTIVE_WORLD } from './world-pack.js';
+
+// Lamp: what the people out in town go by: the active world's hour (the clock under the "Now" sky, or the hour a picked look
 // stands for), its date and its weather (weather.js). main.js sets it each time the sky is chosen or put on again
 // (selectTime, every minute under "Now" and when a new weather report comes in); pedestrian-system.js (who's out on
 // the park paths, sitting, walking a dog or under an umbrella) and outdoor-seating.js (patio tables set out in
@@ -24,8 +26,8 @@ const LIFE = {
 };
 const listeners = [];
 
-function detroitParts(ms) {
-  const f = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Detroit', year: 'numeric', month: 'numeric', day: 'numeric',
+function worldParts(ms) {
+  const f = new Intl.DateTimeFormat('en-US', { timeZone: ACTIVE_WORLD.timeZone, year: 'numeric', month: 'numeric', day: 'numeric',
     hour: 'numeric', minute: 'numeric', weekday: 'short', hourCycle: 'h23' });
   const o = {};
   for (const p of f.formatToParts(new Date(ms))) o[p.type] = p.value;
@@ -33,7 +35,7 @@ function detroitParts(ms) {
 }
 
 function setStreetLife(timeId, weather) {
-  const o = detroitParts(Date.now());
+  const o = worldParts(Date.now());
   let year = +o.year, month = +o.month, day = +o.day;
   if (ASKED_DATE) [year, month, day] = ASKED_DATE.split('-').map(Number);
   const hour = ASKED_HOUR ?? (timeId === 'now' || !(timeId in LOOK_HOUR) ? +o.hour + +o.minute / 60 : LOOK_HOUR[timeId]);

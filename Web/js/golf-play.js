@@ -12,12 +12,13 @@
 import * as THREE from 'three/webgpu';
 import { phoneCanvas, uploadOnce } from './device-tier.js';
 import { attribute, float } from 'three/tsl';
-import { hot, log, random, rumble, sound, save, load } from '../lamp-game.js';
+import { hot, log, random, rumble, sound } from '../lamp-game.js';
+import { worldLoad, worldSave } from './world-state.js';
 import { setupSceneCulling } from './scene-culling.js';
 import { layOutHoles } from './golf.js';
 import { GOLF_HOLES } from './golf-holes.js';
 import { GOLF_COURSES } from './golf-courses.js';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 import { groundHeight, waterLevel, riverDepth } from './terrain.js';
 
 // the courses' grass is drawn over the ground a little above its height (golf.js lays it on the city's lawn): the ball,
@@ -459,12 +460,12 @@ export class GolfPlay {
   }
 
   // the round as it stands, kept for the next time the app opens (cleared when it ends)
-  keep() { save('golfRound', this.on ? this.snapshot() : null); }
+  keep() { worldSave('golfRound', this.on ? this.snapshot() : null); }
   // the round saved when the app was last closed, taken up again with the player back at its ball (a round that was
   // stopped, or left by teleporting or getting into something, was cleared then, so one still saved was in play)
   resume() {
     if (this.on) return;
-    const s = load('golfRound');
+    const s = worldLoad('golfRound');
     if (!s || this.cm.activeMode !== 'person' || !Number.isFinite(s.ball?.x) || !Number.isFinite(s.ball?.z)) return;
     // taken there as a teleport is (its last steps and its fall reset), then stood at the ball
     this.cm.teleportActiveTo(s.ball.x, s.ball.z, this.cm.entities.person.heading);
@@ -1124,8 +1125,8 @@ export class GolfPlay {
       // a full round on the course is set against the best one there
       let best = '';
       if (o.card.length >= same.length) {
-        const s = o.card.reduce((t, c) => t + c.strokes, 0), all = load('golfBest') || {}, was = all[h.course];
-        if (!Number.isFinite(was) || s < was) { all[h.course] = s; save('golfBest', all); if (Number.isFinite(was)) best = ' · a new best'; }
+        const s = o.card.reduce((t, c) => t + c.strokes, 0), all = worldLoad('golfBest') || {}, was = all[h.course];
+        if (!Number.isFinite(was) || s < was) { all[h.course] = s; worldSave('golfBest', all); if (Number.isFinite(was)) best = ' · a new best'; }
         else best = ` · best ${was}`;
       }
       return this.quit(`Round over · ${this.total()}${best}`);

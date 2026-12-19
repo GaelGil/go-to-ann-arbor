@@ -5,7 +5,7 @@
 import * as THREE from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { groundHeight, groundTilt, nearestWater, riverDepth, waterLevel } from './terrain.js';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 
 // the parks the river runs through, each a put-in near its middle (snapped to the nearest open water)
 const PUT_INS = ['Argo Park & Nature Area', 'Bandemer Park', 'Broadway Park West', 'Riverside Park', 'Island Park',

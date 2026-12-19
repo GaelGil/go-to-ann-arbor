@@ -3,7 +3,7 @@ import { attribute } from 'three/tsl';
 import { pouredConcrete, bridgeSteel } from './bridge-finishes.js';
 import { cabView, cabDisplay, roofFollow } from './rail-cab.js';
 import { rollingStock } from './rail-stock.js';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 import { groundHeight, groundUnderStreets, deckTop, bridgeDecks } from './terrain.js';
 import { railProfiles, RAIL_TOP as TOP } from './rail-profile.js';
 import { railGrid } from './rail-grid.js';

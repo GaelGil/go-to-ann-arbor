@@ -4,7 +4,7 @@ import { followsLivery } from './gallup-docks.js';
 import { timberMaterial } from './timber.js';
 import { cityUniforms } from './tsl-materials.js';
 import { groundHeight } from './terrain.js';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 import { TRAILS } from './hiking-trails.js';
 import { LIFT } from './ground-lifts.js';
 import { nearestRoads } from './city-config.js';

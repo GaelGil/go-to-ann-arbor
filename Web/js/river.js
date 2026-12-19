@@ -9,7 +9,7 @@ import { concreteDatum, pouredConcrete, bridgeSteel } from './bridge-finishes.js
 import { timberMaterial } from './timber.js';
 import { riverbedHeight, riverBanks, riverDepth, waterLevel, bridgeDecks, deckTop, footbridgeTop } from './terrain.js';
 import { overpassBuries, streetDeckY } from './ground-core.js';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 import { cityUniforms, createParkLawnMaterial, createRoadSurfaceMaterial } from './tsl-materials.js';
 import { bridgeArt, rng } from './rail-bridge-art.js';
 import { MOBILE, TIER } from './device-tier.js';

@@ -6,6 +6,7 @@ import { groundHeight } from './terrain.js';
 import { blockAt, nearestRoads } from './city-config.js';
 import { stopIndex, linesAt } from './stop-routes.js';
 import { nativeFeed, decodeVehiclePositions, toWorld } from './live-feeds.js';
+import { ACTIVE_WORLD } from './world-pack.js';
 
 // Lamp: TheRide, Ann Arbor's buses, on their real routes and timetable. data/theride.json.gz (build-theride.py, from
 // TheRide's GTFS feed) holds the routes, the stops in the map, each route's path and every trip's times at those stops.
@@ -13,8 +14,8 @@ import { nativeFeed, decodeVehiclePositions, toWorld } from './live-feeds.js';
 // run of the traffic's road edges (matched to the path once, as a bus first needs it), where on it the timetable puts
 // a bus now, and the stop signs along the curbs. traffic.js drives the buses.
 
-const DETROIT = new Intl.DateTimeFormat('en-US', {
-  timeZone: 'America/Detroit', year: 'numeric', month: '2-digit', day: '2-digit', weekday: 'short',
+const LOCAL = new Intl.DateTimeFormat('en-US', {
+  timeZone: ACTIVE_WORLD.timeZone, year: 'numeric', month: '2-digit', day: '2-digit', weekday: 'short',
   hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
 });
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -22,7 +23,7 @@ const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 // Ann Arbor's date (YYYYMMDD), weekday (Monday 0) and seconds since midnight at `ms`
 function localTime(ms) {
   const p = {};
-  for (const { type, value } of DETROIT.formatToParts(new Date(ms))) p[type] = value;
+  for (const { type, value } of LOCAL.formatToParts(new Date(ms))) p[type] = value;
   return { date: `${p.year}${p.month}${p.day}`, weekday: WEEKDAYS.indexOf(p.weekday), sec: +p.hour * 3600 + +p.minute * 60 + +p.second };
 }
 

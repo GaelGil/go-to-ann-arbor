@@ -7,7 +7,7 @@ import { footprint, instancedFootprints, parkedFootprint } from './axle-contact.
 import { log } from '../lamp-game.js';
 import { curbCuts, curbCutTest } from './yards.js';
 import { PARKING_LOTS } from './city-config.js';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 import { BODY_SPECS, buildCarGeometry, buildCarProxyGeometry, buildSteerableWheelGeo, carAttributes, createLoftedCarMaterial, createCarWheelMaterial, annArborCar, kindNow } from './cars.js';
 import { MOTO_SPECS, buildMotoGeometry, createMotoMaterial } from './motorcycles.js';
 import { groundHeight, groundTilt } from './terrain.js';

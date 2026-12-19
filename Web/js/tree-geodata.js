@@ -2,10 +2,12 @@
 // City of Ann Arbor Street Trees (living trees; vacant sites and stumps left out), with each one's kind and height.
 // 43,323 unique tree locations, quantized to 0.5 m.
 import { hot } from '../lamp-game.js';
+import { ACTIVE_WORLD, worldAsset } from './world-pack.js';
 
 // Lamp: decoded once and kept while the game's code runs again, as the buildings are (building-geodata.js).
-const address = new URL('./tree-geodata.bin.gz', import.meta.url);
-const realTrees = await hot(import.meta).keep('realTrees', async () => {
+const source = worldAsset('js/tree-geodata.bin.gz');
+const address = new URL(`../${source}`, import.meta.url);
+const realTrees = await hot(import.meta).keep(`realTrees:${ACTIVE_WORLD.id}`, async () => {
 const response = await fetch(address);
 if (!response.ok) throw new Error(`Tree data request failed: ${response.status}`);
 // Servers that send .gz files as Content-Encoding: gzip hand over bytes the browser has already inflated
@@ -53,7 +55,7 @@ const kinds = v2 ? data.slice(zEnd, zEnd + count) : new Uint8Array(count).fill(2
 const heights = new Float32Array(count);
 if (v2) for (let i = 0; i < count; i++) heights[i] = data[zEnd + count + i] * 0.25;
 return { trees, kinds, heights };
-}, { from: ['js/tree-geodata.bin.gz'] });
+}, { from: [source] });
 export const REAL_TREES = realTrees.trees;
 export const REAL_TREE_KINDS = realTrees.kinds;
 export const REAL_TREE_HEIGHTS = realTrees.heights;

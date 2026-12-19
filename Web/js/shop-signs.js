@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { attribute, smoothstep, texture, vec3, vec4 } from 'three/tsl';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 import { TIER } from './device-tier.js';
 import { shopBays } from './shop-types.js';
 import { signSites } from './shop-mounts.js';

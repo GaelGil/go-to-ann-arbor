@@ -10,7 +10,7 @@ import { LIFT } from './ground-lifts.js';
 import { onB2B } from './b2b-route.js';
 import { nearFootballField } from './football-fields.js';
 import { layOutHoles } from './golf.js';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 import { ACCESS_LANES } from './airport-district-data.js';
 import { TRAILS } from './hiking-trails.js';
 import { PATCH, lawnExclusions, plantPatch } from './lawn-patches.js';

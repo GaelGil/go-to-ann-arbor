@@ -1,7 +1,8 @@
 import { streetCounts } from './downtown-counts.js';
+import { ACTIVE_WORLD } from './world-pack.js';
 
 // Ann Arbor's clock for how busy the town is: how many cars are out, and how many people on campus, downtown and in
-// the neighborhoods, by the hour shown (the real Detroit time under "Now", or a look's own hour), the weekday and
+// the neighborhoods, by the hour shown (the active world's local time under "Now", or a look's own hour), the weekday and
 // U-M's term. Classes keep Michigan Time (start on the hour or the half hour, let out ten minutes early), so on class
 // days campus sidewalks fill from :50 to :00 and :20 to :30; Friday and Saturday nights downtown are busy until
 // Michigan's 2 a.m. last call, a short rush, then quiet.
@@ -23,7 +24,7 @@ const within = (d, list) => list.some(([a, b]) => d >= a && d <= b);
 const LOOK_HOUR = { midday: 12.5, golden: 18.75, twilight: 20.5, midnight: 0.25 };
 
 const parts = new Intl.DateTimeFormat('en-US', {
-  timeZone: 'America/Detroit', year: 'numeric', month: '2-digit', day: '2-digit', weekday: 'short',
+  timeZone: ACTIVE_WORLD.timeZone, year: 'numeric', month: '2-digit', day: '2-digit', weekday: 'short',
   hour: 'numeric', minute: 'numeric', hourCycle: 'h23'
 });
 const DAYS = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };

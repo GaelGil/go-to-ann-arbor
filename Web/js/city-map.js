@@ -1,4 +1,4 @@
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 import { TRAILS, HIKING_PATHS } from './hiking-trails.js';
 import {
   ROADS,

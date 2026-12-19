@@ -35,7 +35,7 @@ import {
   createBillboardMaterial,
   filteredPulse
 } from './tsl-materials.js';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 import { REAL_BUILDINGS } from './building-geodata.js';
 import { AIRPORT_BLOCKS } from './airport-district-data.js';
 

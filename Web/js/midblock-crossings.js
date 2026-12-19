@@ -2,7 +2,7 @@ import * as THREE from 'three/webgpu';
 import { attribute, color, float, fract, mix, step, uniform } from 'three/tsl';
 import { groundHeight } from './terrain.js';
 import { blockAt } from './city-config.js';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 import { CROSSWALK } from './road-network.js';
 import { walkFaceMaterial, buildWalkHeadParts } from './ped-signals.js';
 import { log } from '../lamp-game.js';

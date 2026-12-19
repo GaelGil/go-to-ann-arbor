@@ -1,4 +1,4 @@
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 import { streetEdges } from './street-plan.js';
 import { staticGrid } from './static-grid.js';
 

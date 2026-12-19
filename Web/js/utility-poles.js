@@ -8,7 +8,7 @@ import * as THREE from 'three/webgpu';
 import { float, smoothstep, length, positionWorld, cameraPosition, color, uv, texture, positionGeometry,
   vec2, mix, abs, max, step } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 import { railGrid } from './rail-grid.js';
 import { blockAt } from './city-config.js';
 import { curbCuts } from './yards.js';

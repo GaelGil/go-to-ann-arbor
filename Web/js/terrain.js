@@ -20,8 +20,9 @@ import * as THREE from 'three/webgpu';
 import { float, texture, uniform, vec2, positionLocal, positionWorld, cameraPosition, normalize, abs, max, min } from 'three/tsl';
 import { hot, log, work } from '../lamp-game.js';
 import { asset } from './city-asset.js';
+import { ACTIVE_WORLD, worldAsset } from './world-pack.js';
 import { STADIUM, N as STADIUM_RAYS, RIM_Y, radiiAt, bowlSurface, setWallTops } from './stadium-shape.js';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 import { OVERPASSES } from './overpass-data.js';
 import { carveCascades, cascadeDepth, cascadeLevel, cascadeCrossing } from './cascades.js';
 import { baseHeight, digAt, levelAt, onDeck, streetDeckY, BUCKET, bucketKey, drapeLayer, CORE_SOURCE, coreHeight, inCore, splitsOf, CORE_FLOOR } from './ground-core.js';
@@ -34,8 +35,8 @@ let grid = null; // { x0, z0, step, cols, rows, heights: Float32Array }
 // Lamp: kept while main.js runs again for a change (lamp-game.js, "Running the game's code again"), so the heights are
 // read once; the parts of the city built on them name what this returns as one of their inputs.
 async function loadTerrain(url = './data/elevation.bin.gz') {
-  grid = await hot(import.meta).keep('heightsAndRiver', () => readHeights(url),
-    { from: [url.replace(/^\.\//, ''), 'js/baker-commons.js', 'js/cascades.js', 'js/rail-profile.js', 'data/river.bin.gz', 'data/ground.bin.gz', 'js/ground-core.js', 'js/device-tier.js', 'js/overpass-data.js', 'js/packed-data.js'] });
+  grid = await hot(import.meta).keep(`heightsAndRiver:${ACTIVE_WORLD.id}`, () => readHeights(url),
+    { from: [worldAsset(url), 'js/baker-commons.js', 'js/cascades.js', 'js/rail-profile.js', worldAsset('data/river.bin.gz'), worldAsset('data/ground.bin.gz'), 'js/ground-core.js', 'js/device-tier.js', 'js/overpass-data.js', 'js/packed-data.js'] });
   return grid;
 }
 

@@ -6,6 +6,8 @@ import { settleSnow, powderTile } from './snow-surface.js';
 import { laneWearAt } from './lane-wear.js';
 import { TILE, WIDTH } from './lane-field.js';
 import { surveyAt } from './road-map.js';
+import { GEO } from './world-geodata.js';
+import { ACTIVE_WORLD } from './world-pack.js';
 
 // Lamp: snow lying on Ann Arbor after real snowfall. Open-Meteo's snow depth for the town at this hour (its forecast
 // model for today and the last days, its ERA5 archive for a day further back, as Lamp's preview's fixed day is) sets
@@ -13,7 +15,7 @@ import { surveyAt } from './road-map.js';
 // the plowed roads keep only slush and open water none. Snow settles on what faces up, never on walls. Weather data
 // by Open-Meteo.com (CC BY 4.0).
 
-const AT = { lat: 42.2808, lon: -83.743 };
+const AT = { lat: GEO.frame.lat0, lon: GEO.frame.lon0 };
 const SNOW = vec3(0.86, 0.89, 0.93);
 
 // Use the same shader for different amounts of snow on otherwise identical surfaces.
@@ -175,12 +177,12 @@ function dressForSnow(root, streamed) {
   return n;
 }
 
-const day = (t) => new Date(t).toLocaleDateString('en-CA', { timeZone: 'America/Detroit' });
+const day = (t) => new Date(t).toLocaleDateString('en-CA', { timeZone: ACTIVE_WORLD.timeZone });
 
 // Meters of snow on the ground in Ann Arbor now, by the game's clock; null when neither service answers
 async function fetchSnowDepth() {
   const now = Date.now();
-  const q = `latitude=${AT.lat}&longitude=${AT.lon}&hourly=snow_depth&start_date=${day(now - 864e5)}&end_date=${day(now)}&timezone=America%2FDetroit`;
+  const q = `latitude=${AT.lat}&longitude=${AT.lon}&hourly=snow_depth&start_date=${day(now - 864e5)}&end_date=${day(now)}&timezone=${encodeURIComponent(ACTIVE_WORLD.timeZone)}`;
   for (const base of ['https://api.open-meteo.com/v1/forecast', 'https://archive-api.open-meteo.com/v1/archive']) {
     try {
       const res = await fetch(`${base}?${q}`, { signal: AbortSignal.timeout(8000) });
@@ -189,7 +191,7 @@ async function fetchSnowDepth() {
       const times = d?.hourly?.time, depth = d?.hourly?.snow_depth;
       if (!Array.isArray(times) || !Array.isArray(depth)) continue;
       // the hour nearest now, or the last one known before it
-      const hour = new Date(now).toLocaleString('sv-SE', { timeZone: 'America/Detroit' }).slice(0, 13).replace(' ', 'T');
+      const hour = new Date(now).toLocaleString('sv-SE', { timeZone: ACTIVE_WORLD.timeZone }).slice(0, 13).replace(' ', 'T');
       let best = null;
       for (let i = 0; i < times.length; i++) if (times[i].slice(0, 13) <= hour && depth[i] != null) best = depth[i];
       if (best != null) return best;
@@ -203,7 +205,7 @@ async function loadSnowCover() {
   if (depth == null) { log('[snow] no snow depth from Open-Meteo: the ground stays bare'); return 0; }
   const cover = Math.min(1, Math.max(0, (depth - 0.004) / 0.05));
   cityUniforms.uSnow.value = cover;
-  log(`[snow] ${Math.round(depth * 100)} cm on the ground in Ann Arbor: ${Math.round(cover * 100)}% white`);
+  log(`[snow] ${Math.round(depth * 100)} cm on the ground in ${ACTIVE_WORLD.label}: ${Math.round(cover * 100)}% white`);
   return cover;
 }
 

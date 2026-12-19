@@ -64,7 +64,7 @@ import {
   createTunnelShadeMaterial
 } from './tsl-materials.js';
 import { createRoadPaintChunkBuilder } from './road-paint.js';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 import { TRAILS } from './hiking-trails.js';
 import { woodsTrees, curbCuts, squareYards, yardSquares, yardsVersion } from './yards.js';
 import { AIRPORT_TREES } from './airport-district-data.js';

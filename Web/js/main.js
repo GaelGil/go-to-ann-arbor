@@ -1,6 +1,8 @@
 // Lamp's game runtime first: in Lamp's preview it sets the clock and random numbers before anything reads them.
 import { game, hot, save, load, log, input, onInput, label, glyph, pendingRestore, rumble, BUTTON, STICK, TRIGGER } from '../lamp-game.js';
 import { asset } from './city-asset.js';
+import { ACTIVE_WORLD, worldAsset } from './world-pack.js';
+import { worldLoad, worldSave } from './world-state.js';
 import { sunShadowPass } from './shadow-cadence.js';
 import { firstDraws } from './first-draws.js';
 import { nextTask } from './next-task.js';
@@ -174,9 +176,9 @@ liveRuns.n++;
 
 // The generated data each part of the city is built from (its keep's `from`): a change to one, a street's lanes added to
 // the map or new tree points, builds those parts again in place.
-const CITY_MAP = 'js/city-geodata.js';
-const BUILDING_DATA = ['js/airport-district-data.js', 'js/building-geodata.js', 'js/building-geodata.bin.gz', 'js/facade-data.js'];
-const TREE_DATA = ['js/tree-geodata.js', 'js/tree-geodata.bin.gz', 'js/tree-placements.js', 'js/campus-trees.js'];
+const CITY_MAP = worldAsset('js/city-geodata.js');
+const BUILDING_DATA = ['js/airport-district-data.js', 'js/building-geodata.js', worldAsset('js/building-geodata.bin.gz'), 'js/facade-data.js'];
+const TREE_DATA = ['js/tree-geodata.js', worldAsset('js/tree-geodata.bin.gz'), 'js/tree-placements.js', 'js/campus-trees.js'];
 
 async function initApp() {
   // where an uncaught error came from, for the log (Lamp's loop rethrows it, so the log's own line names only the loop)
@@ -210,7 +212,7 @@ async function initApp() {
     const d = document.createElement('div');
     d.id = 'graphics-gone';
     d.style.cssText = 'position:fixed;inset:0;z-index:99999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;background:#0d1117;color:#fff;font:600 44px system-ui,sans-serif;text-align:center;padding:60px';
-    d.innerHTML = '<div>The graphics stopped</div><div style="font-weight:400;font-size:30px;opacity:.75;max-width:1100px">Close Go To Ann Arbor and open it again. You\'ll be back where you were.</div>';
+    d.innerHTML = `<div>The graphics stopped</div><div style="font-weight:400;font-size:30px;opacity:.75;max-width:1100px">Close Go To ${ACTIVE_WORLD.label} and open it again. You'll be back where you were.</div>`;
     document.body.appendChild(d);
   }
 
@@ -370,7 +372,7 @@ async function initApp() {
   // On a phone, or a Mac without much memory (device-tier.js), the ground is built only around where the player starts
   // and filled in as they go (the frame below): where the last play left them, else the car's start on Main St
   {
-    const saved = load('player');
+    const saved = worldLoad('player');
     const at = (saved?.version === 2 && saved.entities?.[saved.activeMode]) || { x: -23, z: 228 };
     streamGround(TIER.stream, Number.isFinite(at.x) ? at.x : -23, Number.isFinite(at.z) ? at.z : 228);
   }
@@ -1158,21 +1160,21 @@ async function initApp() {
     for (const part of [grid, bandShellPart, restroomsPart, outskirtsPart, landmarks, blocks, details, controlsPart, pedSignalsPart, signsPart, railPart, parkedPart, roadWorkPart, potholesPart, scootersPart, racksPart, metersPart, seatingPart, poolsPart, diamondsPart, footballPart, bleachersPart, docksPart, skatePart, mtbPart, b2bPart, brickPart, parkingPart, airportPart]) dressForSnow(part.group, ground);
   });
   coverWithSnow();
-  // Ann Arbor's date, checked about once a minute by the clock and as the page is shown again (a session left running
+  // The active world's date, checked about once a minute by the clock and as the page is shown again (a session left running
   // past midnight, or a Mac woken the next day): when it turns over, the moon takes tonight's phase and the snow
   // today's depth in place. The day's curb carts and road closures are built into the city (its traffic routes round
   // the closures), so when they'd be different now a notice says a reload brings today's.
-  const annArborDate = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Detroit' });
-  const dateWatch = { day: annArborDate(), checkedAt: performance.now(), toldStale: false };
+  const worldDate = () => new Date().toLocaleDateString('en-CA', { timeZone: ACTIVE_WORLD.timeZone });
+  const dateWatch = { day: worldDate(), checkedAt: performance.now(), toldStale: false };
   const closureKey = (list) => (list || []).map((c) => `${c.street}|${c.project}|${c.dates}|${c.point || ''}`).sort().join(';');
   const builtClosures = closuresReady.then(closureKey);
   function watchDate(force = false) {
     const now = performance.now();
     if (!force && now - dateWatch.checkedAt < 60e3) return;
     dateWatch.checkedAt = now;
-    const day = annArborDate();
+    const day = worldDate();
     if (day === dateWatch.day) return;
-    log(`[date] ${dateWatch.day} → ${day} in Ann Arbor: the moon, the snow and the day's carts and closures looked at again`);
+    log(`[date] ${dateWatch.day} → ${day} in ${ACTIVE_WORLD.label}: the moon, the snow and the day's carts and closures looked at again`);
     dateWatch.day = day;
     moonPart.made.setPhase?.();
     poolsPart.made.setSeason?.(day);
@@ -1302,12 +1304,12 @@ async function initApp() {
   // (a save that can't be played again, from a version that kept them otherwise, is forgotten rather than stopping the start)
   if (!parkedCars.history.length) {
     try {
-      addColliders(parkedCars.replay(load('parkedSwaps')));
+      addColliders(parkedCars.replay(worldLoad('parkedSwaps')));
     } catch (error) {
       log(`[parked] the cars swapped in an earlier play couldn't be put back: ${error?.message || error}`);
       parkedCars.history.length = 0;
       parkedCars.reset?.();
-      save('parkedSwaps', []);
+      worldSave('parkedSwaps', []);
     }
   }
   if (parkedCars.history.length) for (const c of parkedCars.colliders) {
@@ -1363,7 +1365,7 @@ async function initApp() {
   }
   try {
     // Kept with Lamp's save(), which the preview keeps to one play, so every preview starts in the same place.
-    const saved = load('player');
+    const saved = worldLoad('player');
     if (saved?.version !== 2) {
       // a first play: each of them waiting at its own start, the player in the car on Main St
       for (const [mode, s] of Object.entries(SCENIC_STARTS)) {
@@ -1451,11 +1453,11 @@ async function initApp() {
         x: entity.position.x, y: entity.position.y, z: entity.position.z, heading: entity.heading
       }]));
       const leftEmpty = Object.keys(controllerManager.entities).filter((mode) => controllerManager.entities[mode].leftEmpty);
-      save('player', { version: 2, activeMode: savedMode(entities), entities, carLook: controllerManager.carLook, leftEmpty,
+      worldSave('player', { version: 2, activeMode: savedMode(entities), entities, carLook: controllerManager.carLook, leftEmpty,
         boat: controllerManager.entities.kayak.boat, boatHex: controllerManager.entities.kayak.boatHex,
         boatAshore: controllerManager.entities.kayak.beached || undefined, liveryTaken: liveryPart.made.taken, docksTaken: docksPart.made.taken,
         launchesTaken: kayakLaunches.taken, riverTaken: riverPeoplePart.made.taken });
-      save('parkedSwaps', parkedCars.history);
+      worldSave('parkedSwaps', parkedCars.history);
     } catch { /* Storage may be disabled or full. */ }
   }
 
@@ -2890,7 +2892,7 @@ async function initApp() {
       // or the police helicopter off its spot there (police-heli.js), the one taken before back in its own
       const h = cm.entities.helicopter;
       const cop = choice.pad.police;
-      if (cop) { airportPart.made.release(); save('playerCraft', 'police'); }
+      if (cop) { airportPart.made.release(); worldSave('playerCraft', 'police'); }
       const was = cop ? { ...choice.pad, kind: 'police' } : airportPart.made.take(choice.pad.i);
       airportPart.made.dress(h, was.kind, was.paint);
       h.position.set(was.x, restingHeight(was.x, was.z), was.z);
@@ -3006,15 +3008,15 @@ async function initApp() {
     });
     if (timeId === 'now') describeNow();
   }
-  // "Now": Ann Arbor's real sky, its sunrise and sunset worked out here, put on again every minute
+  // "Now": the active world's real sky, its sunrise and sunset worked out here, put on again every minute
   let nowCheckedAt = Date.now();
   let releaseFrame = 0, freedSinceReport = 0, reportedAt = 0;
   function describeNow() {
     const btn = document.getElementById('time-now');
     if (!btn) return;
     const { rise, set } = sunTimes(Date.now());
-    const at = (t) => (t ? new Date(t).toLocaleTimeString('en-US', { timeZone: 'America/Detroit', hour: 'numeric', minute: '2-digit' }) : '-');
-    btn.title = `Now in Ann Arbor · sunrise ${at(rise)}, sunset ${at(set)}`;
+    const at = (t) => (t ? new Date(t).toLocaleTimeString('en-US', { timeZone: ACTIVE_WORLD.timeZone, hour: 'numeric', minute: '2-digit' }) : '-');
+    btn.title = `Now in ${ACTIVE_WORLD.label} · sunrise ${at(rise)}, sunset ${at(set)}`;
     const label = btn.querySelector('.seg-label');
     const w = lightingSystem.weather;
     const temp = w && w.tempF != null ? ` · ${w.tempF}°` : '';
@@ -3630,14 +3632,14 @@ async function initApp() {
     placeModeIndicator();
   });
   selectCamera('chase', true);
-  // Lamp: Ann Arbor's weather now (weather.js), on the "Now" sky and falling around the camera; asked for again every
+  // Lamp: the active world's weather now (weather.js), on the "Now" sky and falling around the camera; asked for again every
   // 15 minutes by the clock (not of play: after the lid's been shut or the page hidden, at once on its first frame back)
   let weatherAskedAt = -Infinity;
   const askWeather = () => {
     weatherAskedAt = Date.now();
     fetchWeather().then((w) => {
       lightingSystem.weather = w;
-      log(`[weather] ${w.live ? 'Ann Arbor now' : 'offline, so'}: ${w.text}${w.tempF != null ? `, ${w.tempF}°F` : ''}`);
+      log(`[weather] ${w.live ? `${ACTIVE_WORLD.label} now` : 'offline, so'}: ${w.text}${w.tempF != null ? `, ${w.tempF}°F` : ''}`);
       if (lightingSystem.activePresetId === 'now') selectTime('now');
     });
     // the Huron's flow at the USGS gauge, which the kayak's current follows
@@ -4659,5 +4661,5 @@ initApp().catch((e) => {
   const track = overlay.querySelector('.loader-track');
   if (track) track.style.visibility = 'hidden';
   const status = document.getElementById('loading-status');
-  if (status) status.textContent = 'The city couldn\'t load. Close Go To Ann Arbor and open it again.';
+  if (status) status.textContent = `The city couldn't load. Close Go To ${ACTIVE_WORLD.label} and open it again.`;
 });

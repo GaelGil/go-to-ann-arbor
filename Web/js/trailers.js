@@ -6,7 +6,7 @@ import { asset } from './city-asset.js';
 import { groundHeight, groundTilt, waterLevel, riverDepth, riverbedHeight } from './terrain.js';
 import { inCascades } from './cascades.js';
 import { PARKING_LOTS } from './city-config.js';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 import { curbParking, linkOf } from './curb-parking.js';
 import { polygonContains } from './building-collision.js';
 import { TIER, MOBILE } from './device-tier.js';

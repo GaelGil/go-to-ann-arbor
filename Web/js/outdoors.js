@@ -2,13 +2,14 @@ import * as THREE from 'three/webgpu';
 import { Fn, attribute, float, fract, mix, normalize, positionLocal, sin, smoothstep, time, uniform, uv, vec3 } from 'three/tsl';
 import { groundHeight, nearestWater, riverDepth, riverFlow, waterLevel } from './terrain.js';
 import { CASCADE_DROPS } from './cascades.js';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 import { REAL_TREES } from './tree-geodata.js';
 import { cityUniforms, treeWind, waterDisturb } from './tsl-materials.js';
 import { sunTimes } from './lighting.js';
 import { TIER, XBOX } from './device-tier.js';
 import { OutdoorsAudio } from './audio-outdoors.js';
 import { log } from '../lamp-game.js';
+import { ACTIVE_WORLD } from './world-pack.js';
 
 // Lamp: the outdoors as the weather, the river and the season make it (made in main.js, updated each frame):
 // - storms: lightning flashing in the clouds every 20 to 60 s, now and then a bolt to the ground, and its thunder late by
@@ -36,13 +37,13 @@ const tryDate = (() => {
   return Number.isFinite(t) ? t - Date.now() : 0;
 })();
 
-const DETROIT = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Detroit', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', hourCycle: 'h23' });
+const LOCAL = new Intl.DateTimeFormat('en-US', { timeZone: ACTIVE_WORLD.timeZone, year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', hourCycle: 'h23' });
 function clock(ms) {
   const p = {};
-  for (const part of DETROIT.formatToParts(new Date(ms))) p[part.type] = +part.value;
+  for (const part of LOCAL.formatToParts(new Date(ms))) p[part.type] = +part.value;
   const doy = Math.round((Date.UTC(p.year, p.month - 1, p.day) - Date.UTC(p.year, 0, 1)) / 864e5) + 1;
   const { rise, set } = sunTimes(ms);
-  const hourOf = (t) => (t ? (() => { const q = {}; for (const part of DETROIT.formatToParts(new Date(t))) q[part.type] = +part.value; return q.hour + q.minute / 60; })() : null);
+  const hourOf = (t) => (t ? (() => { const q = {}; for (const part of LOCAL.formatToParts(new Date(t))) q[part.type] = +part.value; return q.hour + q.minute / 60; })() : null);
   return { doy, hour: p.hour + p.minute / 60, rise: hourOf(rise) ?? 6.5, set: hourOf(set) ?? 19.5 };
 }
 // the hour a set time of day stands for, by the real sunset

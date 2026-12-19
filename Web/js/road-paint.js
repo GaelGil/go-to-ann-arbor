@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { CROSSWALK } from './road-network.js';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 import { createRoadPaintMaterial } from './tsl-materials.js';
 import { curbStalls } from './curb-parking.js';
 import { curbCutTest } from './yards.js';

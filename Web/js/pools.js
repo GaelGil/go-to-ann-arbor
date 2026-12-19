@@ -7,6 +7,7 @@ import { groundHeight, GROUND_ORDER } from './terrain.js';
 import { LIFT } from './ground-lifts.js';
 import { splitByCell } from './merge-static.js';
 import { TIER } from './device-tier.js';
+import { ACTIVE_WORLD } from './world-pack.js';
 
 // Lamp: Ann Arbor's outdoor swimming pools where OpenStreetMap has them (data/pools.json, Assets/Tools/build-pools.py):
 // backyard and apartment pools, and the parks' and clubs' big ones with dark lane lines on their floors. Each is clear
@@ -35,7 +36,7 @@ function inSeason(ymd) {
   const labor = Date.UTC(y, 8, 1 + ((8 - sep1.getUTCDay()) % 7)); // the first Monday in September
   return day >= memorial - 2 * 86400e3 && day <= labor;
 }
-const annArborDay = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Detroit' });
+const worldDay = () => new Date().toLocaleDateString('en-CA', { timeZone: ACTIVE_WORLD.timeZone });
 const COPING = 0.38; // the coping's width round the water
 const LIP = 0.07; // its top over the water
 const DECK = 2.6; // a big pool's concrete deck beyond the coping
@@ -652,7 +653,7 @@ function createPools(group, data) {
 
   // the season: filled or drained, by Ann Arbor's date ('YYYY-MM-DD', today's when not given)
   let open = true;
-  function setSeason(ymd = annArborDay()) {
+  function setSeason(ymd = worldDay()) {
     const now = inSeason(ymd);
     if (now === open && filled.value === (open ? 1 : 0)) return open;
     open = now;

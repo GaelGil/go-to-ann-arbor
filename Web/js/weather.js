@@ -1,13 +1,14 @@
 import * as THREE from 'three/webgpu';
 import { Fn, cos, float, floor, hash, instanceIndex, max, mix, normalize, positionLocal, sin, smoothstep, step, uniform, uniformArray, uv, vec3 } from 'three/tsl';
 import { cityUniforms } from './tsl-materials.js';
+import { ACTIVE_WORLD } from './world-pack.js';
 
-// Lamp: Ann Arbor's weather as it is now, from the National Weather Service's latest observation at Ann Arbor
-// Municipal Airport (KARB, api.weather.gov, a US government work in the public domain), asked for when the city opens
+// Lamp: the active world's weather as it is now, from the National Weather Service's latest observation at its
+// configured station (api.weather.gov, a US government work in the public domain), asked for when the city opens
 // and every 15 minutes. It changes the "Now" sky (clouds, haze, a dimmer sun, wet roads) and lets rain or snow fall
 // around the camera. Offline, or when the service doesn't answer, it's a fair day.
 
-const STATION = 'KARB';
+const STATION = ACTIVE_WORLD.weatherStation;
 const FAIR = { kind: 'fair', amount: 0, thunder: null, text: 'Fair', tempF: null, wind: [0, 0], live: false };
 
 // A debug switch, for trying the weather's looks and sounds: the page opened with ?weather=storm (or rain, snow, fog,

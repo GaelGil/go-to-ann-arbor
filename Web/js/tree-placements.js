@@ -1,5 +1,5 @@
 import { blockAt } from './city-config.js';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 import { LIFT } from './ground-lifts.js';
 
 function hashPos(x, y, z) {

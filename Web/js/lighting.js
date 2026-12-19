@@ -36,6 +36,8 @@ import { TIER } from './device-tier.js';
 import { cloudLayer, cloudDrift, cloudUV, CLOUD_SCALE } from './clouds.js';
 import { weatherPreset } from './weather.js';
 import { setClockPreset } from './game-clock.js';
+import { GEO } from './world-geodata.js';
+import { ACTIVE_WORLD } from './world-pack.js';
 
 class CitySunNode extends SunLightNode {
   setupDirect(builder) {
@@ -253,9 +255,9 @@ const TIME_PRESETS = {
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The real sun over Ann Arbor, worked out here (no network): where it is now, and when it rises and sets today
+// The real sun over the active world, worked out here (no network): where it is now, and when it rises and sets today
 // ---------------------------------------------------------------------------------------------------------------------
-const LAT = 42.2808, LON = -83.7430;
+const LAT = GEO.frame.lat0, LON = GEO.frame.lon0;
 const RAD = Math.PI / 180;
 
 // Altitude and azimuth (degrees; azimuth clockwise from north) of the sun at a moment (ms since 1970)
@@ -275,10 +277,10 @@ function sunPosition(ms) {
   return { alt: alt / RAD, az: ((az / RAD) + 360) % 360 };
 }
 
-// Today's sunrise and sunset in Ann Arbor (ms), found where the sun's top edge crosses the horizon
+// Today's sunrise and sunset in the active world (ms), found where the sun's top edge crosses the horizon
 function sunTimes(ms) {
-  const local = new Date(ms).toLocaleDateString('en-US', { timeZone: 'America/Detroit' });
-  // local midnight, near enough: start at 4:00 UTC (midnight EDT / 23:00 EST) and search 26 hours
+  const local = new Date(ms).toLocaleDateString('en-US', { timeZone: ACTIVE_WORLD.timeZone });
+  // Start early enough for the supported US time zones and search through their whole local day.
   const [m, day, y] = local.split('/').map(Number);
   const start = Date.UTC(y, m - 1, day, 4);
   const out = {};

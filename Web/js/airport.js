@@ -1,7 +1,8 @@
 import * as THREE from 'three/webgpu';
 import { TIER, uploadOnce } from './device-tier.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { log, save, load } from '../lamp-game.js';
+import { log } from '../lamp-game.js';
+import { worldLoad, worldSave } from './world-state.js';
 import { groundHeight, drapeGeometry, drawOver } from './terrain.js';
 import { AIRPORT } from './airport-data.js';
 import { materialColor, smoothstep, uniform } from 'three/tsl';
@@ -859,7 +860,7 @@ function createAirport(group) {
   // same one); where each was left is kept with the game's saves, the trucks' carts' headings with them
   const ground = [], trucks = [], hooks = { add: null, remove: null };
   let moved = null, movedTrucks = null, held = -1;
-  try { moved = load('airportStairs'); movedTrucks = load('airportTrucks'); held = load('airportStairsHeld') ?? -1; } catch { moved = movedTrucks = null; }
+  try { moved = worldLoad('airportStairs'); movedTrucks = worldLoad('airportTrucks'); held = worldLoad('airportStairsHeld') ?? -1; } catch { moved = movedTrucks = null; }
   for (let i = 0; i < S.length; i += 3) {
     const s = { kind: 'stairtruck', x: S[i], z: S[i + 1], heading: S[i + 2] };
     const m = moved?.[i / 3];
@@ -939,9 +940,9 @@ function createAirport(group) {
   }
   for (const v of ground) placeGround(v);
   const saveGround = () => {
-    save('airportStairs', stairs.map((s) => [s.x, s.z, s.heading]));
-    save('airportTrucks', trucks.map((v) => [v.x, v.z, v.heading, ...v.yaws.filter(Number.isFinite)]));
-    save('airportStairsHeld', held);
+    worldSave('airportStairs', stairs.map((s) => [s.x, s.z, s.heading]));
+    worldSave('airportTrucks', trucks.map((v) => [v.x, v.z, v.heading, ...v.yaws.filter(Number.isFinite)]));
+    worldSave('airportStairsHeld', held);
   };
   // how far (x, z) is from the one standing at v: its box, from beside its cab, its flight or its seat
   const EXTENT = { stairtruck: [1.2, -5.0, 5.6], fueltruck: [1.3, -4.45, 4.45], tug: [0.85, -1.6, 1.6] };
@@ -1035,7 +1036,7 @@ function createAirport(group) {
   // the one the player took last is theirs, so its spot stands empty (kept with the game's saves)
   // ('circuit' for the plane off the touch-and-go circuit, below)
   let taken = -1;
-  try { taken = load('airportTaken') ?? -1; } catch { taken = -1; }
+  try { taken = worldLoad('airportTaken') ?? -1; } catch { taken = -1; }
 
   // more planes tied down in rows wherever an apron has room, clear of the hangars, the taxiways and what's parked
   // already, spread well apart
@@ -1361,9 +1362,9 @@ function createAirport(group) {
     taken = i;
     if (i === 'circuit') showFleet(); else place(one);
     for (const m of fleet) m.computeBoundingSphere();
-    save('airportTaken', taken);
-    save('playerCraft', one.kind);
-    save('playerPaint', one.paint ?? null);
+    worldSave('airportTaken', taken);
+    worldSave('playerCraft', one.kind);
+    worldSave('playerPaint', one.paint ?? null);
     const { x, z, heading, kind, paint } = one;
     return { x, z, heading, kind, paint };
   }
@@ -1377,15 +1378,15 @@ function createAirport(group) {
       showFleet();
     } else if (craft[before]) place(craft[before]);
     for (const m of fleet) m.computeBoundingSphere();
-    save('airportTaken', taken);
+    worldSave('airportTaken', taken);
   }
   // the player's flying machine as a helicopter or a plane (controllers.js updateHelicopter flies either): a plane of
   // its own (its own geometry, so it outlives this part being made again) in the helicopter's tilt pivot, the
   // helicopter's own parts hidden while it's a plane
   // `kind` 'police' is the police helicopter (police-heli.js), in their navy and white; `paint`, a plane's stripe
   function dress(h, kind, paint) {
-    if (!kind) { try { kind = h.craft ?? load('playerCraft'); } catch { kind = h.craft; } }
-    if (paint === undefined) { try { paint = h.planePaint ?? load('playerPaint'); } catch { paint = h.planePaint; } }
+    if (!kind) { try { kind = h.craft ?? worldLoad('playerCraft'); } catch { kind = h.craft; } }
+    if (paint === undefined) { try { paint = h.planePaint ?? worldLoad('playerPaint'); } catch { paint = h.planePaint; } }
     kind = kind === 'plane' || kind === 'police' ? kind : 'helicopter';
     h.craft = kind;
     h.planePaint = paint ?? PAINTS[0];

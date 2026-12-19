@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { Fn, smoothstep, mix, float, texture, attribute, uniform } from 'three/tsl';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 import { REAL_BUILDINGS } from './building-geodata.js';
 import { groundHeight } from './terrain.js';
 import { cityUniforms } from './tsl-materials.js';

@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { positionWorld, vec2, vec3, vec4, float, floor, fract, sin, dot, mix, smoothstep, abs, fwidth, min, step, clamp, length, texture, uniform, attribute, uv, cameraPosition } from 'three/tsl';
 import { TOWN_BOUNDS, TOWN_EDGE, TOWN_EDGE_PATCHES, BLOCKS, ROADS, WATER_POLYGONS, PARKING_PAVING, inTown, freewayAt } from './city-config.js';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 import { groundHeight, cityGround, GROUND_ORDER } from './terrain.js';
 import { coreTriangles, coreHeightAt, underDrops } from './ground-core.js';
 import { cityUniforms } from './tsl-materials.js';

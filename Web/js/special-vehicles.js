@@ -3,7 +3,7 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { log } from '../lamp-game.js';
 import { HIKES, alongPath } from './city-config.js';
 import { groundHeight, groundTilt, riverDepth } from './terrain.js';
-import { GEO as CITY } from './city-geodata.js';
+import { GEO as CITY } from './world-geodata.js';
 import { MOTO_SPECS } from './motorcycles.js';
 import { createContactShadowMaterial } from './tsl-materials.js';
 import { createVehicleHeadlight, placeVehicleHeadlight } from './vehicle-lights.js';

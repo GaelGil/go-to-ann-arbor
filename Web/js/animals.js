@@ -17,7 +17,7 @@
 // flick its tail, on past a pole or two, then down a pole and back to a tree. Up on the wire nothing reaches it.
 import * as THREE from 'three/webgpu';
 import { groundHeight } from './terrain.js';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 import { HIKING_PATHS } from './hiking-trails.js';
 import { trailGrid } from './trail-grid.js';
 import { blockLift } from './wheel-support.js';

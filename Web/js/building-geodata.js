@@ -2,12 +2,14 @@
 // City of Ann Arbor Building Footprints (heights above ground from the city's survey).
 // 23,534 buildings. Coordinates: 0.5 m; roof heights: 1 m; kind: 1 house, 2 commercial, 3 office, 4 public.
 import { hot } from '../lamp-game.js';
+import { ACTIVE_WORLD, worldAsset } from './world-pack.js';
 
 // Lamp: decoded once and kept while the game's code runs again (lamp-game.js, "Running the game's code again"): every
 // run would otherwise make all these objects over, and the page keeps the module that made them for as long as it's
 // open. Nothing changes them as the game runs. The address is outside the build, whose text must stay the same.
-const address = new URL('./building-geodata.bin.gz', import.meta.url);
-export const REAL_BUILDINGS = await hot(import.meta).keep('realBuildings', async () => {
+const source = worldAsset('js/building-geodata.bin.gz');
+const address = new URL(`../${source}`, import.meta.url);
+export const REAL_BUILDINGS = await hot(import.meta).keep(`realBuildings:${ACTIVE_WORLD.id}`, async () => {
 const response = await fetch(address);
 if (!response.ok) throw new Error(`Building data request failed: ${response.status}`);
 // Servers that send .gz files as Content-Encoding: gzip hand over bytes the browser has already inflated
@@ -68,4 +70,4 @@ const buildings = Array.from({ length: count }, () => {
 });
 if (!metadata.done() || !xs.done() || !zs.done()) throw invalidData();
 return buildings;
-}, { from: ['js/building-geodata.bin.gz'] });
+}, { from: [source] });

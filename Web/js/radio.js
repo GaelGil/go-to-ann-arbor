@@ -5,7 +5,8 @@
 // d-pad left and right change it, Off among them. The stream plays in the app around the page (Sources/Native.swift,
 // radioPlay, which also reads the song on); in a browser, the page plays it itself in an audio element, without the
 // song's title (the streams don't let a page read it).
-import { hot, save, load, log, random } from '../lamp-game.js';
+import { hot, log, random } from '../lamp-game.js';
+import { worldLoad, worldSave } from './world-state.js';
 
 const STW = (call) => `https://playerservices.streamtheworld.com/api/livestream-redirect/${call}.mp3`;
 const STATIONS = [
@@ -21,7 +22,7 @@ const VOLUME = 0.6;
 
 class CarRadio {
   constructor() {
-    const saved = load('radio');
+    const saved = worldLoad('radio');
     this.own = Number.isInteger(saved?.own) ? saved.own : 0;
     this.phones = Number.isInteger(saved?.phones) ? saved.phones : OFF;
     // each car's station, kept through a reload of the code and between plays (the 'radio' save)
@@ -72,7 +73,7 @@ class CarRadio {
   // the stations saved: the player's car, their earbuds, and the last 40 other cars they've sat in
   keep() {
     const byCar = Object.fromEntries([...this.byCar].slice(-40));
-    save('radio', { own: this.own, phones: this.phones, byCar });
+    worldSave('radio', { own: this.own, phones: this.phones, byCar });
   }
 
   tuneTo(station) {

@@ -1,6 +1,6 @@
 import { ROUNDABOUTS } from './roundabout-data.js';
 import { historicDistrictAt, neighborhoodAt } from './districts.js';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 import { fitBakerLot } from './baker-commons.js';
 import { ACCESS_LANES } from './airport-district-data.js';
 import { CHAMPION_TREES } from './champion-trees.js';

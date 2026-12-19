@@ -12,7 +12,7 @@
 // throat patch, muzzle band, eye ring, belly and the tail's underside; the buck carries his antlers.
 import * as THREE from 'three/webgpu';
 import { groundHeight, riverDepth } from './terrain.js';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 import { log } from '../lamp-game.js';
 import { Body, coatMaterial, paintHair } from './animal-models.js';
 

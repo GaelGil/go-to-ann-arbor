@@ -1,11 +1,13 @@
-// Lamp: the season, by Ann Arbor's date. The trees (trees.js: fall color, leaf fall, bare winter crowns, blossom and
+// Lamp: the season, by the active world's date. The trees (trees.js: fall color, leaf fall, bare winter crowns, blossom and
 // leaf-out) and the lawns (tsl-materials.js: dormant straw in winter) take the day of the year from here, as they're
 // made and again whenever main.js's watchDate sees the date turn over (refreshSeason), so a session left running
 // past midnight changes in place. Nothing here runs per frame.
 //
 // To look at another season, open the page with `?season=01-15` (or `?season=2027-05-02`): that day stands in for
 // today's, and the date watch leaves it be.
-const annArborDate = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Detroit' });
+import { ACTIVE_WORLD } from './world-pack.js';
+
+const worldDate = () => new Date().toLocaleDateString('en-CA', { timeZone: ACTIVE_WORLD.timeZone });
 let asked = null;
 try { asked = new URLSearchParams(location.search).get('season'); } catch { /* no page address */ }
 const askedYMD = /^(\d{4}-)?\d{2}-\d{2}$/.test(asked || '') ? (asked.length === 5 ? `${new Date().getFullYear()}-${asked}` : asked) : null;
@@ -15,11 +17,11 @@ function dayOfYear(ymd) {
   const [y, m, d] = ymd.split('-').map(Number);
   return (Date.UTC(y, m - 1, d) - Date.UTC(y, 0, 1)) / 864e5;
 }
-const seasonDay = () => dayOfYear(askedYMD || annArborDate());
+const seasonDay = () => dayOfYear(askedYMD || worldDate());
 
 // The date itself, 'YYYY-MM-DD', and the hour there (a date asked for has none)
-const seasonDate = () => askedYMD || annArborDate();
-const seasonHour = () => askedYMD ? null : +new Date().toLocaleTimeString('en-GB', { timeZone: 'America/Detroit', hour: '2-digit', hourCycle: 'h23' }).slice(0, 2);
+const seasonDate = () => askedYMD || worldDate();
+const seasonHour = () => askedYMD ? null : +new Date().toLocaleTimeString('en-GB', { timeZone: ACTIVE_WORLD.timeZone, hour: '2-digit', hourCycle: 'h23' }).slice(0, 2);
 
 let current = seasonDay();
 const listeners = [];

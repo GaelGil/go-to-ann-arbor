@@ -1,6 +1,7 @@
 import { log } from '../lamp-game.js';
 import { asset } from './city-asset.js';
 import { toWorld, nativeJSON } from './live-feeds.js';
+import { ACTIVE_WORLD } from './world-pack.js';
 
 // Lamp: Ann Arbor's real road work. The city's "Downtown Street Closures" layer (its construction-season map, public
 // on ArcGIS Online) lists each full road closure with its street, project and dates; the ones on today, by Ann Arbor's
@@ -33,9 +34,9 @@ async function fetchLive(year) {
   }
 }
 
-// Ann Arbor's date as YYYYMMDD (the player's own clock may be in another time zone, or past midnight UTC)
-const DETROIT = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Detroit', year: 'numeric', month: '2-digit', day: '2-digit' });
-const detroitDate = (ms) => DETROIT.format(new Date(ms)).replace(/-/g, '');
+// The world's date as YYYYMMDD (the player's own clock may be in another time zone, or past midnight UTC)
+const WORLD_DATE = new Intl.DateTimeFormat('en-CA', { timeZone: ACTIVE_WORLD.timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
+const worldDate = (ms) => WORLD_DATE.format(new Date(ms)).replace(/-/g, '');
 
 function onToday(a, now, layerYear) {
   const day = 864e5;
@@ -43,8 +44,8 @@ function onToday(a, now, layerYear) {
     return (!a.StartDate || a.StartDate <= now + day) && (!a.EndDate || now <= a.EndDate + day);
   }
   // an undated closure is mapped for a month of its layer's year only
-  if (layerYear !== +detroitDate(now).slice(0, 4)) return false;
-  const month = MONTHS[+detroitDate(now).slice(4, 6) - 1];
+  if (layerYear !== +worldDate(now).slice(0, 4)) return false;
+  const month = MONTHS[+worldDate(now).slice(4, 6) - 1];
   return String(a.Map || a.DateRange || '').toLowerCase().split(/[^a-z]+/).some((w) => w.startsWith(month));
 }
 
@@ -56,7 +57,7 @@ async function loadCityClosures() {
   const now = Date.now();
   let features = null, live = false, layerYear = SAVED_YEAR;
   try {
-    ({ features, year: layerYear } = await fetchLive(+detroitDate(now).slice(0, 4)));
+    ({ features, year: layerYear } = await fetchLive(+worldDate(now).slice(0, 4)));
     live = true;
   } catch {
     try {
@@ -82,7 +83,7 @@ async function loadCityClosures() {
     if (r.county !== 'Washtenaw' || !/total closure/i.test(r.description || '')) continue;
     const m = /lat=([\d.-]+)&lon=([\d.-]+)/.exec(r.description);
     const end = /hidden-date'>(\d{8})/.exec(r.endDate || '');
-    if (!m || (end && +end[1] < +detroitDate(now))) continue;
+    if (!m || (end && +end[1] < +worldDate(now))) continue;
     const w = toWorld(+m[1], +m[2]);
     const street = String(r.route || '').replace(/^(NB|SB|EB|WB)\s+/, '');
     out.push({ street, project: 'MDOT', dates: '', point: [w.x, w.z], lines: [] });

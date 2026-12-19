@@ -4,8 +4,10 @@
 // attempt, including its special handling for a superseded release.
 // Local builds must always go through Lamp for live file changes.
 import { asset as lampAsset } from '../lamp-game.js';
+import { worldAsset } from './world-pack.js';
 
 export async function asset(path) {
+  path = worldAsset(path);
   if (location.protocol === 'https:' && !window.LampNative?.available && !window.lampPreview) {
     for (const delay of [150, 500]) {
       try {

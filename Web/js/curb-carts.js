@@ -15,11 +15,12 @@ import { detailRange } from './scene-culling.js';
 import { TIER, XBOX } from './device-tier.js';
 import { collectionFinish, routes, cartGeometry, bagGeometry } from './cart-model.js';
 import { curbParking } from './parked-cars.js';
+import { ACTIVE_WORLD } from './world-pack.js';
 
 // Which weekday it is in Ann Arbor (1 Monday ... 7 Sunday), and whether compost is being picked up
 function today() {
   const now = Date.now();
-  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Detroit', weekday: 'short', month: 'numeric', day: 'numeric' })
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: ACTIVE_WORLD.timeZone, weekday: 'short', month: 'numeric', day: 'numeric' })
     .formatToParts(now);
   const get = (t) => parts.find((p) => p.type === t)?.value;
   const day = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].indexOf(get('weekday')) + 1;

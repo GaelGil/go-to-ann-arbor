@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 import { groundHeight } from './terrain.js';
 import { LIFT } from './ground-lifts.js';
 import { SHOP_FLOOR, MAX_SHOP_STEPS, STEP_RUN, LANDING, stepWidth } from './entry-grade.js';

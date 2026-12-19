@@ -16,6 +16,8 @@
 //   swim speeds and the fight are estimates from the general literature.
 // - Every fish caught is let go.
 
+import { ACTIVE_WORLD } from './world-pack.js';
+
 const lw = (a, b) => [10 ** (a + b), b]; // to W(g) = a'·L(cm)^b
 
 const SPECIES = {
@@ -92,7 +94,7 @@ const SPOTS = [
 // daily mean, warmest in late July, under 25 °C through most summers)
 const MONTH_C = [1, 1, 3, 9, 15, 21, 24, 23, 19, 12, 6, 2];
 function waterTempC(date) {
-  const d = new Date(date.toLocaleString('en-US', { timeZone: 'America/Detroit' }));
+  const d = new Date(date.toLocaleString('en-US', { timeZone: ACTIVE_WORLD.timeZone }));
   const m = d.getMonth(), f = (d.getDate() - 15) / 30;
   const a = MONTH_C[m], b = MONTH_C[(m + (f >= 0 ? 1 : 11)) % 12];
   return a + (b - a) * Math.abs(f);

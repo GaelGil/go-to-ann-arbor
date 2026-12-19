@@ -1,7 +1,7 @@
 import { Vector2 } from 'three/webgpu';
 import { freedBytes, packedBuffer } from './gpu-only.js';
 import { groundStreamBytes } from './terrain.js';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 
 // What the city holds in memory, logged once after it's built (main.js): each part's vertex data and the textures and
 // render targets it draws with, counted once however many meshes share them. A phone's browser tab is ended by iOS at

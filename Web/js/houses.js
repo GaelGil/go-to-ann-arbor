@@ -18,7 +18,7 @@ import { nearestRoads, PARKING_LOTS } from './city-config.js';
 import { historicDistrictAt } from './districts.js';
 import { groundHeight } from './terrain.js';
 import { festive, lightStringMaterial, LightStrings } from './holidays.js';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 import { REAL_BUILDINGS } from './building-geodata.js';
 
 // Ann Arbor's houses, from the city's surveyed footprints and heights. Each footprint is split into its main block and

@@ -2,7 +2,7 @@ import * as THREE from 'three/webgpu';
 import { buildPosts } from './sports-posts.js';
 import { stadiumSeating } from './stadium-seating.js';
 import { stadiumGround, groundHeight } from './terrain.js';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 import { buildCampusLandmarks, builder, landmarkGlass } from './campus-landmarks.js';
 import { buildMoreLandmarks } from './more-landmarks.js';
 import { buildGraffitiAlley } from './graffiti-alley.js';

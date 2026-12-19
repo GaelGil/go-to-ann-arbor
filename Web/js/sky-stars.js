@@ -3,16 +3,17 @@ import { uv, vec3, float, dot, smoothstep, max, mix, sin, uniform, attribute, po
 import { log } from '../lamp-game.js';
 import { STARS } from './star-catalog.js';
 import { gameMoment } from './game-clock.js';
+import { GEO } from './world-geodata.js';
 
-// Lamp: the night sky's stars where they really are over Ann Arbor at the game's time (game-clock.js gameMoment):
+// Lamp: the night sky's stars where they really are over the active world at the game's time (game-clock.js gameMoment):
 // every naked-eye star (star-catalog.js) as a small soft quad on a sphere round the camera, laid out once in the sky's
 // own frame (right ascension and declination) and turned each frame by the local sidereal time and tilted to Ann
-// Arbor's latitude, so the Dipper wheels round Polaris, Orion rises in winter evenings and the summer triangle is high
+// its latitude, so the Dipper wheels round Polaris, Orion rises in winter evenings and the summer triangle is high
 // in July. They come out as the sky darkens (lighting.js nightFactor), go behind the weather's clouds, sink into the
 // haze near the horizon and twinkle a little; the town's lights wash the faint ones out, so the countryside, high up
 // in the helicopter, or out at the Arb shows more than downtown.
 
-const LAT = 42.2808 * Math.PI / 180, LON = -83.7430; // Ann Arbor
+const LAT = GEO.frame.lat0 * Math.PI / 180, LON = GEO.frame.lon0;
 const DISTANCE = 30000;
 // how many of the stars show: brighter than this magnitude downtown, and out in the dark country
 const LIMIT_TOWN = 4.2, LIMIT_COUNTRY = 5.4;

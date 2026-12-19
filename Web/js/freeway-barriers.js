@@ -16,7 +16,7 @@
 // carry small amber reflectors, a faint glow at night.
 
 import * as THREE from 'three/webgpu';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 import { groundHeight, deckTop, streetDeckTop } from './terrain.js';
 import { TIER } from './device-tier.js';
 import { log } from '../lamp-game.js';

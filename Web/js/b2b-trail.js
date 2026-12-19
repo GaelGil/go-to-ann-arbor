@@ -5,7 +5,7 @@ import { log } from '../lamp-game.js';
 import { groundHeight, groundUnderStreets, drawOver, footbridgeTop } from './terrain.js';
 import { splitByCell } from './merge-static.js';
 import { nearestRoads } from './city-config.js';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 import { LIFT } from './ground-lifts.js';
 import { trailBed } from './trail-bed.js';
 import { TIER, phoneCanvas, uploadOnce } from './device-tier.js';

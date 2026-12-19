@@ -14,7 +14,7 @@ import { cityUniforms, roadPuddleField, roadWetMasks } from './tsl-materials.js'
 import { localReflections, groundSky } from './street-reflections.js';
 import { markWetPaving } from './wet-reflections.js';
 import { ROAD_LAYER_PULL } from './ground-lifts.js';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 import { BRICK_STREETS, CONCRETE_STREETS } from './brick-streets-data.js';
 import { phoneCanvas, uploadOnce } from './device-tier.js';
 

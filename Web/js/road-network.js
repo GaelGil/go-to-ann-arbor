@@ -7,7 +7,7 @@ import {
   BLOCKS
 } from './city-config.js';
 import { staticGrid } from './static-grid.js';
-import { GEO } from './city-geodata.js';
+import { GEO } from './world-geodata.js';
 import { polygonBoxOverlaps } from './building-collision.js';
 import { curbParking, linkOf } from './curb-parking.js';
 import { TURN_LANES } from './turn-lanes-data.js';
