@@ -89,16 +89,22 @@ function kickTumble(T, nx, nz, dv, hx, hz, atY = null, launch = 1) {
     const lift = launch * (4.5 + 0.65 * Math.min(1, excess / 1.5) + 4.8 * excess / 42) * (1 + 0.54 * wedge);
     T.v.y = Math.max(T.v.y, lift);
     T.launchSpeed = lift;
-    // Limit the rotational speed at the far tyres to the lift speed. Otherwise a
-    // wheel immediately digs in, scrubbing off the launch or catapulting the car.
+    // Keep the far corner moving up at takeoff. Allow 89% of the lift
+    // speed for the main rotation and 9% for twist about the other axis.
+    // In a side impact that twist acts over the length of the car.
     _f.set(0, 0, 1).applyQuaternion(T.q);
     const along = Math.abs(nx * _f.x + nz * _f.z), across = Math.abs(nx * _f.z - nz * _f.x);
-    const reach = (T.body.size[2] / 2 - 0.25) * along + T.body.size[0] / 2 * across;
+    const halfL = T.body.size[2] / 2 - 0.25, halfW = T.body.size[0] / 2;
+    const reach = halfL * along + halfW * across;
     const side = _r.x * nz - _r.z * nx;
     const spin = Math.min(10, lift * 0.89 / Math.max(1, reach));
-    const twist = spin * Math.max(-0.22, Math.min(0.22, side * 0.38 + 0.065));
+    const limit = Math.min(spin * 0.22, lift * 0.09 / Math.max(1, halfL * across + halfW * along));
+    const twist = Math.max(-limit, Math.min(limit, spin * (side * 0.38 + 0.065)));
     _tq.set(nz * spin + nx * twist, 0, -nx * spin + nz * twist);
-    T.w.y = Math.min(6, Math.max(-6, T.w.y - twist * 0.75));
+    // Fast yaw swings the long end back into the road mid-roll.
+    // Limit the tip speed on the launched car. The driver can still skid.
+    const yawLimit = launch === 1 ? Math.min(6, lift * 0.65 / halfL) : 6;
+    T.w.y = Math.min(yawLimit, Math.max(-yawLimit, T.w.y - twist * 0.75));
   } else {
     _J.set(nx * dv, 0, nz * dv);
     _tq.crossVectors(_r, _J);
@@ -233,14 +239,16 @@ function stepTumble(T, dt, ground, curb, right = true, rock = 0) {
       }
       deep = Math.max(deep, g - _c.y);
     }
-    // Bent suspension and sheet metal dissipate energy at the first hard contact
-    // of each bounce. A sideways tyre trip cannot launch a wreck again at full speed.
-    if (strike > 4 && T.launchSpeed && T.t - T.lastSlam > 0.08) {
-      const loss = Math.min(0.22, strike * 0.011);
-      T.v.multiplyScalar(1 - loss);
-      T.w.multiplyScalar(1 - loss);
-      T.v.y = Math.min(T.v.y, 0.52 * T.launchSpeed);
-      T.lastSlam = T.t;
+    if (strike && T.launchSpeed) {
+      // Lose energy to crumpling once per landing. A second axle hitting
+      // during that same bounce still has to respect the rebound limit.
+      if (strike > 4 && T.t - T.lastSlam > 0.08) {
+        const loss = Math.min(0.22, strike * 0.011);
+        T.v.multiplyScalar(1 - loss);
+        T.w.multiplyScalar(1 - loss);
+        T.lastSlam = T.t;
+      }
+      if (T.lastSlam >= 0) T.v.y = Math.min(T.v.y, 0.52 * T.launchSpeed);
     }
     // (out of the ground once, by the deepest corner: each pushing it out on its own sent it up too far)
     T.p.y += deep * 0.8;

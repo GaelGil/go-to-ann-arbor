@@ -49,7 +49,7 @@ function clearRow() {
   for (const col of row) yard.forget(col.parked);
   row.length = 0;
 }
-function parked(mph, kind = 'suv', yaw = 0, count = 1, depth = 0.06) {
+function parked(mph, kind = 'suv', yaw = 0, count = 1, depth = 0.06, offset = 0) {
   clearRow();
   const cm = driver(mph), c = cm.entities.car;
   for (let i = 0; i < count; i++) {
@@ -59,7 +59,7 @@ function parked(mph, kind = 'suv', yaw = 0, count = 1, depth = 0.06) {
   }
   const o = row[0].obb;
   const touch = o.cz - Math.abs(o.cs) * o.hz - Math.abs(o.sn) * o.hx - c.boxL;
-  c.prevZ = touch - 0.2; c.prevX = x;
+  c.prevZ = touch - 0.2; c.prevX = c.position.x = x + offset;
   c.position.z = touch + depth;
   cm.shoveParked(row[0].parked, c.position, c, c, 0, 1);
   return cm;
@@ -127,6 +127,36 @@ for (const dv of [17.999, 18.179]) {
     for (let i = 0; i < 40; i++) stepTumble(hit, 1 / 60, flat, null, false);
     assert.ok(hit.clear > 1 && new THREE.Vector3(0, 1, 0).applyQuaternion(hit.q).y < -0.5);
   }
+}
+
+// Off-centre T-bone. With a long bed, roll plus twist used to drive one
+// corner into the asphalt on the very first substep at 120 Hz.
+for (const hz of [20, 60, 120]) {
+  parked(200, 'pickup', Math.PI / 2, 1, 0.035, 0.59);
+  const t = row[0].parked.tumble;
+  assert.ok(Math.abs(t.w.y) > 1 && Math.abs(t.w.z) > 0.1, 'angled impact retains spin');
+  const apex = t.v.y * t.v.y / (2 * 9.8);
+  let height = 0;
+  for (let i = 0; i < hz * 1.5; i++) {
+    yard.step(1 / hz);
+    height = Math.max(height, t.p.y - t.body.h - y);
+  }
+  assert.ok(t.lastSlam < 0 && apex >= 4 && apex <= 8, hz + ' Hz pickup launch');
+  near(height, apex, 0.08);
+}
+
+// The second axle can strike a few milliseconds after the first. It
+// should not launch the wreck again during the landing sound cooldown.
+for (const [kind, yaw] of [['evsedan', Math.PI / 20], ['pickup', 0]]) {
+  const t = createTumble(kind, { x, y, z, yaw, vz: 46 });
+  kickTumble(t, 0, 1, 46, x, z - 2, 0.38);
+  const initial = t.v.y;
+  let rebound = 0;
+  for (let i = 0; i < 480; i++) {
+    if (stepTumble(t, 1 / 120, flat, null, false) !== 'moving') break;
+    if (t.lastSlam >= 0) rebound = Math.max(rebound, t.v.y);
+  }
+  assert.ok(rebound > 0 && rebound <= initial * 0.55, kind + ' rebound speed ' + rebound);
 }
 
 // Sweep all the way through the target in one step. The fixed overlap

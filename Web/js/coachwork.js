@@ -41,6 +41,51 @@ function surface(geometry, axis, dir, limit) {
   };
 }
 
+// A rollover exposes the steel pan. Fold the rails and shields down from
+// the pan within the car's ground clearance. These strips use the same
+// finish data as the grille and only go on the detailed body.
+function underbody(a, s, w, z, floor) {
+  const depth = Math.min(.07, floor - .079);
+  const ridge = (x, half, t, d) => [
+    [x - half, floor + .002, t], [x - half * .74, floor - depth * d, t],
+    [x + half * .74, floor - depth * d, t], [x + half, floor + .002, t]
+  ];
+  for (const sign of sides) {
+    // Longitudinal rails and the wider pressed cradle at each axle.
+    const x = sign * w * .79;
+    a.skin([ridge(x, .068, -z, .7), ridge(x, .068, z, .7)], 0x454545, dark, false);
+    const wide = ridge(0, w * 1.06, sign * z, .48), neck = ridge(0, w * .57, sign * (z - .36), .27);
+    a.skin(sign > 0 ? [neck, wide] : [wide, neck], graphite, dark, false);
+    // Crossmember between the tyres, recessed behind the long rails.
+    const t = sign * (z - .08), y = floor - depth * .63;
+    a.face([-w, y, t - .045], [w, y, t - .045], [w, y, t + .045], [-w, y, t + .045], seal, dark);
+  }
+  if (electricBody(s)) {
+    // The battery tray spans the bay between the crossmembers.
+    const reach = z - .23;
+    a.skin([ridge(0, w * .64, -reach, .49), ridge(0, w * .64, reach, .49)], 0x373737, dark, false);
+    for (const sign of sides) {
+      const t = sign * reach * .47;
+      a.skin([ridge(0, w * .7, t - .038, .6), ridge(0, w * .7, t + .038, .6)], seal, dark, false);
+    }
+  } else if (s.name === 'supercar') {
+    // The mid-engine car has a smooth belly and channels at the rear.
+    a.skin([ridge(0, w * .6, -z + .86, .32), ridge(0, w * .66, z - .2, .64)], graphite, dark, false);
+    for (const side of sides) {
+      a.skin([ridge(side * .32, .04, -z + .08, .95), ridge(side * .19, .023, -z + .9, .49)], steel, dark, false);
+    }
+  } else {
+    // Fold the exhaust up into the front shield and the rear silencer.
+    a.skin([ridge(.045, .22, z - .88, .93), ridge(0, .41, z - .35, .96)], 0x373737, dark, false);
+    a.skin([ridge(-.25, .158, -z + .15, .91), ridge(-.25, .137, -z + .58, 1)], 0x515151, dark, false);
+    const pipe = (x, t, r) => [[x - r, floor, t], [x, floor - depth * .78, t], [x + r, floor, t]];
+    a.skin([pipe(-.25, -z + .47, .036), pipe(-.22, -z + .63, .042), pipe(.055, -z + .96, .041),
+      pipe(.079, z - 1.08, .042), pipe(.06, z - .78, .075)], steel, dark, false);
+    // The tank fits on the other side of the tunnel.
+    a.skin([ridge(.21, .197, -z + .29, .41), ridge(.21, .197, -z + .77, .41)], graphite, dark, false);
+  }
+}
+
 // A shaped steel pan between the wheel wells and a crossmember at
 // each axle. Tall trucks need the axle visible behind the bumper.
 function frame(a, s, l, detail) {
@@ -57,6 +102,7 @@ function frame(a, s, l, detail) {
   a.skin(rows, seal, dark);
   a.cap(rows[0], seal, dark, true);
   a.cap(rows[rows.length - 1], seal, dark);
+  if (detail) underbody(a, s, w, z, bottom);
   if (r < .37 && detail < 2) return;
   for (const sign of sides) {
     const end = sign * z;

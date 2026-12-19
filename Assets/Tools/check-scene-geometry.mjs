@@ -860,11 +860,18 @@ function coachwork() {
       assert.ok(uv.array.every(v => v >= 0 && v <= 1));
       g.computeBoundingBox();
       assert.ok(g.boundingBox.min.y > .077 && g.boundingBox.max.z < 2.34);
-      let lip = 0;
+      let lip = 0, relief = false, muffler = false;
       for (let i = 0; i < position.count; i++) {
-        if (position.getY(i) < .320 && Math.abs(Math.abs(position.getX(i)) - .5) < .07 && position.getZ(i) < -2.13) lip++;
+        const x = position.getX(i), y = position.getY(i), z = position.getZ(i);
+        if (y < .320 && Math.abs(Math.abs(x) - .5) < .07 && z < -2.13) lip++;
+        if (Math.abs(x) < .45 && Math.abs(z) < s.wheelZ && y < .22) {
+          relief = true;
+          if (x < 0 && z < -.6 && y < .17) muffler = true;
+        }
       }
       assert.equal(lip > 0, !ev && detail === 2);
+      assert.equal(relief, detail > 0, 'only detailed models carry the folded underbody');
+      assert.equal(muffler, !ev && detail > 0, 'no exhaust on the battery tray');
       g.dispose();
     }
   }
