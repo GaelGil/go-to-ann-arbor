@@ -82,8 +82,8 @@ const NUM_BUSES = Math.round(16 * Math.max(0.75, TIER.traffic)); // Lamp: TheRid
 // Intelligent Driver Model: max acceleration, comfortable braking, time headway, standstill gap; the sideways
 // acceleration drivers accept in bends, which sets how fast they take each turn or lane shift; and how hard they brake
 // in an emergency. At the wheel (see steer): the sideways acceleration the tyres grip up to, how far the front wheels
-// turn (radians), and how fast the driver turns them at speed (rad/s, ~250°/s at the steering wheel; up to three times
-// as fast at walking pace, 2.5 times as fast in a panic).
+// turn (radians), and how fast the driver turns them at speed (rad/s, ~250°/s at the steering wheel;
+// quicker at low speed and in a panic).
 const CAR_DRIVER = { a: 2.0, b: 3.0, T: 1.2, s0: 2.0, aLat: 3.5, bMax: 8, grip: 8, lock: 0.6, steerRate: 0.3 };
 const BUS_DRIVER = { a: 1.1, b: 2.5, T: 1.5, s0: 2.5, aLat: 2.0, bMax: 6, grip: 5, lock: 0.9, steerRate: 0.3 };
 // Lamp: a semi's driver (slow to pull away with 80,000 lb behind, a long gap kept, gentle in bends) and a pickup towing's
@@ -281,7 +281,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       bus, half, halfWidth, axle, driver, v0,
       edge: null, lane: 0, s: 0, speed: 0, acc: 0, gap: Infinity, leaderSpeed: 0,
       move: null, out: 0, conn: null, cs: 0, trail: null, commit: null, claimed: false, yielding: false, yieldAt: 0,
-      wait: 0, laneTimer: Math.random() * 0.5,
+      wait: 0, laneTimer: Math.random() * 0.5, laneSignal: 0, nextOvertake: 0,
       dl: 0, dlv: 0, blink: 0, blinkPhase: Math.random() * 0.8,
       hornAt: -Infinity, hornReply: null,
       evade: 0, evadeSide: 0, alarm: 0, panic: false, panicAcc: 0, lastDanger: -Infinity, warning: false, shaken: 0, reaction: 0.6 + Math.random() * 0.4, bold: Math.random() < 1 / 7,
@@ -943,10 +943,12 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   }
   const nearStill = (x, z, r) => still.some((b) => Math.hypot(b.x - x, b.z - z) < r + b.halfL);
   // Gap to the nearest still body ahead of v in the lane whose centre is `off` metres to its right
-  function stillGap(v, off) {
+  function stillGap(v, off, alongLane = false) {
     let best = Infinity;
     if (!still.length) return best;
-    const fx = Math.sin(v.yaw), fz = Math.cos(v.yaw);
+    // While pulling out, the driver's heading swings across both lanes.
+    // Measure a prospective lane along the road throughout the manoeuvre.
+    const fx = alongLane ? v.tx : Math.sin(v.yaw), fz = alongLane ? v.tz : Math.cos(v.yaw);
     for (const b of still) {
       const dx = b.x - v.x, dz = b.z - v.z;
       if (Math.abs(dx) > LOOKAHEAD + 10 || Math.abs(dz) > LOOKAHEAD + 10) continue;
@@ -1044,7 +1046,9 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     if (v.chase) return Math.min(62, Math.max(mph * 0.447 * 1.7, Math.hypot(driver.vx, driver.vz) * 1.2 + 5));
     return mph * 0.447 * (v.v0 / 11.8);
   };
-  const freeAcc = (v) => v.driver.a * (v.chase ? 2.4 : 1) * (1 - (v.speed / vWant(v)) ** 4);
+  // Entering a slower street calls for a comfortable deceleration. The
+  // fourth-power speed term alone could demand a full emergency stop.
+  const freeAcc = (v) => Math.max(-v.driver.b, v.driver.a * (v.chase ? 2.4 : 1) * (1 - (v.speed / vWant(v)) ** 4));
   function brake(v, gap, speed, s0 = v.driver.s0, T = v.driver.T) {
     const { a, b } = v.driver;
     const desired = s0 + Math.max(0, v.speed * T + (v.speed * (v.speed - speed)) / (2 * Math.sqrt(a * b)));
@@ -1175,8 +1179,10 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // any turn.
   function rightOnRed(v, e, n, m, phase, d) {
     if (phase !== 'red' || m.turn !== 'R' || !n.signal || v.bus) return false;
-    if (d < 4 && v.speed < 0.6) v.rtorAt = n;
-    if (v.rtorAt !== n || v.wait < 1.2) return false;
+    // Remember completing the stop, not just being below walking speed.
+    // wait resets as soon as we pull away. Still recheck conflicts below.
+    if (d < 4 && v.speed < .15 && v.wait >= 1.2) v.rtorAt = n;
+    if (v.rtorAt !== n) return false;
     if (e.axisIndex === 0 && n.leftPhase) {
       const { cycle, leftAmber } = SIGNAL_TIMING, t = (((clock + (n.offset || 0)) % cycle) + cycle) % cycle;
       if (t < leftAmber) return false;
@@ -1357,7 +1363,10 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
 
   // ...on the crosswalk v leaves the intersection over, while v, its front bumper d metres before it, passes? Once v
   // holds that crosswalk (it isn't waiting inside to turn), people at the curb wait for it.
-  const pedsOut = (v, d) => d > 0 && pedestrianOn(v.edge.to, v.move.to.outSide, laneCoord(v.move.to, v.out), timeTo(v, d), timeTo(v, d + 3 + 2 * v.half), !v.yielding);
+  // At the stripe, wait for actual clearance. As a stopped driver starts
+  // moving the estimated arrival time collapses, causing repeated jolts.
+  const pedsOut = (v, d) => d > 0 && pedestrianOn(v.edge.to, v.move.to.outSide, laneCoord(v.move.to, v.out),
+    d < 2 * v.half ? 0 : timeTo(v, d), timeTo(v, d + 3 + 2 * v.half), !v.yielding);
 
   // Must v, pulled into the intersection to turn, wait there: for people crossing its way out (`peds`) or, turning
   // left, for oncoming traffic?
@@ -1476,10 +1485,11 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     // the line, they carry on through rather than brake, as some always do)
     const pushes = phase === 'amber' && v.bold && v.speed > 6 && d < v.speed * 2.2;
     if (!v.isPolice && (phase === 'red' || (phase === 'amber' && stoppable && !pushes)) && !rightOnRed(v, e, n, m, phase, d)) return false;
-    // Lamp: at a stop sign, a full stop at the line first (once it could still stop for it), then giving way
+    // At a stop sign finish the stop. A driver already braking can get
+    // too close to begin a fresh comfortable stop before reaching zero.
     if (e.control === 'stop' && !n.signal && !v.isPolice) {
-      if (d < 4 && v.speed < 0.6) v.stoppedAt = n;
-      if (v.stoppedAt !== n && stoppable) return false;
+      if (d < 4 && v.speed < .15) v.stoppedAt = n;
+      if (v.stoppedAt !== n) return false;
     }
     if (boxBusy(n, e.axisIndex)) return false; // crossing traffic inside
     if (v.chase) {
@@ -1534,7 +1544,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     if (v.move.out[v.lane] < 0) {
       const t = v.lane + Math.sign(nearestLane(v.move, v.lane) - v.lane);
       if (laneSafe(v, t, -4)) target = t;
-    } else if (v.speed > 2 || v.stillGap < 12) { // (or stood behind something left in the lane: round it)
+    } else if (v.stillGap < 12 || (v.speed > 2 && (v.chase ||
+      (clock >= v.nextOvertake && e.len - v.s - v.half > 2.5 * v.speed)))) {
       let best = laneAcc(v, v.lane) + 0.6;
       for (let t = v.lane - 1; t <= v.lane + 1; t += 2) {
         if (t < 0 || t >= e.lanes.length || v.move.out[t] < 0 || !laneSafe(v, t, -3)) continue;
@@ -1546,9 +1557,14 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       }
     }
     if (target < 0) return;
+    v.laneSignal = Math.sign(target - v.lane);
+    v.nextOvertake = clock + 4;
     v.dl += e.lanes[v.lane] - e.lanes[target]; // same spot, now measured from the new lane's centre
     v.lane = target;
     v.trail = null;
+    // Keep the old entry until the next occupancy rebuild. Two drivers
+    // deciding this frame mustn't both take the same gap between them.
+    occupy(e.occ[target], v, v.s);
   }
 
   // Can v move into lane t leaving itself and its new follower at least bSafe (negative) acceleration?
@@ -1573,6 +1589,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       if (gap < 1.5 || freeAcc(f) + brake(f, gap, v.speed) < bSafe) return false;
     }
     const off = v.edge.lanes[t] - v.edge.lanes[v.lane] - v.dl;
+    const obstacle = stillGap(v, off, true);
+    if (obstacle < LOOKAHEAD && (obstacle < 5 || freeAcc(v) + brake(v, obstacle, 0) < bSafe)) return false;
     const reach = v.half + player.halfL + 6;
     return !(Math.abs(v.pRight - off) < v.halfWidth + player.halfW + 0.4 && v.pAhead > -reach && v.pAhead < reach);
   }
@@ -1583,7 +1601,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     let worst = o ? brake(v, o.s - o.v.half - (o.v.tail || 0) - v.s - v.half, o.v.speed) : 0;
     const pg = playerGap(v, v.edge.lanes[t] - v.edge.lanes[v.lane] - v.dl);
     if (pg < LOOKAHEAD) worst = Math.min(worst, brake(v, pg, v.pSpeed));
-    const sg = stillGap(v, v.edge.lanes[t] - v.edge.lanes[v.lane] - v.dl);
+    const sg = stillGap(v, v.edge.lanes[t] - v.edge.lanes[v.lane] - v.dl, true);
     if (sg < LOOKAHEAD) worst = Math.min(worst, brake(v, sg, 0));
     return freeAcc(v) + worst;
   }
@@ -1640,6 +1658,28 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // Is position s on e on the tracks of a flashing crossing (no place to set a vehicle down)?
   const onRails = (e, s) => !!e.rails && e.rails.some((r) => r.c.on && Math.abs(s - r.s) < r.c.D + 6);
 
+  // Find the far end of the obstruction in road coordinates. Leave enough
+  // room to return and stop, including when two abandoned cars are close
+  // together. The still list is small and isn't sorted along this street.
+  function passEnd(v, sg) {
+    const e = v.edge;
+    let far = v.s + v.half + sg;
+    let previous;
+    do {
+      previous = far;
+      for (const b of still) {
+        const dx = b.x - v.x, dz = b.z - v.z;
+        const s = v.s + dx * e.dx + dz * e.dz;
+        if (s < v.s || s > far + 35 || (b.owner && (b.owner === v || apart(b.owner.ay, v)))) continue;
+        const along = Math.abs(b.fx * e.dx + b.fz * e.dz), across = Math.abs(b.fx * e.dz - b.fz * e.dx);
+        if (Math.abs(v.dl + dz * e.dx - dx * e.dz) > v.halfWidth + across * b.halfL + along * b.halfW + .4) continue;
+        const extent = along * b.halfL + across * b.halfW;
+        if (s - extent < far + 26) far = Math.max(far, s + extent);
+      }
+    } while (far > previous && far < e.len);
+    return far + v.half + (v.tail || 0) + 2;
+  }
+
   // Pull out round what stands sg metres ahead of v (see accelerate): only where the street has its own one lane each
   // way about a shared centre line, the far side of it is clear of the oncoming lane's traffic from here to beyond the
   // obstacle and of anyone coming at it within 10 s, nobody's about to turn into it at the junction ahead, and v can get
@@ -1647,13 +1687,19 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   function startPass(v, sg) {
     const e = v.edge, r = e.reverse;
     if (!r || e.divided || r.divided || v.bus || e.lanes.length !== 1 || !r.lanes.length || r.passBy) return;
-    const end = v.s + v.half + sg + 6 + v.half + 4;
-    if (end > e.len - 8) return;
+    const off = -(e.lanes[0] + r.lanes[0]);
+    const end = passEnd(v, sg);
+    if (end > e.len - 14 || end - v.s > LOOKAHEAD - 12 || stillGap(v, off - v.dl, true) < end - v.s + 10) return;
+    if (player.active && v.pAhead > -8 && v.pAhead < LOOKAHEAD
+      && Math.abs(v.pRight + v.dl - off) < v.halfWidth + player.halfW + .5) {
+      const closing = Math.max(0, -player.vx * e.dx - player.vz * e.dz);
+      if (v.pAhead < end - v.s + 15 + 6 * closing) return;
+    }
     for (const list of r.occ) {
       for (const o of list) {
         const at = r.len - o.s; // where along e
         if (at < v.s - 8) continue; // (behind v already)
-        if (at < end + 6 || (at - v.s) / Math.max(o.v.speed, 0.5) < 10) return;
+        if (at < end + 10 || (at - v.s) / Math.max(o.v.speed, 0.5) < Math.max(10, (end - v.s) / 6 + 5)) return;
       }
     }
     for (const a of e.to.in) {
@@ -1662,7 +1708,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
         if (lead && lead.v.move?.to === r && a.len - lead.s < 40) return;
       }
     }
-    v.passing = { e, off: -(e.lanes[0] + r.lanes[0]), end };
+    v.passing = { e, off, end };
     r.passBy = v;
   }
   function endPass(v) {
@@ -1675,7 +1721,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // a lane-width shift over less than a car length. Stay on the approach
   // heading through the seam and steer into the new lane as on a lane change.
   function straightRun(v, c) {
-    if (!v.cruiser || c.len > 6 || c.curv < .16) return 0;
+    if (c.len > 6 || c.curv < .16) return 0;
     const a = v.edge, b = v.move.to;
     if (a.dx * b.dx + a.dz * b.dz < .99) return 0;
     const run = (c.x3 - c.x0) * a.dx + (c.z3 - c.z0) * a.dz;
@@ -1739,7 +1785,13 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     // Lamp: round something left standing in the lane (a car left in it, a stalled one) on a street with one lane each
     // way, over the centre line once nothing's coming the other way for the time it takes, as drivers do; and someone
     // coming the other way slows for one doing it in their lane
-    if (v.passing && (v.edge !== v.passing.e || v.conn || v.s > v.passing.end)) endPass(v);
+    if (v.passing) {
+      if (v.edge !== v.passing.e || v.conn) endPass(v);
+      else if (v.s > v.passing.end) {
+        v.passing.off = 0; // keep the oncoming lane reserved until our tail is back
+        if (Math.abs(v.dl) < .4) endPass(v);
+      }
+    }
     if (v.edge.passBy && v.lane === 0 && !v.conn) {
       const u = v.edge.passBy;
       if (!u.passing || u.passing.e.reverse !== v.edge) v.edge.passBy = null;
@@ -1748,10 +1800,19 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
         if (gap > -2 && gap < LOOKAHEAD) worst = Math.min(worst, brake(v, Math.max(0, gap - 2), 0));
       }
     }
-    const sg = (v.stillGap = stillGap(v, v.passing ? v.passing.off - v.dl : 0));
-    if (!v.passing && sg < 9 && v.speed < 0.5 && v.wait > 3 && !v.conn && !v.chase) startPass(v, sg);
+    // A bumper-to-bumper queue gap leaves no steering room to round
+    // a stalled car. Look for an opening on approach, or wait back.
+    const detour = !v.conn && !v.chase && !v.bus && e.reverse && !e.divided;
+    let sg = stillGap(v, v.passing ? v.passing.off - v.dl : 0, !!v.passing);
+    if (detour && !v.passing && e.lanes.length === 1 && !v.panic && !v.commit && clock >= v.pullUntil
+      && sg <= v.gap && sg >= 4.5 && sg < 17 && v.speed < 8 && (!v.big && !v.tail || v.wait > 3)) {
+      startPass(v, sg);
+      if (v.passing) sg = stillGap(v, v.passing.off - v.dl, true);
+    }
+    v.stillGap = sg;
+    if (v.passing) cap = Math.min(cap, 6.5);
     if (sg < LOOKAHEAD) {
-      worst = Math.min(worst, brake(v, sg, 0));
+      worst = Math.min(worst, brake(v, sg, 0, detour && !v.passing ? 6 : v.driver.s0));
       if (sg < v.gap) {
         v.gap = sg;
         v.leaderSpeed = 0;
@@ -2032,6 +2093,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     }
     v.conn = null;
     v.commit = null;
+    v.stoppedAt = v.rtorAt = null;
+    v.laneSignal = 0;
     v.move = chooseMove(v, false);
   }
 
@@ -2045,7 +2108,11 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       changeLanes(v);
       if (v.chase) v.sirenOffset = passYieldingCar(v);
     }
+    const lastAcc = v.acc;
     accelerate(v);
+    // Roll on the throttle as a queue moves off. Never delay a brake
+    // request, an evasive move or an emergency vehicle.
+    if (v.acc > 0 && !v.panic && !v.isPolice && !v.chase) v.acc = Math.min(v.acc, Math.max(0, lastAcc) + 5 * dt);
     if (v.chase || clock < v.holdUntil) {
       // Wait for the front wheels to unwind before accelerating out
       // of a turn. The lane connector can end well before they do.
@@ -2094,7 +2161,9 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     const wheelbase = 2 * v.axle;
     const c = v.conn ? v.cs : v.s;
     // the bend a moment ahead, as the wheel takes a while to turn: its curvature (to the left) over 2 m
-    const ahead = v.cruiser ? .24 * v.speed : v.axle + .5 * v.speed;
+    // Preview by steering time. Adding half a wheelbase here made a car
+    // turn before the corner and then countersteer across the exit lane.
+    const ahead = (v.cruiser ? .24 : .33) * v.speed;
     previewPoint(v, c + ahead, bendA);
     previewPoint(v, c + ahead + 2, bendB);
     let bend = Math.atan2(bendB.dx, bendB.dz) - Math.atan2(bendA.dx, bendA.dz);
@@ -2105,7 +2174,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     const want = Math.atan((wheelbase * bend) / 2) + v.nose + Math.atan(((panic ? 3 : 1.2) * off) / (1 + v.speed));
     const lateral = panic ? v.driver.grip : 1.3 * v.driver.aLat; // the sideways acceleration it steers up to
     const most = Math.min(v.driver.lock, Math.atan((lateral * wheelbase) / Math.max(v.speed * v.speed, 1e-3)));
-    const rate = (v.cruiser ? 1.25 : v.driver.steerRate * (panic ? 3.5 : clamp(8 / Math.max(v.speed, 1), 1, 3))) * dt;
+    const rate = (v.cruiser ? 1.25 : v.driver.steerRate * (panic ? 3.5 : clamp(16 / Math.max(v.speed, 1), 1, 3.6))) * dt;
     v.delta += clamp(clamp(want, -most, most) - v.delta, -rate, rate);
     const slide = v.driver.grip / Math.max(v.speed, 0.1);
     v.yawRate = clamp((v.speed * Math.tan(v.delta)) / wheelbase, -slide, slide);
@@ -2278,13 +2347,14 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     v.steer = v.delta;
 
     const turn = v.move.turn;
+    if (v.laneSignal && (v.conn || v.laneSignal * v.dl >= -.3)) v.laneSignal = 0;
     if (v.evade) v.blink = 0; // no time to signal a swerve
     else if (clock < v.pullUntil) v.blink = v.dl < v.pullOff - .16 ? 1 : 0;
     else if (clock < (v.parkSignalUntil || 0)) v.blink = v.parkSignal; // (Lamp: pulling out of a parking spot, or about to pull in: parked-life.js)
     else if (v.centre) v.blink = -1; // (Lamp: moving over into the centre turn lane, and waiting there, to turn left)
     else if (v.passing) v.blink = Math.abs(v.dl - v.passing.off) < 0.6 ? 0 : v.dl > v.passing.off ? -1 : 1; // (Lamp: out round, and back)
-    // Returning from a courtesy move within the lane isn't a left turn.
-    else if (!v.hornReply?.yielded && Math.abs(v.dl) > 0.3 && Math.abs(v.dlv) > 0.05) v.blink = v.dl > 0 ? -1 : 1;
+    // Signal the intended manoeuvre, never a small steering correction.
+    else if (v.laneSignal) v.blink = v.laneSignal;
     else if (turn !== 'S' && (v.conn || v.edge.len - v.s < 35)) v.blink = turn === 'R' ? 1 : -1;
     else v.blink = 0;
 
@@ -2695,6 +2765,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     v.yielding = false;
     v.wait = 0;
     v.speed = v.v0 * 0.5;
+    v.stoppedAt = v.rtorAt = null;
+    v.laneSignal = v.nextOvertake = 0;
     v.pullUntil = v.pullOff = 0;
     v.sirenOffset = 0;
     v.sirenStop = null;
