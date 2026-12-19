@@ -1532,6 +1532,7 @@ class PersonRig {
     this.landVel = 0;
     this.landRoll = 0; // forefoot-to-heel cushion roll on standing/walking landings
     this.headTurn = 0; // the head leads into turns
+    this.crossingLook = 0;
     this.bank = 0; // lean into the turn (rad, + to the right)
     this.lean = 0; // standing weight: +1 on the left leg .. -1 on the right
     this.leanTarget = 0;
@@ -2899,7 +2900,7 @@ class PersonRig {
       .multiply(qX(_q, chestLean + breathe + (pet ? (pet.target ? .93 : .75)*pet.kneel - .38*pet.brace : 0)))
       .multiply(qZ(_q, -0.8 * this.pelvisRoll));
     this.writeBone(BONE.CHEST, _qChest, this.jointFrom(BONE.PELVIS, BONE.CHEST, _qPelvis, _pelvis, _chest));
-    const look = this.portraitPose ? 0 : Math.sin(this.time * 0.37 + this.seed) * 0.22 * idle * idle;
+    const look = this.portraitPose ? 0 : (Math.sin(this.time * 0.37 + this.seed) * 0.22 + this.crossingLook) * idle * idle;
     const headPitch = 0.015 * idle - 0.02 * run * (1 - this.back) - 0.16 * prepSquat - 0.04 * airB * clamp01(vyNorm) - 0.38 * landNorm;
     qY(_qa, yaw + this.headTurn + look + this.smile*this.glanceYaw)
       .multiply(qX(_q, headPitch + this.smile*.24 + (pet ? .22 + .17*pet.brace + (pet.target ? .31*pet.pat : 0) : 0)));

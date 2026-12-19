@@ -143,6 +143,28 @@ function createTrailRides() {
       r.s = Math.max(0, Math.min(r.way.len, r.s));
     }
   }
+  // When somebody walks across the path, aim to arrive just after they
+  // clear it. Work in the rider's frame, including diagonal crossings.
+  function crossingLimit(speed, ahead, side, along, across) {
+    const rate = Math.abs(across);
+    if (rate <= .45 || rate <= Math.abs(along) * .7) return Infinity;
+    const progress = side * Math.sign(across);
+    const enter = (-1.25 - progress) / rate, clear = (1.25 - progress) / rate;
+    const closing = speed - along;
+    if (clear <= 0 || enter >= 2.6 || closing * Math.max(0, enter) >= ahead + 1.6) return Infinity;
+    // A runner drawing level and cutting across needs space by the time
+    // they enter the rider's line, even when both have the same pace.
+    if (ahead < 1.9 && along > 0) {
+      const time = Math.max(.25, enter);
+      return 2 * (ahead - 1.9 - closing * time) / (time * time);
+    }
+    // Brake evenly over the available time. If that would bring the
+    // rider to a stop sooner, use the full stopping distance instead.
+    const time = clear + .25, room = Math.max(.1, ahead - 1.9);
+    return closing * time > 2 * room ? -closing * closing / (2 * room)
+      : 2 * (room - closing * time) / (time * time);
+  }
+
   // The trail's etiquette, as on the real one: keep right (0.75 m right of its middle, a quarter of its width); come up
   // on someone slower going the same way (a rider, a runner, a walker, the player) and pass them on the left, ringing
   // once first, only when nobody's coming the other way within 35 m, and back right once they're 4 m behind; otherwise
@@ -156,14 +178,27 @@ function createTrailRides() {
     let want = v.riderOff ? 0 : street ? bikewayLimit(r, clock) : r.cruise, lane = 0.75;
     const hx = Math.sin(v.yaw), hz = Math.cos(v.yaw);
     let lead = null, leadAhead = Infinity, leadSpeed = 0, oncoming = Infinity, foot = false, passed = -Infinity, block = Infinity;
+    let crossingAcc = Infinity;
     for (const u of users) {
       if (u.key === v) continue;
-      const dx = u.x - v.x, dz = u.z - v.z;
+      // The list refreshes every third tick. Advance walkers between
+      // samples so the predicted time to clear falls steadily at low FPS.
+      const age = u.foot ? Math.max(0, Math.min(.15, clock - (u.at ?? clock))) : 0;
+      const dx = u.x + age * u.vx - v.x, dz = u.z + age * u.vz - v.z;
       if (dx > 45 || dx < -45 || dz > 45 || dz < -45) continue;
       const ahead = dx * hx + dz * hz, side = dx * hz - dz * hx; // (side: to the left of the rider's line)
-      if (ahead < -6 || ahead > 45 || Math.abs(side) > 3.2) continue;
-      if (u.key === r.passing) passed = ahead;
+      if (ahead < -6 || ahead > 45) continue;
       const along = u.vx * hx + u.vz * hz;
+      if (u.foot && ahead < 24 && (ahead > 0 || (ahead > -.5 && along >= v.speed))) {
+        const limit = crossingLimit(v.speed, ahead, side, along, u.vx * hz - u.vz * hx);
+        if (limit < Infinity) {
+          crossingAcc = Math.min(crossingAcc, limit);
+          oncoming = Math.min(oncoming, ahead); // stay right while they cross
+          continue;
+        }
+      }
+      if (Math.abs(side) > 3.2) continue;
+      if (u.key === r.passing) passed = ahead;
       if (u.foot && ahead > -2 && ahead < 10) foot = true;
       // right in its path, close: brakes, whatever else (never into anyone)
       if (ahead > 0 && Math.abs(side) < 0.9 && ahead < block) block = ahead;
@@ -193,6 +228,7 @@ function createTrailRides() {
     if (stopping) want = 0;
     r.lane += (lane - r.lane) * Math.min(1, dt * 1.2);
     v.acc = Math.max(v.riderOff || stopping ? -6 : -4, Math.min(1.5, (want - v.speed) * (stopping || (street && want < v.speed) ? 3 : 0.8)));
+    v.acc = Math.min(v.acc, Math.max(-6, crossingAcc));
     v.speed = Math.max(0, v.speed + v.acc * dt);
     r.s += v.speed * dt * r.dir;
     if (r.s > r.way.len || r.s < 0) carryOn(r);

@@ -287,7 +287,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       evade: 0, evadeSide: 0, alarm: 0, panic: false, panicAcc: 0, lastDanger: -Infinity, warning: false, shaken: 0, reaction: 0.6 + Math.random() * 0.4, bold: Math.random() < 1 / 7,
       x: 0, z: 0, prevX: 0, prevZ: 0, tx: 0, tz: 1, nose: 0, yaw: 0, yawRate: 0, steer: 0, delta: 0,
       pitch: 0, roll: 0, pitchVel: 0, rollVel: 0, vx: 0, vz: 0, yawOffset: 0, yawVel: 0, impactTime: 0,
-      pAhead: Infinity, pRight: 0, pSpeed: 0, wheelSpin: Math.random() * Math.PI * 2
+      pAhead: Infinity, pRight: 0, pSpeed: 0, crossingGap: Infinity, wheelSpin: Math.random() * Math.PI * 2
     };
   }
 
@@ -909,7 +909,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
 
   // Where the player is relative to v: metres ahead, metres to the right, and how fast it moves v's way
   function relateToPlayer(v) {
-    v.pAhead = Infinity;
+    v.pAhead = v.crossingGap = Infinity;
     if (!player.active) return;
     const dx = player.x - v.x;
     const dz = player.z - v.z;
@@ -920,6 +920,24 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     v.pAhead = dx * fx + dz * fz;
     v.pRight = dz * fx - dx * fz;
     v.pSpeed = Math.max(0, player.vx * fx + player.vz * fz);
+    if (v.pAhead <= 0 || v.pAhead > LOOKAHEAD || v.chase) return;
+    if (player.mode !== 'person' && player.mode !== 'cyclist' && player.mode !== 'dog') return;
+
+    // A person in the lane, or moving into it while we'd be passing. Allow
+    // for the length of a bicycle crossing sideways. Keep the emergency
+    // response for someone riding straight at us.
+    const across = player.vz * fx - player.vx * fz;
+    const along = player.vx * fx + player.vz * fz;
+    if (along < -1 && -along > Math.abs(across)) return;
+    const side = Math.abs(player.fz * fx - player.fx * fz);
+    const reach = player.halfW + (player.halfL - player.halfW) * side;
+    const outside = Math.abs(v.pRight) - v.halfWidth - reach - .6;
+    if (outside > 0) {
+      if (v.pRight * across >= 0 || outside > 3 * Math.abs(across)) return;
+      const entry = outside / Math.abs(across);
+      if ((v.speed - along) * entry > v.pAhead + v.half + player.halfL) return;
+    }
+    v.crossingGap = Math.max(.01, v.pAhead - v.half - player.halfL);
   }
 
   // Lamp: other things standing in the road that traffic must not drive through (main.js, setStillBodies, each frame):
@@ -1005,20 +1023,52 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // in the centre lane (moved most of the way over), as a following car sees it
   const inCentre = (o) => o.centre && o.dl < -1;
 
+  // Curb riders ease into the bike lane and back out over 8 m at either end.
+  // Use the same path for passing decisions and for placing the rider.
+  const BIKE_TAPER = 8;
+  function riderOffset(v) {
+    const e = v.edge;
+    if (v.conn || !(e.bikeR > 0) || v.lane !== e.lanes.length - 1) return CURB_OFFSET;
+    const want = e.half - (e.parkR || 0) - (e.bk & 512 ? .75 : .85) - e.lanes[v.lane];
+    const t = clamp(Math.min(v.s, e.len - v.s) / BIKE_TAPER, 0, 1);
+    return CURB_OFFSET + (want - CURB_OFFSET) * t;
+  }
+
+  // Most curb riders share a traffic lane. Wait behind them or change lanes
+  // normally. A marked bike lane can have room for both, until it tapers.
+  function roomBesideRider(v, other) {
+    const e = v.edge;
+    if (other.edge !== e || v.conn || other.conn) return false;
+    const bike = v.curb ? v : other, car = v.curb ? other : v;
+    const changing = car.lane !== bike.lane && straddle(car);
+    const offset = changing ? e.lanes[car.lane] - e.lanes[bike.lane] + car.dl : car.dl;
+    if (riderOffset(bike) + bike.dl - offset < car.halfWidth + bike.halfWidth + .9) return false;
+    if (changing) return true;
+    // Leave room to merge at the taper. Both participants need the same
+    // clearance check even after the front of the car has drawn level.
+    const remaining = e.len - BIKE_TAPER - bike.s;
+    if (remaining <= 0) return false;
+    if (v.curb && remaining > bike.speed * 2) return true;
+    const needed = bike.s - car.s + bike.half + car.half + (car.tail || 0) + Math.max(2, bike.speed * .75);
+    // On a long clear stretch allow the driver to build up passing speed.
+    const gain = car.speed - bike.speed;
+    const pickup = remaining > bike.speed * 6 ? clamp(vWant(car) - car.speed, 0, car.driver.a) : 0;
+    return remaining * (gain + pickup) > bike.speed * needed;
+  }
+
   // First vehicle ahead of position s in a lane list
   function ahead(list, s, v) {
-    // (a car passes a bicycle or scooter at the curb rather than queueing behind it)
-    // (and, Lamp, a car pulled well over to the curb for a siren, or the corridor's cruiser parked there)
     if (!list) return null;
     // (Lamp: and one waiting in the centre turn lane is passed on its right; one there queues only behind the others
     // there)
     for (const o of list) {
-      if (o.s <= s || o.v === v || (!v.curb && o.v.curb)) continue;
+      if (o.s <= s || o.v === v) continue;
+      if (!!v.curb !== !!o.v.curb && roomBesideRider(v, o.v)) continue;
       // Use the actual lateral clearance, not just a promise to pull over.
       // Keep looking past a yielding driver for the next car in the queue.
       const sharing = (v.chase && o.v.pullUntil > clock || o.v.chase && v.pullUntil > clock)
         && o.v.edge === v.edge && o.v.lane === v.lane;
-      if (!v.curb && (sharing ? Math.abs(o.v.dl - v.dl) > v.halfWidth + o.v.halfWidth + .2
+      if (!v.curb && !o.v.curb && (sharing ? Math.abs(o.v.dl - v.dl) > v.halfWidth + o.v.halfWidth + .2
         : o.v.dl > v.halfWidth + o.v.halfWidth + .1)) continue;
       if (v.centre ? o.v.centre || o.s < s + 2 * v.half + 1 : !inCentre(o.v)) return o;
     }
@@ -1538,7 +1588,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // pulling out of an intersection or dodging the player, nor in the last 12 m before the next.
   function changeLanes(v) {
     const e = v.edge;
-    if (v.conn || v.commit || v.panic || clock < v.pullUntil) return;
+    if (v.conn || v.commit || v.panic || v.crossingGap < Infinity || clock < v.pullUntil) return;
+    if (v.curb && v.move.out[v.lane] >= 0 && !(v.stillGap < 12)) return;
     if (Math.abs(v.dl) > 0.5 || v.s < v.half + (v.tail || 0) || e.len - v.s - v.half < 12) return;
     let target = -1;
     if (v.move.out[v.lane] < 0) {
@@ -1819,7 +1870,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       }
     }
     // (a player alongside, not yet clear ahead, isn't one to follow; nor is one it is swerving round: dodge brakes then)
-    const pg = v.panic && v.evadeSide ? Infinity : playerGap(v, 0);
+    const pg = v.crossingGap < Infinity ? v.crossingGap : v.panic && v.evadeSide ? Infinity : playerGap(v, 0);
     if (pg > 0 && pg < LOOKAHEAD) {
       worst = Math.min(worst, brake(v, pg, v.pSpeed));
       if (pg < v.gap) {
@@ -1857,7 +1908,9 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     // swerve would turn it across the lane as the driver pulled over.
     const following = (v.chase || clock < v.holdUntil) && driver === player && v.pAhead > 0
       && (player.fx * v.tx + player.fz * v.tz > .5 || Math.hypot(player.vx, player.vz) < 1);
-    if (!player.active || following || v.impactTime > 0 || clock < v.shaken) {
+    // Give a crossing person a predictable stop. Swerving around them
+    // can put the car directly in their path as they clear the lane.
+    if (!player.active || following || v.crossingGap < Infinity || v.impactTime > 0 || clock < v.shaken) {
       calm(v);
       return;
     }
@@ -2229,15 +2282,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     pathPoint(v, v.conn ? v.cs : v.s, at);
     v.tx = at.dx;
     v.tz = at.dz;
-    let dl = v.curb ? v.dl + CURB_OFFSET : v.dl;
-    // Lamp: a bicycle or scooter in the outermost lane of a street with a bike lane rides in the bike lane (the right
-    // half of a two-way one), easing over from the curb side of the lane in the first and last 8 m of the street
-    const e = v.edge;
-    if (v.curb && !v.conn && e.bikeR > 0 && v.lane === e.lanes.length - 1) {
-      const want = e.half - (e.parkR || 0) - (e.bk & 512 ? 0.75 : 0.85) - e.lanes[v.lane];
-      const t = Math.max(0, Math.min(1, v.s / 8, (e.len - v.s) / 8));
-      dl += (want - CURB_OFFSET) * t;
-    }
+    const dl = v.curb ? v.dl + riderOffset(v) : v.dl;
     v.x = at.x - at.dz * dl;
     v.z = at.z + at.dx * dl;
     const nose = Math.atan2(at.dx, at.dz) - v.yaw;
@@ -4953,7 +4998,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   function addTrailUser(key, vx, vz, foot) {
     const i = trailUsers.length;
     const u = userPool[i] || (userPool[i] = {});
-    u.key = key; u.x = key.x; u.z = key.z; u.vx = vx; u.vz = vz; u.foot = foot;
+    u.key = key; u.x = key.x; u.z = key.z; u.vx = vx; u.vz = vz; u.foot = foot; u.at = clock;
     trailUsers.push(u);
   }
   function nearBikewayRider(p) {
@@ -4969,7 +5014,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     }
     if (!trailUsers.length) return;
     if (player.active && player.mode !== 'helicopter' && player.mode !== 'kayak') {
-      addTrailUser(player, player.vx, player.vz, player.mode === 'person');
+      addTrailUser(player, player.vx, player.vz, player.mode === 'person' || player.mode === 'dog');
     }
     // People crossing the protected lane and turning drivers are not on a trail.
     if (protectedRiders.length) for (const c of vehicles) {

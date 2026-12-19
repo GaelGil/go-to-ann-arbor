@@ -736,7 +736,8 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
     const ahead = p.dir > 0 ? p.len - p.t : p.t;
     const dodging = p.dodge !== 0 || p.dodgeTarget !== 0;
     const normalSpeed = dodging || p.pause > 0 || p.conversation || p.waiting ? 0 : p.speed;
-    const normalRoom = p.node && curbProgress(p) <= KERB + 1e-6 && !mayCross(p) ? Math.max(0, KERB - curbProgress(p)) : ahead;
+    const normalRoom = p.node && curbProgress(p) <= KERB + 1e-6 && (playerComing(p) || !mayCross(p))
+      ? Math.max(0, KERB - curbProgress(p)) : ahead;
     const avoiding = clock < p.avoidUntil;
     const escapeAhead = Math.max(0, Math.min(ahead, (p.avoidT - p.t) * p.dir));
     const contact = playerContactTime(p, p.dir * normalSpeed, normalRoom, false);
@@ -1283,10 +1284,11 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
         if (!walk) p.walkAt = -1;
         else if (p.walkAt < 0) p.walkAt = clock + p.walkDelay;
         if (!p.waiting) p.waitSince = clock;
-        // React to WALK independently of the queue or vehicles still clearing the crossing.
-        canCross = walk && (avoiding || clock >= p.walkAt) && mayCross(p) && !playerComing(p);
-        // (Lamp: or not on the WALK, when nothing's coming: traffic.js mayJaywalk)
-        if (!canCross && !walk && !avoiding && s >= KERB - 0.05 && mayJaywalk(p, clock - p.waitSince)) canCross = true;
+        // Check the player's car or bike before mayJaywalk signals to
+        // followers at this curb that someone has stepped off.
+        canCross = !playerComing(p) && (walk
+          ? (avoiding || clock >= p.walkAt) && mayCross(p)
+          : !avoiding && s >= KERB - 0.05 && mayJaywalk(p, clock - p.waitSince));
       }
       room = s <= KERB + 1e-6 && !canCross ? Math.max(0, KERB - s) : Infinity;
       for (const q of p.node.curb) {
@@ -1635,6 +1637,10 @@ function createPedestrianSystem(network, { player, nearEdges, nearSignals, mayCr
     const hold = LIFE.rain && p.umbrella && p.speed < 2.4 && !diving && distSq < UMBRELLA_RANGE * UMBRELLA_RANGE ? 1 : 0;
     p.hold = clamp(p.hold + clamp(hold - p.hold, -dt * 2, dt * 2), 0, 1);
     p.rig.hold = p.hold;
+    // Look up the street toward the approaching car, then ease back to
+    // facing the crossing as it clears. Leave the walking line alone.
+    const look = p.waiting && p.node && playerComing(p) ? Math.sign(player.vz * fx - player.vx * fz) * .85 : 0;
+    p.rig.crossingLook += (look - p.rig.crossingLook) * Math.min(1, dt * 5);
     // The trail's short lead goes in the right hand, except when
     // the walker already has an umbrella in it.
     const right = p.trail && p.route?.b2b && !(LIFE.rain && p.umbrella);
