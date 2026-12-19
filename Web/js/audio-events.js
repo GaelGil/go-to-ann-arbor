@@ -232,6 +232,36 @@ function bmxTyre(ctx) {
   }, .42);
 }
 
+// A short pressure wave under the crumple. The sharp initial drop gives way
+// to a noisy low rumble, with a second partial for small speakers. One mono
+// buffer, built only on the first heavy impact, even after idle warm-up.
+function crashPressure(ctx) {
+  const rate = Math.min(24000, ctx.sampleRate), random = randomSource(831);
+  const k = 1 - Math.exp(-TAU * 105 / rate);
+  let rumble = 0;
+  return makeBuffer(ctx, 0.66, (t) => {
+    rumble += (random() * 2 - 1 - rumble) * k;
+    const phase = TAU * (36 * t + 2.85 * (1 - Math.exp(-24 * t)));
+    const front = Math.sin(phase) + 0.32 * Math.sin(phase * 2.04);
+    return front * Math.exp(-t * 12) + 4.8 * rumble * Math.exp(-t * 7.2);
+  }, 0.82, rate);
+}
+
+// Soft knee on the combined impact, ahead of the city's master compressor.
+let crashCurve;
+function limitCrash(ctx) {
+  const node = ctx.createWaveShaper();
+  if (!crashCurve) {
+    crashCurve = new Float32Array(1025);
+    for (let i = 0; i < crashCurve.length; i++) {
+      const x = i / 512 - 1;
+      crashCurve[i] = Math.abs(x) < 0.32 ? x : Math.sign(x) * (0.32 + 0.52 * Math.tanh((Math.abs(x) - 0.32) / 0.52));
+    }
+  }
+  node.curve = crashCurve;
+  return node;
+}
+
 function crashMetal(ctx, seed) {
   const random = randomSource(seed);
   const creases = Array.from({ length: 10 }, () => ({
@@ -901,6 +931,7 @@ export function createEventResources(ctx, resources) {
   lazy(out, 'trainHorn', () => trainHorn(ctx));
   lazy(out, 'bmxTyre', () => bmxTyre(ctx));
   lazy(out.crashes, 'body', () => Array.from({ length: 3 }, (_, i) => crashBody(ctx, i + 301)));
+  lazy(out.crashes, 'pressure', () => crashPressure(ctx));
   lazy(out.crashes, 'metal', () => Array.from({ length: 3 }, (_, i) => crashMetal(ctx, i + 401)));
   lazy(out.crashes, 'debris', () => Array.from({ length: 3 }, (_, i) => crashDebris(ctx, i + 501)));
   lazy(out, 'splashes', () => Array.from({ length: 4 }, (_, i) => splash(ctx, i + 701)));
@@ -967,14 +998,17 @@ export function playEvent(ctx, resources, kind, output, options = {}) {
   const random = randomSource(options.seed);
   const start = Math.max(ctx.currentTime, finite(options.when, ctx.currentTime));
   const intensity = clamp(finite(options.intensity, 1));
-  const levels = { pop: 0.5, footstep: 0.22, talk: 0.065, shout: 0.2, horn: 0.23, trainhorn: 0.5, signal: 0.13, crash: 0.35, splash: 0.5, paddle: 0.42, plunge: 0.9, door: 0.45, buschime: 0.22, thud: 0.5,
+  const levels = { pop: 0.5, footstep: 0.22, talk: 0.065, shout: 0.2, horn: 0.23, trainhorn: 0.5, signal: 0.13, crash: 0.35, splash: 0.5, paddle: 0.42, plunge: 0.9, door: 0.45, buschime: 0.22, thud: 0.5, slam: 0.52,
     chatter: 0.22, quack: 0.3, honk: 0.4, hiss: 0.22, wingbeat: 0.3, hawk: 0.32, clang: 0.55, creak: 0.3, whup: 0.6, flick: 0.42, backup: 0.5, snort: 0.4,
     coo: 0.22, caw: 0.36, chirp: 0.16, scrape: 0.42, arc: 0.6, vent: 0.38, fence: 0.5, meter: 0.5, bikeLock: .41,
     bark: .46, whistle: .18, praise: .13, bounce: .26, toss: .12, catch: .18 };
   if (!Object.hasOwn(levels, kind) || intensity === 0) return { endTime: start, dispose() {} };
   const gain = ctx.createGain();
-  gain.gain.value = intensity * levels[kind];
-  gain.connect(output);
+  const heavy = kind === 'crash' ? clamp(options.heavy) : 0;
+  const limiter = heavy ? limitCrash(ctx) : null;
+  gain.gain.value = intensity * (levels[kind] + 0.08 * heavy);
+  if (limiter) gain.connect(limiter).connect(output);
+  else gain.connect(output);
   const sources = new Map();
   let disposed = false;
   const release = (source) => {
@@ -987,6 +1021,7 @@ export function playEvent(ctx, resources, kind, output, options = {}) {
     if (!sources.size) {
       disposed = true;
       gain.disconnect();
+      limiter?.disconnect();
     }
   };
   const event = {
@@ -1004,14 +1039,17 @@ export function playEvent(ctx, resources, kind, output, options = {}) {
       if (!fade) for (const source of sources.keys()) release(source);
     }
   };
-  const play = (buffer, when, rate = 1, volume = 1) => {
+  const play = (buffer, when, rate = 1, volume = 1, pan = 0) => {
     const source = ctx.createBufferSource();
     const envelope = ctx.createGain();
     source.buffer = buffer;
     source.playbackRate.value = rate;
     envelope.gain.value = volume;
-    source.connect(envelope).connect(gain);
-    sources.set(source, envelope);
+    source.connect(envelope);
+    const last = pan ? ctx.createStereoPanner() : envelope;
+    if (pan) { last.pan.value = pan; envelope.connect(last); }
+    last.connect(gain);
+    sources.set(source, last);
     source.onended = () => release(source);
     const end = when + buffer.duration / rate;
     event.endTime = Math.max(event.endTime, end);
@@ -1058,10 +1096,21 @@ export function playEvent(ctx, resources, kind, output, options = {}) {
     const variant = Math.floor(random() * resources.crashes.body.length);
     const rate = (1.16 - severity * 0.24) * (0.96 + random() * 0.08);
     play(resources.crashes.body[variant], start, rate, 0.9 + severity * 0.1);
-    play(resources.crashes.metal[variant], start + 0.003, rate, 0.04 + severity ** 1.4 * 0.56);
+    play(resources.crashes.metal[variant], start + 0.003, rate, 0.04 + severity ** 1.4 * 0.56 + 0.49 * heavy);
     if (severity > 0.6) {
-      play(resources.crashes.debris[variant], start + 0.012, rate, (severity - 0.6) / 0.4 * 0.24);
+      const scatter = (severity - 0.6) / 0.4 * 0.24 + 0.45 * heavy;
+      play(resources.crashes.debris[variant], start + 0.012, rate, scatter, -0.53 * heavy);
     }
+    if (heavy) {
+      play(resources.crashes.pressure, start, rate, 0.91 * heavy);
+      play(resources.crashes.debris[(variant + 1) % 3], start + 0.115, rate * 0.71, 0.51 * heavy, 0.64 * heavy);
+    }
+  } else if (kind === 'slam') {
+    const variant = Math.floor(random() * resources.crashes.body.length);
+    const rate = 0.62 + random() * 0.18;
+    play(resources.crashes.body[variant], start, rate, 1);
+    play(resources.crashes.metal[variant], start + 0.01, rate, 0.26);
+    play(resources.crashes.pressure, start, rate * 1.25, 0.5);
   } else if (kind === 'splash') {
     play(resources.splashes[Math.floor(random() * resources.splashes.length)], start, 0.9 + random() * 0.2);
   } else if (kind === 'paddle') {

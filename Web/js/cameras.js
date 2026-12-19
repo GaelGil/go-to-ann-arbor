@@ -1585,20 +1585,37 @@ class CameraSystem {
     const visor = cm.viewInside && entity.bike && (!entity.quiet || entity.bmx) && !this._back;
     // Wait for the dog to turn before narrowing the lens on the squirrel.
     const focus = entity.type === 'dog' && !reducedMotion?.matches ? entity.nose?.watch || 0 : 0;
-    const extra = focus ? -(follow ? 29 : 38)*focus*focus
+    // An impact has its own clock. During hit-stop the city clock stands still
+    // while the camera continues to move. Keep the lens on the normal speed
+    // curve, briefly squeezing at contact and widening as the cars separate.
+    const canFeel = !reducedMotion?.matches && (follow || this.activePresetId === 'pov') && riding;
+    if (!canFeel) this._impact = 0;
+    else if (cm.jolt > 1) {
+      this._impact = Math.min(1, (cm.jolt - 1) / 3);
+      this._impactAge = this._releaseAge = 0;
+    } else if (this._impact) {
+      this._impactAge += dt;
+      if (!cm.hitStop) this._releaseAge += dt;
+      if (this._impactAge >= 0.55) this._impact = 0;
+    }
+    const age = this._impactAge || 0, release = this._releaseAge || 0;
+    const weight = Math.sqrt(this._impact || 0);
+    const punch = weight * (cm.hitStop ? -1.8
+      : 5.8 * THREE.MathUtils.smoothstep(release, 0, 0.07) * (1 - THREE.MathUtils.smoothstep(release, 0.07, 0.47)));
+    const extra = punch + (focus ? -(follow ? 29 : 38)*focus*focus
       : visor ? 11 + (reducedMotion?.matches ? 0 : clamp01((this.smoothedSpeed - 12) / 30) * 4 + (entity.nos?.on || 0) * 3)
-      : follow && riding ? SPEED_FOV * clamp01((this.smoothedSpeed - 8) / 22) + NOS_FOV * nos : 0;
+      : follow && riding ? SPEED_FOV * clamp01((this.smoothedSpeed - 8) / 22) + NOS_FOV * nos : 0);
     if (Math.abs(extra - (this.fovExtra || 0)) > 0.05 || (extra === 0 && this.fovExtra)) {
       this.fovExtra = extra;
       this.projectFov();
     }
-    this._shake = Math.max((this._shake || 0) * Math.exp(-dt * 10), cm.jolt || 0);
+    this._shake = Math.max((this._shake || 0) * Math.exp(-dt * 10), Math.min(1, cm.jolt || 0));
     cm.jolt = 0;
     // the turn it's making, eased (rad/s)
     const turn = this._lastHeading === undefined ? 0 : Math.atan2(Math.sin(entity.heading - this._lastHeading), Math.cos(entity.heading - this._lastHeading)) / Math.max(dt, 1e-3);
     this._lastHeading = entity.heading;
     this._turn = (this._turn || 0) + (turn - (this._turn || 0)) * (1 - Math.exp(-dt * 4));
-    if (reducedMotion?.matches || !(follow || this.activePresetId === 'pov') || !riding) { this._shake = 0; return; }
+    if (!canFeel) { this._shake = 0; return; }
     // Let the chase camera dip and recover with a fraction of the
     // suspension movement. The cockpit already rides the full motion.
     if (follow && entity.treeJolt > 0 && entity.chassisPivot) {
@@ -1614,9 +1631,16 @@ class CameraSystem {
       this.camera.position.y += (Math.sin(elapsed * 83 + 1.3) + Math.sin(elapsed * 127) * 0.5) * a;
       this.camera.position.z += (Math.sin(elapsed * 67 + 2.1) + Math.sin(elapsed * 109) * 0.5) * a;
     }
+    const kick = weight * (1 - age / 0.55) ** 2;
+    if (kick > 0) {
+      // One coherent displacement on top of the small road vibration.
+      this.camera.position.x += Math.sin(85 * age + 0.4) * 0.09 * kick;
+      this.camera.position.y += Math.cos(72 * age) * 0.12 * kick;
+      this.camera.position.z += Math.sin(97 * age) * 0.085 * kick;
+    }
     // (into the bend: rolling the way it turns; looking back, the other way)
     const lean = Math.max(-0.03, Math.min(0.03, this._turn * Math.min(v, 30) * 0.0011)) * (this._back ? -1 : 1);
-    const roll = lean + shake * 0.008 * Math.sin(elapsed * 59);
+    const roll = lean + shake * 0.008 * Math.sin(elapsed * 59) + kick * 0.041 * Math.cos(age * 32);
     if (Math.abs(roll) > 1e-4) this.camera.rotateZ(roll);
   }
 }

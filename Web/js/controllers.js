@@ -57,7 +57,7 @@ import { onAirfield, buildStairTruck, buildGroundVehicle, GROUND, GROUND_KINDS, 
 import { pierPush } from './river.js';
 import { pedalBoatGeometry } from './gallup-livery.js';
 import { FEEL, OPEN_BOATS, buildOpenBoat } from './player-boats.js';
-import { vehicleContact, resolveVehicleContact } from './vehicle-physics.js';
+import { vehicleContact, resolveVehicleContact, sweptVehicleContact, suspensionKick } from './vehicle-physics.js';
 import { STADIUM, stadiumTread, bowlSurface, carSurface, onStands, radiiAt } from './stadium-shape.js';
 import { hot, log, rumble } from '../lamp-game.js';
 import { createNosFlames } from './nos-flame.js';
@@ -477,6 +477,7 @@ const CAR_CORNERS = [[0, 0], [-0.8, 1.35], [0.8, 1.35], [-0.8, -1.35], [0.8, -1.
 // or skip it on the first query after rebuilding the cells.
 let colliderQuery = 0;
 const colliderKey = (ix, iz) => (ix + 4096) * 8192 + (iz + 4096);
+const colliderOrder = (a, b) => a._order - b._order;
 
 // Michigan Stadium's collider (landmarks.js), which keeps cars and people outside its wall but not the helicopter
 // (Lamp: not a landmark's own strips (keepsSurvey), whose middles can fall in the bowl's reach: Crisler Center's next
@@ -638,6 +639,8 @@ function createGoBluePlateTexture() {
   tex.anisotropy = 16;
   return tex;
 }
+
+const reducedMotion = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
 
 class ThirdPersonControllerManager {
   constructor(scene, colliders = []) {
@@ -2805,7 +2808,7 @@ class ThirdPersonControllerManager {
         }
       }
     }
-    if (ordered && out.length > 1) out.sort((a, b) => a._order - b._order);
+    if (ordered && out.length > 1) out.sort(colliderOrder);
     return out;
   }
 
@@ -2984,9 +2987,9 @@ class ThirdPersonControllerManager {
     const field = !heli && onAirfield(pos.x, pos.z);
     if (field) { const kept = (this._lastInTown ??= new Map()), key = entity || this.activeMode, last = kept.get(key); if (last) { last.x = pos.x; last.z = pos.z; } else kept.set(key, { x: pos.x, z: pos.z }); }
     if (!heli && getTownBoundsAtZ && !field) {
-      const shore = freeway ? { westX: -Infinity, eastX: Infinity } : getTownBoundsAtZ(pos.z);
-      const minShoreX = shore.westX + 8.0;
-      const maxShoreX = shore.eastX - 8.0;
+      const shore = getTownBoundsAtZ(pos.z);
+      const minShoreX = freeway ? -Infinity : shore.westX + 8;
+      const maxShoreX = freeway ? Infinity : shore.eastX - 8;
       if (pos.x < minShoreX) {
         pos.x = minShoreX;
         if (carEntity && carEntity.speed) carEntity.speed *= 0.4;
@@ -3007,7 +3010,7 @@ class ThirdPersonControllerManager {
       if (inTown(pos.x, pos.z)) { if (last) { last.x = pos.x; last.z = pos.z; } else kept.set(key, { x: pos.x, z: pos.z }); }
     }
 
-    const body = collisionBody(mode, radius, carEntity ? carEntity.heading : 0, 0, carEntity);
+    const body = collisionBody(mode, radius, carEntity ? carEntity.heading : 0, 0, carEntity, this._horizontalBody ??= {});
     const { sin: sinH, cos: cosH, extX, extZ } = body;
     const contact = this._buildingContact ??= { nx: 0, nz: 0, depth: 0 };
 
@@ -3042,8 +3045,9 @@ class ThirdPersonControllerManager {
       // a parked car is a body of its own: the two trade momentum, and it's shoved along and spun (parked-cars.js)
       if (carEntity && c.parked && this.parkedCars) {
         // (its box first: most of those gathered are metres away)
-        if (c.maxY > pos.y && c.minY < pos.y + body.top && pos.x + body.extX > c.minX && pos.x - body.extX < c.maxX
-          && pos.z + body.extZ > c.minZ && pos.z - body.extZ < c.maxZ) this.shoveParked(c.parked, pos, carEntity, entity, sinH, cosH);
+        const px = gathered?.stepX ?? pos.x, pz = gathered?.stepZ ?? pos.z;
+        if (c.maxY > pos.y && c.minY < pos.y + body.top && Math.max(pos.x, px) + body.extX > c.minX && Math.min(pos.x, px) - body.extX < c.maxX
+          && Math.max(pos.z, pz) + body.extZ > c.minZ && Math.min(pos.z, pz) - body.extZ < c.maxZ) this.shoveParked(c.parked, pos, carEntity, entity, sinH, cosH, px, pz);
         continue;
       }
       if (buildingContact(c, pos.x, pos.y, pos.z, body, contact)) {
@@ -3210,15 +3214,18 @@ class ThirdPersonControllerManager {
   }
 
   // What the player feels of a hit in their car (`dv` m/s of its speed taken by it): a rumble as hard as the hit, and
-  // a short shake of the follow view (cameras.js reads `jolt`, 0 to 1). A scrape along a wall gives many small ones a
+  // a short shake of the follow view (cameras.js reads `jolt`, 0 to 1, up to 4 for hard car hits). A scrape along a wall gives many small ones a
   // step apart: only a harder one than the last, or the next after a moment, is felt again
   feelHit(dv) {
     if (this.activeMode !== 'car' || !(dv > 1.2)) return;
     const s = Math.min(1, (dv - 1.2) / 11), now = performance.now();
-    if (now - (this._hitAt || 0) < 150 && s < (this._hitS || 0) * 1.5) return;
-    this._hitAt = now; this._hitS = s;
-    rumble(0, Math.min(1, 0.3 + s * 0.7), Math.min(1, 0.2 + s * 0.6), 0.12 + s * 0.28);
-    this.jolt = Math.max(this.jolt || 0, 0.15 + s * 0.85);
+    const heavy = Math.min(1, Math.max(0, (dv - 15) / 50)), strength = s + heavy * 3;
+    if (now - (this._hitAt || 0) < 150 && strength < (this._hitS || 0) * 1.5) return;
+    this._hitAt = now; this._hitS = strength;
+    const duration = heavy ? 0.45 + heavy * 0.3 : 0.12 + s * 0.28;
+    if (heavy) this._impactUntil = now + duration * 1000;
+    rumble(0, Math.min(1, 0.3 + s * 0.7), Math.min(1, 0.2 + s * 0.6 + 0.2 * heavy), duration);
+    this.jolt = Math.max(this.jolt || 0, 0.15 + s * 0.85 + heavy * 3);
   }
 
   // A shove from outside the car's own drive between one frame and the next (a car of traffic running into it,
@@ -3226,7 +3233,7 @@ class ThirdPersonControllerManager {
   feelShove(c) {
     const vx = Math.sin(c.heading) * c.speed + (c.vx || 0), vz = Math.cos(c.heading) * c.speed + (c.vz || 0);
     const f = this._felt ??= { at: -Infinity, x: 0, z: 0, vx: 0, vz: 0 }, now = performance.now();
-    if (now - f.at < 120 && Math.hypot(c.position.x - f.x, c.position.z - f.z) < 3) this.feelHit(Math.hypot(vx - f.vx, vz - f.vz));
+    if (now - f.at < 120 && Math.hypot(c.position.x - f.x, c.position.z - f.z) < 3) this.feelHit(Math.min(15, Math.hypot(vx - f.vx, vz - f.vz)));
     f.at = now; f.x = c.position.x; f.z = c.position.z;
     // (as the car's drive leaves it this frame, read at the start of the next: see the end of updateCar)
     f.pending = true;
@@ -3251,7 +3258,7 @@ class ThirdPersonControllerManager {
       }
     }
     this._feelClock = (this._feelClock || 0) - dt;
-    if (this._feelClock > 0) return;
+    if (this._feelClock > 0 || (this._impactUntil && performance.now() < this._impactUntil)) return;
     this._feelClock = 0.1;
     const v = Math.abs(e.speed), bike = e.type === 'cyclist' || e.bike;
     const s = Math.min(1, v / (bike ? 9 : 16));
@@ -3340,10 +3347,13 @@ class ThirdPersonControllerManager {
 
   // The hit point and change in normal speed determine a rollover.
   // Only feedback and suspension use the extra kick from a trunk.
-  carImpactKick(car, sin, cos, nx, nz, dv, hx, hz, tree = null) {
+  carImpactKick(car, sin, cos, nx, nz, dv, hx, hz, tree = null, carHit = false) {
     this.parkedCars?.looseSnow?.impact(car, dv, hx, hz);
     const trunk = tree && car === this.entities.car && !car.bike;
-    if (car === this.entities.car) this.feelHit(trunk ? treeStrike(car, tree, sin, cos, nx, nz, dv) : dv);
+    if (car === this.entities.car) {
+      const felt = trunk ? treeStrike(car, tree, sin, cos, nx, nz, dv) : dv;
+      this.feelHit(carHit ? felt : Math.min(15, felt));
+    }
     // a tree on its roof goes on as the car was going before the hit, up off it (holidays.js)
     if (car === this.entities.car && this.carLook?.deco === 1 && dv > TREE_OFF_DV && this.flyingTrees) {
       const pivot = car.chassisPivot || car.mesh;
@@ -3375,12 +3385,12 @@ class ThirdPersonControllerManager {
       const ld = (car.chassisPivot || car.mesh)?.getObjectByName('CarCargo')?.userData.load;
       if (ld) ld.jolt = Math.max(ld.jolt, dv);
     }
-    if (car === this.entities.car && !car.bike && !car.trailer && !car.rig && !car.machine && !car.tumble && dv > TUMBLE_DV * (car.tumbleK || 1)) this.startTumble(car, nx, nz, dv, hx, hz); // (no box for a semi, a rig with its trailer or a machine: car-tumble.js)
+    if (car === this.entities.car && !car.bike && !car.trailer && !car.rig && !car.machine && !car.tumble && dv > TUMBLE_DV * (car.tumbleK || 1)) this.startTumble(car, nx, nz, dv, hx, hz, carHit); // (no box for a semi, a rig with its trailer or a machine: car-tumble.js)
     if (trunk) return;
-    const kick = Math.min(12, dv);
+    const kick = carHit ? suspensionKick(dv) : Math.min(12, dv);
     car.pitchVel = (car.pitchVel || 0) + (sin * nx + cos * nz) * kick * 0.18;
     car.rollVel = (car.rollVel || 0) - (cos * nx - sin * nz) * kick * 0.24;
-    car.heaveVel = (car.heaveVel || 0) + Math.min(1.4, kick * 0.1);
+    car.heaveVel = (car.heaveVel || 0) + kick * 0.1;
   }
 
   // The player's car against a train's cars (railways.js): each is a long box nothing the car does can move, going
@@ -3417,9 +3427,88 @@ class ThirdPersonControllerManager {
     }
   }
 
+  // Only a direct hit pauses play. Consume real time so a slow frame doesn't
+  // stretch a short impact across a second frame.
+  stopOnImpact(closing) {
+    if (closing <= 42 || reducedMotion?.matches || this.hitCooldown > 0 || this.activeMode !== 'car') return;
+    this.hitStop = 0.025 + 0.025 * Math.min(1, (closing - 42) / 47.4);
+    this.hitCooldown = 0.8;
+  }
+
+  crashStep(dt, realDt) {
+    if (this.hitCooldown > 0) this.hitCooldown = Math.max(0, this.hitCooldown - realDt);
+    if (!this.hitStop) return dt;
+    if (reducedMotion?.matches || this.activeMode !== 'car') { this.hitStop = 0; return dt; }
+    const held = Math.min(realDt, this.hitStop);
+    this.hitStop -= held;
+    if (this.hitStop < 1e-7) this.hitStop = 0;
+    return realDt - held < 0.0001 ? 0 : Math.min(dt, Math.max(0.001, realDt - held));
+  }
+
+  // Traffic hands the struck vehicle to the same solver as a parked car.
+  // Return the temporary wreck for the scene's collider and cleanup lists.
+  hitTraffic(trafficSystem, v, pe, hit, dvPlayer, dvCar, body, closing) {
+    if (pe !== this.entities.car) return;
+    if (dvPlayer > TUMBLE_DV) this.feelHit(dvPlayer);
+    if (dvPlayer > TUMBLE_DV && !pe.tumble) this.startTumble(pe, hit.nx, hit.nz, dvPlayer, hit.x, hit.z, true);
+    // a tree on its roof goes on as the car was going before the hit, up off it
+    if (v.deco === 1 && dvCar > TREE_OFF_DV) {
+      const m = new THREE.Matrix4().compose(new THREE.Vector3(v.x, v._gy ?? groundHeight(v.x, v.z), v.z),
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(v.pitch || 0, v.yaw + (v.yawOffset || 0), v.roll || 0, 'YXZ')), new THREE.Vector3(1, 1, 1));
+      this.flyingTrees.throw(v.bodyType, m, body.vx + hit.nx * dvCar, 1.5 + dvCar * 0.12, body.vz + hit.nz * dvCar);
+      v.deco = 0;
+      log(`[crash] the tree flies off a ${v.bodyType}'s roof`);
+    }
+    // and a bike on its rack (car-bikes.js), thrown off the way the car's knocked, to lie there to be picked up
+    if (v.rack && v.bike && dvCar > BIKE_OFF_DV) {
+      const m = new THREE.Matrix4().compose(new THREE.Vector3(v.x, v._gy ?? groundHeight(v.x, v.z), v.z),
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(v.pitch || 0, v.yaw + (v.yawOffset || 0), v.roll || 0, 'YXZ')), new THREE.Vector3(1, 1, 1));
+      const b = bikeOnCar(v.bodyType, v.rack, m);
+      if (b && this.bikeRacks?.toss) {
+        this.bikeRacks.toss(b.x, b.y, b.z, b.yaw, v.bikeHex, body.vx + hit.nx * dvCar * 0.8, 1.2 + dvCar * 0.12, body.vz + hit.nz * dvCar * 0.8);
+        v.bike = false;
+        log(`[crash] the bike flies off a ${v.bodyType}'s rack`);
+      }
+    }
+    if (v.moto || v.riderRig) return;
+    // A heavy vehicle or a glancing hit can break a bumper without taking
+    // the other vehicle out of traffic. The hit still gets the initial burst.
+    const wreck = dvCar >= OTHER_TUMBLE_DV && !v.bus && !v.trailer && !v.held && !v.trap
+      ? this.wreckTraffic(trafficSystem, v, hit, dvCar, body) : null;
+    if (closing > 20) {
+      const color = wreck?.hex ?? (v.paint && (this._trafficPaint ??= new THREE.Color()).fromArray(v.paint).getHex());
+      this.smashCars(hit, pe.position.y + 0.58, closing, this.carLook?.hex, wreck, true, color);
+    }
+    return wreck;
+  }
+
+  wreckTraffic(trafficSystem, v, hit, dvCar, body) {
+    const taken = trafficSystem.takeCar(v.x, v.z, 0.6, null, v);
+    if (!taken) return;
+    const done = this.parkedCars.take(null, { kind: taken.kind, hex: taken.hex, style: taken.style, deco: v.deco ?? taken.deco, ...(taken.rack ? { rack: taken.rack, bikeHex: taken.bikeHex, bike: v.bike } : {}), x: taken.x, z: taken.z, yaw: taken.yaw, y: 0, lit: true });
+    const p = done?.collider?.parked;
+    if (!p) return;
+    p.vx = body.vx; p.vz = body.vz; p.w = body.angularVel;
+    this.parkedCars.tumble(p, -hit.nx, -hit.nz, dvCar, hit.x, hit.z, tumbleBody(this.carLook?.kind).b);
+    // a wreck stays while the player's about, not for good (cleared once they're well away, and not kept for the next play)
+    this.parkedCars.unsave(p);
+    log(`[crash] a ${taken.kind} in traffic wrecked at ${Math.round(dvCar * 2.237)} mph`);
+    return p;
+  }
+
+  // A player's hit or a second one down a row. The incoming velocity was saved
+  // before the solver divided the momentum. Loose panels carry some of it on.
+  smashCars(hit, y, closing, color, wreck, player = false, otherColor = wreck?.hex) {
+    if (!(closing > 20)) return;
+    this.wallDebris?.smashCar(hit.x, y, hit.z, hit.vx, hit.vz, -hit.nx, -hit.nz, closing, color, otherColor);
+    this.skidEffects?.crash(hit.x, y, hit.z, hit.vx, hit.vz, closing, wreck);
+    if (player) this.stopOnImpact(closing);
+  }
+
   // The player's car into a parked one: pushed apart by their weights, then the impulse at the touching faces shared
   // between them, so a heavy hit shunts it down the row and a corner clip spins both
-  shoveParked(p, pos, car, entity, sin, cos) {
+  shoveParked(p, pos, car, entity, sin, cos, px = car.prevX, pz = car.prevZ) {
+    if (p.gone || p.tumble?.clear > (car.tumble?.clear || 0) + tumbleBody(car.kind || this.carLook?.kind).size[1]) return;
     // (one in front of a snowplow's blade is shoved off along it, not crashed into: special-vehicles.js)
     if (car.special === 'snowplow' && bladeShove(car, p, this)) return;
     const a = this._shoveA ??= {}, b = this._shoveB ??= {}, hit = this._shoveHit ??= {};
@@ -3429,16 +3518,26 @@ class ThirdPersonControllerManager {
     const o = p.collider.obb;
     b.x = o.cx; b.z = o.cz; b.sin = o.sn; b.cos = o.cs; b.halfW = p.halfW; b.halfL = p.halfL; b.mass = p.mass;
     b.vx = p.vx; b.vz = p.vz; b.angularVel = p.w;
-    if (!vehicleContact(a, b, hit)) return;
+    const fast = (a.vx - b.vx) ** 2 + (a.vz - b.vz) ** 2 > 18 * 18;
+    a.prevX = px ?? a.x; a.prevZ = pz ?? a.z;
+    b.prevX = b.x; b.prevZ = b.z;
+    if (!(fast && sweptVehicleContact(a, b, hit)) && !vehicleContact(a, b, hit)) return;
     p.neutral = false; // (hit, it slides as one in park does)
     const share = p.mass / (mass + p.mass);
-    pos.x += hit.nx * hit.depth * share;
-    pos.z += hit.nz * hit.depth * share;
+    pos.x = hit.ax + hit.nx * hit.depth * share;
+    pos.z = hit.az + hit.nz * hit.depth * share;
     const closing = resolveVehicleContact(a, b, hit);
     p.vx = b.vx; p.vz = b.vz; p.w = b.angularVel;
-    // its share of the push out comes as a nudge it slides off with
-    p.vx -= hit.nx * hit.depth * (1 - share) * 20;
-    p.vz -= hit.nz * hit.depth * (1 - share) * 20;
+    if (fast) {
+      // Keep the sweep's centre-of-mass travel. A velocity nudge proportional
+      // to frame penetration would give the car extra energy on slow frames.
+      this.parkedCars.displace(p, hit.bx - o.cx - hit.nx * hit.depth * (1 - share),
+        hit.bz - o.cz - hit.nz * hit.depth * (1 - share));
+      if (p.tumble && !p.tumble.rested) { p.tumble.v.x = p.vx; p.tumble.v.z = p.vz; p.tumble.w.y = p.w; }
+    } else {
+      p.vx -= hit.nx * hit.depth * (1 - share) * 20;
+      p.vz -= hit.nz * hit.depth * (1 - share) * 20;
+    }
     this.parkedCars.wake(p);
     if (closing <= 0) return;
     // hit hard, it rides the hit out as a rigid body too (parked-cars.js tumble): its tail up, onto two wheels or over
@@ -3462,9 +3561,14 @@ class ThirdPersonControllerManager {
     car.vz = a.vz - cos * car.speed;
     car.angularVel = a.angularVel;
     if (closing > 0.5) {
-      this.carImpactKick(car, sin, cos, hit.nx, hit.nz, hit.impulse / mass, hit.x, hit.z);
+      this.carImpactKick(car, sin, cos, hit.nx, hit.nz, hit.impulse / mass, hit.x, hit.z, null, true);
       this.reportCollision(entity, p, 'vehicle', hit.x, pos.y + 0.56, hit.z, hit.nx, 0, hit.nz, closing);
-      if (closing > 2.2) car.lastCollisionSpark = { x: hit.x, y: 0.56, z: hit.z, nx: hit.nx, nz: hit.nz, speed: closing };
+      if (!car.bike && closing > 20) this.smashCars(hit, pos.y + 0.56, closing, this.carLook?.hex, p, true);
+      if (closing > 2.2) {
+        const spark = this._parkedSpark ??= { y: 0.56 };
+        spark.x = hit.x; spark.z = hit.z; spark.nx = hit.nx; spark.nz = hit.nz; spark.speed = closing; spark.cars = !car.bike;
+        car.lastCollisionSpark = spark;
+      }
     }
   }
 
@@ -3552,11 +3656,11 @@ class ThirdPersonControllerManager {
   // A shoved parked car kept out of the buildings, walls and posts around it, losing the speed it had into them
   settleParked(p) {
     const o = p.collider.obb;
-    const body = collisionBody('car', 0, p.yaw);
+    const body = collisionBody('car', 0, p.yaw, 0, null, this._settleBody ??= {});
     body.hx = p.halfW; body.hz = p.halfL;
     const contact = this._settleContact ??= { nx: 0, nz: 0, depth: 0 };
     const y = p.collider.minY + 0.05;
-    const airborne = p.tumble && !p.tumble.rested && p.tumble.p.y - p.tumble.body.h > p.collider.minY + 0.6;
+    const airborne = p.tumble && !p.tumble.rested && p.tumble.clear > 2.8;
     for (const c of this.nearColliders(o.cx, o.cz, p.halfL + 6)) {
       if (c === p.collider || c.parked || c.knock?.down) continue;
       // what a car driven at that speed goes over (a pump island's curb, a fallen limb) a shoved one goes over too
@@ -4856,7 +4960,7 @@ class ThirdPersonControllerManager {
     // (riding out a crash, it's the simulation that moves it, tumbleStep: the speeds it shows aren't driven)
     if (c.tumble) { c.speed = 0; c.vx = 0; c.vz = 0; c.angularVel = 0; }
     const D = this.roadDrive(c, c.drive || (c.drive = carDrive(this.carLook?.kind)));
-    this.feelShove(c);
+    if (!c.tumble?.launchSpeed) this.feelShove(c);
     // (a bike's wheelie is laid over its pitch only as it's drawn, below: taken off again for the drive)
     if (c.wheelieShown) { c.chassisPivot.rotation.x += c.wheelieShown; c.wheelieShown = 0; }
 
@@ -4967,6 +5071,7 @@ class ThirdPersonControllerManager {
     }
     if (c.logs && !c.logs.length) clearLogContact(c);
     for (let i = 0; i < steps; i++) {
+      if (c.tumble?.launchSpeed) { stepSuspension(c, 0, 0, false, step); continue; }
       const sin = Math.sin(c.heading), cos = Math.cos(c.heading);
       const vx = sin * c.speed + c.vx, vz = cos * c.speed + c.vz;
       const forward = vx * sin + vz * cos;
@@ -5031,6 +5136,7 @@ class ThirdPersonControllerManager {
       const correction = Math.max(-lateralGrip * step, Math.min(lateralGrip * step, -slip * tireResponse));
       c.vx = nextCos * (slip + correction);
       c.vz = -nextSin * (slip + correction);
+      gathered.stepX = c.position.x; gathered.stepZ = c.position.z;
       c.position.x += (nextSin * c.speed + c.vx) * step;
       c.position.z += (nextCos * c.speed + c.vz) * step;
       this.resolveHorizontalCollision(c.position, 1.35, c, c, gathered);
@@ -5413,12 +5519,12 @@ class ThirdPersonControllerManager {
 
   // A hard crash (a change of speed over TUMBLE_DV) hands the car to a rigid-body simulation (car-tumble.js) until it's
   // back on its wheels, and the driving takes over again
-  startTumble(c, nx, nz, dv, hx, hz) {
+  startTumble(c, nx, nz, dv, hx, hz, carHit = false) {
     const T = c.tumble = createTumble(c.kind || this.carLook?.kind, { x: c.position.x, y: c.position.y, z: c.position.z, yaw: c.heading,
       pitch: c.groundPitch || 0, roll: c.groundRoll || 0, vx: Math.sin(c.heading) * c.speed + (c.vx || 0), vz: Math.cos(c.heading) * c.speed + (c.vz || 0), w: c.angularVel || 0 });
     T.paving = !c.airborne && Math.abs(c.position.y - groundHeight(c.position.x, c.position.z)) < .035;
     if (dv) {
-      const tip = kickTumble(T, nx, nz, dv, hx, hz);
+      const tip = kickTumble(T, nx, nz, dv, hx, hz, null, carHit ? 0.33 : 0);
       log(`[crash] ${Math.round(dv * 2.237)} mph of change: the car tips at ${tip.toFixed(1)} rad/s`);
     }
     c.airborne = false; c.vy = 0; c.flightTime = 0;
@@ -5436,7 +5542,28 @@ class ThirdPersonControllerManager {
     const big = T.big, settling = !!T.settle;
     // (set back on its wheels only with the player in it: left on its side, it lies there till they get back in)
     // (and the wheels turned, either way, rock it back over sooner)
-    const state = stepTumble(T, dt, ground, curb, this.activeMode === 'car', +(this.keys.left || 0) + +(this.keys.right || 0));
+    const sweep = T.launchSpeed && !T.settle && this.colliders?.length;
+    const steps = sweep ? Math.max(1, Math.ceil(dt * Math.sqrt(T.v.x * T.v.x + T.v.z * T.v.z) / 0.9)) : 1;
+    const rock = +(this.keys.left || 0) + +(this.keys.right || 0);
+    let state;
+    for (let i = 0; i < steps; i++) {
+      state = stepTumble(T, dt / steps, ground, curb, this.activeMode === 'car', rock);
+      if (sweep) {
+        // A second impact can be just a metre beyond the first. Resolve using
+        // the body's actual momentum, then carry it into the next slice.
+        c.position.set(T.p.x, T.p.y - T.body.h, T.p.z);
+        c.heading = headingOf(T);
+        const sn = Math.sin(c.heading), cs = Math.cos(c.heading);
+        c.speed = T.v.x * sn + T.v.z * cs;
+        c.vx = T.v.x - sn * c.speed; c.vz = T.v.z - cs * c.speed;
+        c.angularVel = T.w.y;
+        this.resolveHorizontalCollision(c.position, 1.35, c);
+        T.p.x = c.position.x; T.p.z = c.position.z;
+        T.v.x = c.vx + sn * c.speed; T.v.z = c.vz + cs * c.speed;
+        T.w.y = c.angularVel;
+      }
+      if (state !== 'moving') break;
+    }
     if (!big && T.big) log('[crash] the car goes up');
     if (!settling && T.settle) log(`[crash] at rest after ${T.t.toFixed(1)} s${T.settle.up > 0.9 ? '' : ', on its ' + (T.settle.up < -0.5 ? 'roof' : 'side') + ': set back on its wheels'}`);
     if (state !== 'moving' && state !== 'resting') {

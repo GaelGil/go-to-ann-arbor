@@ -28,8 +28,9 @@ const TUMBLE_BODY = {
   // (the trail buggy: wide on its long arms, its weight low in its floor pan, its cage light: special-vehicles.js)
   buggy: { h: 0.62, b: 0.5, size: [2.3, 1.9, 4.3], k: [1.1, 1.18, 0.66] }
 };
-const tumbleBody = (kind) => TUMBLE_BODY[kind] || (/^(evsuv|evhatch|evsedan)$/.test(kind) ? { ...TUMBLE_BODY.suv, h: 0.6 }
-  : /^(evpickup|wedgetruck)$/.test(kind) ? { ...TUMBLE_BODY.pickup, h: 0.66 } : TUMBLE_BODY.sedan);
+const evBody = { ...TUMBLE_BODY.suv, h: 0.6 }, evTruckBody = { ...TUMBLE_BODY.pickup, h: 0.66 };
+const tumbleBody = (kind) => TUMBLE_BODY[kind] || (kind === 'evsuv' || kind === 'evhatch' || kind === 'evsedan' ? evBody
+  : kind === 'evpickup' || kind === 'wedgetruck' ? evTruckBody : TUMBLE_BODY.sedan);
 // how hard a curb holds a wheel sliding sideways onto it: a car whose half-track over the height of its centre of mass
 // (its static stability) is less goes over, SUVs, pickups and vans readily, a sedan barely, a sports car never
 const TRIP_GRIP = 1.55;
@@ -41,14 +42,15 @@ const TUMBLE_DV = 12, OTHER_TUMBLE_DV = 7;
 
 // What a tumbling car sets off around it, set by main.js: `scrape(x, y, z, vx, vy, vz, n)`, sparks where its body (not
 // a wheel) slides on the ground faster than SCRAPE_SPEED (wire-sparks.js)
-const tumbleHooks = { scrape: null };
+// slam(x, y, z, vx, vz, speed) reports the hardest downward corner strike of a bounce.
+const tumbleHooks = { scrape: null, slam: null };
 const SCRAPE_SPEED = 4;
 
 const _R = new THREE.Matrix3(), _M = new THREE.Matrix4(), _D = new THREE.Matrix3(), _Rt = new THREE.Matrix3(), _I = new THREE.Matrix3();
 // The inverse of the car's inertia, turned as it is now (world axes; unit mass)
 function invInertia(q, body) {
   _R.setFromMatrix4(_M.makeRotationFromQuaternion(q));
-  const [kp, ky, kr] = body.k;
+  const kp = body.k[0], ky = body.k[1], kr = body.k[2];
   _D.set(1 / (kp * kp), 0, 0, 0, 1 / (ky * ky), 0, 0, 0, 1 / (kr * kr));
   _Rt.copy(_R).transpose();
   return _I.multiplyMatrices(_R, _D).multiply(_Rt);
@@ -64,7 +66,7 @@ function createTumble(kind, { x, y, z, yaw, pitch = 0, roll = 0, vx = 0, vz = 0,
     v: new THREE.Vector3(vx, 0, vz),
     q: new THREE.Quaternion().setFromEuler(new THREE.Euler(-pitch, yaw, -roll, 'YXZ')),
     w: new THREE.Vector3(0, w, 0),
-    t: 0, still: 0, settle: null, big: false, lift: 0, now: 0, clear: 0
+    t: 0, still: 0, settle: null, big: false, lift: 0, now: 0, clear: 0, lastSlam: -1, launchSpeed: 0
   };
 }
 
@@ -72,19 +74,44 @@ function createTumble(kind, { x, y, z, yaw, pitch = 0, roll = 0, vx = 0, vz = 0,
 // and its yaw are the flat contact's, already in the speeds). Answers the tip it gave (rad/s).
 const _r = new THREE.Vector3(), _J = new THREE.Vector3(), _tq = new THREE.Vector3();
 // (`atY`: the height it was hit at over the ground, if not its own bumpers': another car's bumpers, struck by them)
-function kickTumble(T, nx, nz, dv, hx, hz, atY = null) {
+// launch = 1 for the struck car, a smaller hop for the car driving underneath it, 0 for a fixed obstacle.
+function kickTumble(T, nx, nz, dv, hx, hz, atY = null, launch = 1) {
   _r.set((Number.isFinite(hx) ? hx : T.p.x) - T.p.x, (atY ?? T.body.b) - T.body.h, (Number.isFinite(hz) ? hz : T.p.z) - T.p.z);
-  _J.set(nx * dv, 0, nz * dv);
-  _tq.crossVectors(_r, _J);
-  _tq.y = 0;
-  const before = Math.hypot(T.w.x, T.w.z);
-  T.w.add(_tq.applyMatrix3(invInertia(T.q, T.body)));
-  return Math.hypot(T.w.x, T.w.z) - before;
+  const before = Math.sqrt(T.w.x * T.w.x + T.w.z * T.w.z);
+  if (launch && dv > 18) {
+    // A low bumper scoops up the near end. The suspension unloads first, then the
+    // extra lift grows with the impulse. Bound the vertical speed even head-on.
+    const excess = Math.min(42, dv - 18);
+    const wedge = Math.min(1, Math.max(0, (T.body.b - (atY ?? T.body.b)) / 0.19));
+    // Once the bumper gets underneath, lift and rotation must agree.
+    // Blending in the opposite, flat bumper torque digs a tyre into the
+    // ground just above the threshold, losing the whole launch.
+    const lift = launch * (4.5 + 0.65 * Math.min(1, excess / 1.5) + 4.8 * excess / 42) * (1 + 0.54 * wedge);
+    T.v.y = Math.max(T.v.y, lift);
+    T.launchSpeed = lift;
+    // Limit the rotational speed at the far tyres to the lift speed. Otherwise a
+    // wheel immediately digs in, scrubbing off the launch or catapulting the car.
+    _f.set(0, 0, 1).applyQuaternion(T.q);
+    const along = Math.abs(nx * _f.x + nz * _f.z), across = Math.abs(nx * _f.z - nz * _f.x);
+    const reach = (T.body.size[2] / 2 - 0.25) * along + T.body.size[0] / 2 * across;
+    const side = _r.x * nz - _r.z * nx;
+    const spin = Math.min(10, lift * 0.89 / Math.max(1, reach));
+    const twist = spin * Math.max(-0.22, Math.min(0.22, side * 0.38 + 0.065));
+    _tq.set(nz * spin + nx * twist, 0, -nx * spin + nz * twist);
+    T.w.y = Math.min(6, Math.max(-6, T.w.y - twist * 0.75));
+  } else {
+    _J.set(nx * dv, 0, nz * dv);
+    _tq.crossVectors(_r, _J);
+    _tq.y = 0;
+    _tq.applyMatrix3(invInertia(T.q, T.body));
+  }
+  T.w.add(_tq);
+  return Math.sqrt(T.w.x * T.w.x + T.w.z * T.w.z) - before;
 }
 
 // Moved (dx, dz) by something solid it met (a wall, a car): moved with it, and the speed into it gone
 function pushTumble(T, dx, dz) {
-  const d = Math.hypot(dx, dz);
+  const d = Math.sqrt(dx * dx + dz * dz);
   if (d < 1e-4) return;
   T.p.x += dx; T.p.z += dz;
   const vn = (T.v.x * dx + T.v.z * dz) / d;
@@ -97,12 +124,54 @@ function pushTumble(T, dx, dz) {
 // car's) or 'righted' (at rest, set straight on its wheels)
 const _c = new THREE.Vector3(), _vp = new THREE.Vector3(), _t = new THREE.Vector3(), _d = new THREE.Vector3();
 const _f = new THREE.Vector3(), _u = new THREE.Vector3(), _wq = new THREE.Quaternion(), _Y = new THREE.Vector3(0, 1, 0);
+// Normal impulse first, then friction. The body slides. An upright wheel
+// grips across the car and rolls with just a little drag along it. Reuse the
+// corner, directions and torque scratch space through all eight contacts.
+function hitGround(T, Iinv, wheel, curb) {
+  let normal = 0, forward = 0;
+  for (let axis = 0; axis < (wheel ? 3 : 2); axis++) {
+    let speed, limit;
+    if (axis === 0) {
+      _d.set(0, 1, 0);
+      speed = -_vp.y * (_vp.y < -2 ? 1.25 : 1);
+      limit = Infinity;
+    } else if (axis === 1) {
+      // Leave the sliding velocity in _vp for scrape sparks.
+      _vp.crossVectors(T.w, _r).add(T.v);
+      _vp.y = 0;
+      if (wheel) {
+        forward = _vp.x * _f.x + _vp.z * _f.z;
+        _d.set(_vp.x - _f.x * forward, 0, _vp.z - _f.z * forward);
+      } else _d.copy(_vp);
+      speed = Math.sqrt(_d.x * _d.x + _d.z * _d.z);
+      if (speed <= 1e-4) continue;
+      _d.multiplyScalar(-1 / speed);
+      // A wheel sliding into a curb can trip, as can the rim of a car shoved sideways.
+      const grip = !wheel ? 0.55 : speed > 2 && curb?.(_c.x, _c.z) ? TRIP_GRIP
+        : speed > 3 && T.shoved && !T.launchSpeed ? SHOVE_GRIP : 0.9;
+      limit = grip * normal;
+    } else {
+      speed = Math.abs(forward);
+      if (speed <= 1e-3) continue;
+      _d.set(_f.x, 0, _f.z).normalize().multiplyScalar(-Math.sign(forward));
+      limit = 0.03 * normal;
+    }
+    // Both effective mass and angular velocity need I⁻¹ (r × d).
+    _t.crossVectors(_r, _d);
+    const x = _t.x, y = _t.y, z = _t.z;
+    _t.applyMatrix3(Iinv);
+    const j = Math.min(limit, speed / (1 + x * _t.x + y * _t.y + z * _t.z));
+    T.v.addScaledVector(_d, j);
+    T.w.addScaledVector(_t, j);
+    if (axis === 0) normal = j;
+  }
+}
 // (`right`: whether one come to rest on its side or roof is set back on its wheels: only the car the player's in; any
 // other lies as it fell, 'resting', till it's hit again or the player gets in)
 // (`rock`: the player turning the wheels, on its side or roof: held a moment, it's rocked back onto its wheels then,
 // not left lying the second and more it would be)
 function stepTumble(T, dt, ground, curb, right = true, rock = 0) {
-  const B = T.body, [W, H, L] = B.size, CH = B.h;
+  const B = T.body, W = B.size[0], H = B.size[1], L = B.size[2], CH = B.h;
   T.t += dt;
   if (T.rested) {
     if (!right) return 'resting';
@@ -122,24 +191,20 @@ function stepTumble(T, dt, ground, curb, right = true, rock = 0) {
   const n = 4, h = dt / n, r = _r;
   // (the fastest body corner sliding on the ground this step, for its sparks)
   let scrape = 0, sx = 0, sy = 0, sz = 0, svx = 0, svz = 0;
-  // an impulse j along unit direction d at offset r: its share of the speed and the turn
-  const apply = (j, d, Iinv) => {
-    T.v.addScaledVector(d, j);
-    T.w.add(_t.crossVectors(r, d).multiplyScalar(j).applyMatrix3(Iinv));
-  };
-  const along = (d, Iinv) => 1 + _t.crossVectors(r, d).applyMatrix3(Iinv).cross(r).dot(d);
+  const canSlam = T.t - T.lastSlam > 0.08;
+  let slam = 4, bx = 0, by = 0, bz = 0, bvx = 0, bvz = 0;
   for (let k = 0; k < n; k++) {
     T.v.y -= 9.8 * h;
     T.p.addScaledVector(T.v, h);
     // the turn: q += ½ w q h
     _wq.set(T.w.x * h * 0.5, T.w.y * h * 0.5, T.w.z * h * 0.5, 0).multiply(T.q);
     T.q.set(T.q.x + _wq.x, T.q.y + _wq.y, T.q.z + _wq.z, T.q.w + _wq.w).normalize();
-    const Iinv = invInertia(T.q, B);
-    _f.set(0, 0, 1).applyQuaternion(T.q);
-    _u.set(0, 1, 0).applyQuaternion(T.q);
-    const upright = _u.y > 0.7;
-    let lift = 0, deep = 0, clear = Infinity;
-    for (const cx of [-W / 2, W / 2]) for (const cy of [-CH, H - CH]) for (const cz of [-L / 2 + 0.25, L / 2 - 0.25]) {
+    // Most launch substeps have no ground contact. Only build the inverse
+    // inertia tensor and wheel axes when a corner actually takes an impulse.
+    let Iinv;
+    let lift = 0, deep = 0, clear = Infinity, strike = 0;
+    for (let i = 0; i < 8; i++) {
+      const cx = i & 4 ? W / 2 : -W / 2, cy = i & 2 ? H - CH : -CH, cz = i & 1 ? L / 2 - 0.25 : 0.25 - L / 2;
       r.set(cx, cy, cz).applyQuaternion(T.q);
       _c.copy(T.p).add(r);
       const g = ground(_c.x, _c.z);
@@ -148,51 +213,59 @@ function stepTumble(T, dt, ground, curb, right = true, rock = 0) {
       if (_c.y >= g) continue;
       _vp.crossVectors(T.w, r).add(T.v);
       if (_vp.y < 0) {
-        _d.set(0, 1, 0);
-        const jn = -(1 + (_vp.y < -2 ? 0.25 : 0)) * _vp.y / along(_d, Iinv);
-        apply(jn, _d, Iinv);
-        // friction: a wheel (a bottom corner, upright) rolls along the car and grips across it; the body slides
-        _vp.crossVectors(T.w, r).add(T.v); _vp.y = 0;
-        const sp = _vp.length();
-        if (sp > 1e-4) {
-          if (upright && cy < 0) {
-            const f = _vp.dot(_f);
-            _d.copy(_vp).addScaledVector(_f, -f);
-            _d.y = 0;
-            const s2 = _d.length();
-            // (a wheel sliding sideways onto a curb is tripped: caught by its edge, it holds far harder, which is what
-            // tips a car up onto two wheels and over)
-            // (and a car shoved hard sideways by another, `T.shoved`, its tyres scrubbing and its rims digging in, holds as
-            // a curb does: that's what rolls a tall one away from the car that hit it)
-            const trip = s2 > 2 && curb?.(_c.x, _c.z) ? TRIP_GRIP : s2 > 3 && T.shoved ? SHOVE_GRIP : 0.9;
-            if (s2 > 1e-4) { _d.multiplyScalar(-1 / s2); apply(Math.min(trip * jn, s2 / along(_d, Iinv)), _d, Iinv); }
-            // and a little rolling drag along it
-            if (Math.abs(f) > 1e-3) { _d.set(_f.x, 0, _f.z).normalize().multiplyScalar(-Math.sign(f)); apply(Math.min(0.03 * jn, Math.abs(f) / along(_d, Iinv)), _d, Iinv); }
-          } else {
-            if (sp > scrape) { scrape = sp; sx = _c.x; sy = g; sz = _c.z; svx = _vp.x; svz = _vp.z; }
-            _d.copy(_vp).multiplyScalar(-1 / sp);
-            apply(Math.min(0.55 * jn, sp / along(_d, Iinv)), _d, Iinv);
+        if (!Iinv) {
+          Iinv = invInertia(T.q, B);
+          _f.set(0, 0, 1).applyQuaternion(T.q);
+          _u.set(0, 1, 0).applyQuaternion(T.q);
+        }
+        strike = Math.max(strike, -_vp.y);
+        if (strike > slam) {
+          slam = -_vp.y; bx = _c.x; by = g; bz = _c.z; bvx = _vp.x; bvz = _vp.z;
+        }
+        const wheel = _u.y > 0.7 && cy < 0;
+        hitGround(T, Iinv, wheel, curb);
+        if (!wheel) {
+          const slide = _vp.x * _vp.x + _vp.z * _vp.z;
+          if (slide > scrape * scrape) {
+            scrape = Math.sqrt(slide); sx = _c.x; sy = g; sz = _c.z; svx = _vp.x; svz = _vp.z;
           }
         }
       }
       deep = Math.max(deep, g - _c.y);
+    }
+    // Bent suspension and sheet metal dissipate energy at the first hard contact
+    // of each bounce. A sideways tyre trip cannot launch a wreck again at full speed.
+    if (strike > 4 && T.launchSpeed && T.t - T.lastSlam > 0.08) {
+      const loss = Math.min(0.22, strike * 0.011);
+      T.v.multiplyScalar(1 - loss);
+      T.w.multiplyScalar(1 - loss);
+      T.v.y = Math.min(T.v.y, 0.52 * T.launchSpeed);
+      T.lastSlam = T.t;
     }
     // (out of the ground once, by the deepest corner: each pushing it out on its own sent it up too far)
     T.p.y += deep * 0.8;
     T.lift = Math.max(T.lift, lift);
     T.now = lift; T.clear = clear;
   }
-  if (scrape > SCRAPE_SPEED && tumbleHooks.scrape) tumbleHooks.scrape(sx, sy + 0.03, sz, svx, 0, svz, Math.min(5, 1 + Math.round(scrape * dt * 6)));
+  if (slam > 4 && canSlam) {
+    T.lastSlam = T.t;
+    tumbleHooks.slam?.(bx, by + 0.04, bz, bvx, bvz, slam);
+  }
+  if (scrape > SCRAPE_SPEED && tumbleHooks.scrape) tumbleHooks.scrape(sx, sy + 0.03, sz, svx, 0, svz, Math.min(15, 1 + Math.round(scrape * dt * 13)));
   _u.set(0, 1, 0).applyQuaternion(T.q);
   if (!T.big && (T.lift > 0.5 || _u.y < 0.6)) T.big = true;
   // back down on all four wheels and steady, not sliding across: a car again
   _f.set(0, 0, 1).applyQuaternion(T.q);
-  const across = Math.abs(T.v.x * _f.z - T.v.z * _f.x) / Math.max(1e-3, Math.hypot(_f.x, _f.z));
-  if (T.t > 0.3 && _u.y > 0.97 && T.now < 0.04 && Math.hypot(T.w.x, T.w.z) < 0.35 && across < 3) return 'down';
+  if (T.t > 0.3 && _u.y > 0.97 && T.now < 0.04 && T.w.x * T.w.x + T.w.z * T.w.z < 0.35 ** 2) {
+    const across = T.v.x * _f.z - T.v.z * _f.x;
+    if (across * across < 9 * (_f.x * _f.x + _f.z * _f.z)) return 'down';
+  }
   // at rest: still for a moment; set straight off on its wheels, or righted after a while on its side or roof
-  const still = T.v.length() < 0.4 && T.w.length() < 0.4;
+  const v2 = T.v.x * T.v.x + T.v.y * T.v.y + T.v.z * T.v.z;
+  const w2 = T.w.x * T.w.x + T.w.y * T.w.y + T.w.z * T.w.z;
+  const still = v2 < 0.16 && w2 < 0.16;
   T.still = still ? T.still + dt : 0;
-  T.rock = rock && right && _u.y < 0.6 && T.v.length() < 2.5 && T.w.length() < 2 ? (T.rock || 0) + dt : 0;
+  T.rock = rock && right && _u.y < 0.6 && v2 < 6.25 && w2 < 4 ? (T.rock || 0) + dt : 0;
   if ((T.still > 0.35 && _u.y > 0.9) || T.still > 1.4 || T.rock > 0.3 || T.t > 12) {
     // (on its side or roof and not to be righted: lying there)
     if (_u.y <= 0.9 && !right) { T.rested = true; T.v.set(0, 0, 0); T.w.set(0, 0, 0); return 'resting'; }

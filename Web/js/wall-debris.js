@@ -5,7 +5,8 @@ import { groundHeight } from './terrain.js';
 // What a car driven hard into a building knocks off it (controllers.js smashWall): a burst of pieces of its wall
 // thrown back out from where it was hit, of what that wall is made of: short broken lengths of a house's clapboard in
 // its own colour with some white trim, its shingles, its brick, stone or stucco and mortar, a big block's concrete
-// and brick, with a few shards of window glass. Only buildings: anything else just stops the car. Each flies, tumbles, lands,
+// and brick, with a few shards of window glass. A hard car-to-car hit uses the same boxes for bent panels,
+// loose trim, hubcaps and safety glass. Each piece flies, tumbles, lands,
 // skids and lies where it stops for half a minute, then sinks away. The wall itself isn't changed: no hole.
 
 const MAX = 320;
@@ -17,13 +18,13 @@ const SIDING = [0xe9e6dc, 0xd8d4c6, 0xc9cfd2, 0xb9c3b0, 0xd9c9a3, 0xa9b4bd, 0xf1
 const TRIM = [0xf2f0ea, 0xe8e6df, 0xf6f5f1];
 const CONCRETE = [0xb9b6ae, 0xa7a49c, 0xc6c3bb];
 // a colour a little lighter or darker, as a broken piece of the wall catches the light
-const shade = (hex, k) => {
-  const c = (v) => Math.max(0, Math.min(255, Math.round(v * k)));
-  return (c(hex >> 16 & 255) << 16) | (c(hex >> 8 & 255) << 8) | c(hex & 255);
-};
+const channel = (v, k) => Math.max(0, Math.min(255, Math.round(v * k)));
+const shade = (hex, k) => (channel(hex >> 16 & 255, k) << 16) | (channel(hex >> 8 & 255, k) << 8) | channel(hex & 255, k);
 const BRICK = [0x8a4a3a, 0x7a3f33, 0x995a45, 0x6e3a2e];
 const MORTAR = [0xb8b2a6, 0xa59f93];
 const GLASS = [0xa9bcc4, 0xc4d2d6];
+const SAFETY_GLASS = [0xd5f1fc, 0x91b3cd, 0xf4ffff, 0xadc6d8];
+const CHASSIS = [0x1b1c20, 0x303238, 0x44484f, 0x101114];
 
 // (`ground`: the height of what a piece lands on at (x, z) from a little over `y`, a parking structure's deck included:
 // controllers.js getGroundHeight; else the ground's)
@@ -40,7 +41,7 @@ function createWallDebris(scene, { ground = null } = {}) {
   for (let i = 0; i < MAX; i++) mesh.setColorAt(i, col.set(0xffffff));
   scene.add(mesh);
   const bits = Array.from({ length: MAX }, () => ({ live: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, wx: 0, wy: 0, wz: 0,
-    sx: 1, sy: 1, sz: 1, rest: 0, hex: 0, still: false }));
+    sx: 1, sy: 1, sz: 1, rx: 0, ry: 0, rz: 0, rest: 0, hex: 0, still: false, hub: false, shard: false, car: false, skew: 0 }));
   let cursor = 0;
   let live = 0; // (how many are out, and whether any is still moving: nothing written when none has changed)
   let moving = false;
@@ -52,6 +53,7 @@ function createWallDebris(scene, { ground = null } = {}) {
     const b = bits[cursor];
     cursor = (cursor + 1) % MAX;
     b.live = true; b.still = false; b.rest = 0;
+    b.hub = b.shard = b.car = false; b.skew = 0;
     moving = true;
     b.x = x; b.y = y; b.z = z; b.vx = vx; b.vy = vy; b.vz = vz;
     const spin = 4 + random() * 10;
@@ -66,6 +68,16 @@ function createWallDebris(scene, { ground = null } = {}) {
     else if (look === 'stone') { b.sx = 0.08 + r * 0.18; b.sy = 0.06 + random() * 0.1; b.sz = 0.08 + random() * 0.14; b.hex = b.paint != null && random() < 0.6 ? shade(b.paint, 0.85 + random() * 0.25) : pick(MORTAR); }
     else if (look === 'concrete') { b.sx = 0.08 + r * 0.22; b.sy = 0.06 + random() * 0.12; b.sz = 0.08 + random() * 0.18; b.hex = pick(CONCRETE); }
     else if (look === 'mortar') { b.sx = 0.04 + r * 0.12; b.sy = 0.03 + random() * 0.08; b.sz = 0.04 + random() * 0.1; b.hex = pick(MORTAR); }
+    else if (look === 'panel') {
+      b.sx = 0.22 + r * 0.44; b.sy = 0.027; b.sz = 0.09 + random() * 0.16;
+      b.skew = (random() - 0.5) * 0.96; b.hex = b.paint;
+    }
+    else if (look === 'chassis') { b.sx = 0.07 + r * 0.29; b.sy = 0.03 + random() * 0.07; b.sz = 0.045 + random() * 0.07; b.hex = pick(CHASSIS); }
+    else if (look === 'hub') { b.hub = true; b.sx = 0.43; b.sy = 0.085; b.sz = 0.25; b.hex = 0x252832; b.wx *= 3; b.wz *= 3; }
+    else if (look === 'shard') {
+      b.shard = true; b.sx = 0.025 + r * 0.081; b.sy = 0.007; b.sz = 0.018 + random() * 0.051;
+      b.hex = pick(SAFETY_GLASS); b.skew = (random() - 0.5) * 1.4;
+    }
     else { b.sx = 0.06 + r * 0.16; b.sy = 0.006; b.sz = 0.05 + random() * 0.12; b.hex = pick(GLASS); }
   }
 
@@ -98,6 +110,29 @@ function createWallDebris(scene, { ground = null } = {}) {
     }
   }
 
+  // The contact normal points into the other car. Carry pieces along with the
+  // incoming body, with the widest fan for the small, light bits of glass.
+  function smashCar(x, y, z, vx, vz, nx, nz, closing, colorA, colorB) {
+    if (!(closing > 20)) return;
+    const k = Math.min(1, (closing - 20) / 69);
+    const count = Math.round(11 + 44 * k), hubs = k > 0.72 ? 2 : 1;
+    for (let i = 0; i < count; i++) {
+      const b = bits[cursor];
+      const type = i < hubs ? 'hub' : i % 8 === 2 || i === 6 ? 'panel' : i % 3 === 0 ? 'chassis' : 'shard';
+      const paint = (i === 6 || i % 16 === 10 ? colorB : colorA) ?? 0x66727e;
+      b.paint = i < 8 ? paint : shade(paint, 0.64 + random() * 0.28);
+      const lateral = (random() - 0.5) * 1.72;
+      const side = (random() - 0.5) * (7 + 15 * k) * (type === 'shard' ? 1.32 : 0.8);
+      const carry = 0.08 + random() * 0.32;
+      const forward = (random() - 0.3) * (3 + 7 * k);
+      add(type, x + nz * lateral, y + random() * 0.48, z - nx * lateral,
+        vx * carry + nx * forward + nz * side, 1.25 + random() * (3.2 + 5.8 * k) * (type === 'shard' ? 1 : 0.7),
+        vz * carry + nz * forward - nx * side);
+      b.car = true;
+      b.rx = random() * Math.PI; b.ry = random() * Math.PI; b.rz = random() * Math.PI;
+    }
+  }
+
   function update(dt) {
     if (dt <= 0 || (!moving && !live)) return;
     dt = Math.min(dt, 0.05);
@@ -120,13 +155,13 @@ function createWallDebris(scene, { ground = null } = {}) {
           b.y = floor;
           if (b.vy < -1.5) {
             // a bounce that dies quickly, the spin mostly gone
-            b.vy = -b.vy * 0.22;
+            b.vy = -b.vy * (b.hub ? 0.46 : 0.22);
             b.vx *= 0.55; b.vz *= 0.55;
             b.wx *= 0.4; b.wy *= 0.6; b.wz *= 0.4;
           } else {
             // a skid along the ground, however fast the frames come
             b.vy = 0;
-            const k = Math.exp(-36 * dt);
+            const k = Math.exp((b.car ? -5 : -36) * dt);
             b.vx *= k; b.vz *= k;
             b.wx *= Math.exp(-55 * dt); b.wy *= Math.exp(-30 * dt); b.wz *= Math.exp(-55 * dt);
           }
@@ -145,8 +180,27 @@ function createWallDebris(scene, { ground = null } = {}) {
       dummy.rotation.set(b.rx || 0, b.ry || 0, b.rz || 0);
       dummy.scale.set(b.sx, b.sy * sink, b.sz);
       dummy.updateMatrix();
-      mesh.setColorAt(n, col.set(b.hex)); // (written every frame: the slots shift as pieces go)
+      if (n >= MAX) continue;
+      // Shear the short edge in local space for the diagonal tear of a panel
+      // or shard. The same unit box and instance attributes draw every piece.
+      if (b.skew) {
+        const e = dummy.matrix.elements;
+        e[8] += b.skew * e[0]; e[9] += b.skew * e[1]; e[10] += b.skew * e[2];
+      }
+      col.set(b.hex);
+      if (b.shard && !b.still && Math.abs(dummy.matrix.elements[5]) < b.sy * 0.16) col.multiplyScalar(2.6);
+      mesh.setColorAt(n, col);
       mesh.setMatrixAt(n++, dummy.matrix);
+      // Three overlapping slats share a transform to give a hubcap a round edge.
+      if (b.hub && n + 2 <= MAX) {
+        for (let i = 0; i < 2; i++) {
+          dummy.rotateY(Math.PI / 3);
+          dummy.scale.y *= 0.975;
+          dummy.updateMatrix();
+          mesh.setColorAt(n, col);
+          mesh.setMatrixAt(n++, dummy.matrix);
+        }
+      }
     }
     live = n;
     moving = stirring;
@@ -158,7 +212,7 @@ function createWallDebris(scene, { ground = null } = {}) {
     }
   }
 
-  return { smash, update };
+  return { smash, smashCar, update };
 }
 
 export { createWallDebris };

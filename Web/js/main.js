@@ -1,7 +1,6 @@
 // Lamp's game runtime first: in Lamp's preview it sets the clock and random numbers before anything reads them.
 import { game, hot, save, load, log, input, onInput, label, glyph, pendingRestore, rumble, BUTTON, STICK, TRIGGER } from '../lamp-game.js';
 import { asset } from './city-asset.js';
-import { BIKE_OFF_DV, bikeOnCar } from './car-bikes.js';
 import { sunShadowPass } from './shadow-cadence.js';
 import { firstDraws } from './first-draws.js';
 import { nextTask } from './next-task.js';
@@ -26,7 +25,7 @@ import { buildWalkIns, ARGUS_STALLS } from './more-landmarks.js';
 import { buildRailways } from './railways.js';
 import { setForecourts } from './wheel-support.js';
 import { pumpSpots, canopyFootprints, insideCanopy, addForecourts } from './gas-stations.js';
-import { buildParkedCars } from './parked-cars.js';
+import { buildParkedCars, clearTrafficWrecks } from './parked-cars.js';
 import { releaseCurbStalls } from './curb-parking.js';
 import { parkPavilions, pavilionRoofs } from './pavilion-sites.js';
 import { REAL_BUILDINGS } from './building-geodata.js';
@@ -45,8 +44,8 @@ import { buildShopSigns } from './shop-signs.js';
 import { setShopTypes } from './shop-types.js';
 import { createShopInteriors } from './shop-interiors.js';
 import { ThirdPersonControllerManager, TRAIN_STEP_DOWN } from './controllers.js';
-import { TUMBLE_DV as TUMBLE_DV_OF_CAR, OTHER_TUMBLE_DV, tumbleBody, tumbleHooks } from './car-tumble.js';
-import { createFlyingTrees, TREE_OFF_DV } from './holidays.js';
+import { tumbleHooks } from './car-tumble.js';
+import { createFlyingTrees } from './holidays.js';
 import { TouchControls } from './touch-controls.js';
 import { reportTriangles, showTriangles } from './triangle-report.js';
 import { reportMemory, memoryCheckpoint, MEASURE_MEMORY } from './memory-report.js';
@@ -909,6 +908,7 @@ async function initApp() {
   // sliding on its side or roof (car-tumble.js), along a guardrail or bottoming out (controllers.js)
   const wireSparks = createWireSparks(scene, { cue: (kind, at, i) => audioSystem?.cue(kind, at, i) });
   tumbleHooks.scrape = wireSparks.scrape;
+  tumbleHooks.slam = wireSparks.slam;
   // the car, sport bike or bicycle going into the river and out again (water-splash.js)
   const waterSplash = createWaterSplash(scene);
   const gushList = [];
@@ -1212,11 +1212,17 @@ async function initApp() {
   // splintering and a brick one crunching, over the crash itself (controllers.js smashWall)
   const wallDebris = createWallDebris(scene, { ground: (x, z, y) => controllerManager.getGroundHeight(x, z, 'car', y) });
   controllerManager.wallDebris = wallDebris;
+  controllerManager.skidEffects = skidEffects;
+  parkedCars.onCrash = (hit, closing, a, b) => {
+    controllerManager.smashCars(hit, b.g + b.y + 0.56, closing, a.hex, b);
+    trafficSystem.spawnCollisionSparks(hit.x, 0.56, hit.z, hit.nx, hit.nz, closing, true);
+  };
   controllerManager.onWallSmash = (at, strength, brick) => {
     audioSystem.cue(brick ? 'thud' : 'fence', at, 0.6 + strength * 0.4);
     audioSystem.cue('crash', at, 0.7 + strength * 0.3);
   };
   controllerManager.parkedCars = parkedCars;
+  const settleParked = p => controllerManager.settleParked(p);
   // the cruisers chasing the player see what the player's car does: the things in their way off the road, and the ground
   // (ramps, kerbs, the stadium's stands) to drive up and fly off (traffic.js pursuit)
   trafficSystem.setColliderQuery?.((x, z, r) => controllerManager.nearColliders(x, z, r));
@@ -1599,48 +1605,15 @@ async function initApp() {
   const clearWrecks = (dt) => {
     if (!wrecks.length || (wreckCheck -= dt) > 0) return;
     wreckCheck = 2;
-    const at = controllerManager.getActiveEntity().position;
-    for (let i = wrecks.length - 1; i >= 0; i--) {
-      const p = wrecks[i];
-      if (p.gone || Math.hypot(p.x - at.x, p.z - at.z) > 250) { if (!p.gone) parkedCars.forget(p); wrecks.splice(i, 1); }
-    }
+    clearTrafficWrecks(wrecks, parkedCars, controllerManager.getActiveEntity().position);
   };
   trafficSystem.setBoatOffListener?.((hx, hz, yaw, thex, vx, vz) => truckRigs.dropBoat(hx, hz, yaw, thex, vx, vz));
-  trafficSystem.setHardHitListener?.((v, pe, hit, dvPlayer, dvCar, body) => {
-    if (pe !== controllerManager.entities.car) return;
-    if (dvPlayer > TUMBLE_DV_OF_CAR && !pe.tumble) controllerManager.startTumble(pe, hit.nx, hit.nz, dvPlayer, hit.x, hit.z);
-    // a tree on its roof goes on as the car was going before the hit, up off it
-    if (v.deco === 1 && dvCar > TREE_OFF_DV) {
-      const m = new THREE.Matrix4().compose(new THREE.Vector3(v.x, v._gy ?? groundHeight(v.x, v.z), v.z),
-        new THREE.Quaternion().setFromEuler(new THREE.Euler(v.pitch || 0, v.yaw + (v.yawOffset || 0), v.roll || 0, 'YXZ')), new THREE.Vector3(1, 1, 1));
-      flyingTrees.throw(v.bodyType, m, body.vx + hit.nx * dvCar, 1.5 + dvCar * 0.12, body.vz + hit.nz * dvCar);
-      v.deco = 0;
-      log(`[crash] the tree flies off a ${v.bodyType}'s roof`);
+  trafficSystem.setHardHitListener?.((v, pe, hit, dvPlayer, dvCar, body, closing) => {
+    const wreck = controllerManager.hitTraffic(trafficSystem, v, pe, hit, dvPlayer, dvCar, body, closing);
+    if (wreck) {
+      addColliders([wreck.collider]);
+      wrecks.push(wreck);
     }
-    // and a bike on its rack (car-bikes.js), thrown off the way the car's knocked, to lie there to be picked up
-    if (v.rack && v.bike && dvCar > BIKE_OFF_DV) {
-      const m = new THREE.Matrix4().compose(new THREE.Vector3(v.x, v._gy ?? groundHeight(v.x, v.z), v.z),
-        new THREE.Quaternion().setFromEuler(new THREE.Euler(v.pitch || 0, v.yaw + (v.yawOffset || 0), v.roll || 0, 'YXZ')), new THREE.Vector3(1, 1, 1));
-      const b = bikeOnCar(v.bodyType, v.rack, m);
-      if (b && controllerManager.bikeRacks?.toss) {
-        controllerManager.bikeRacks.toss(b.x, b.y, b.z, b.yaw, v.bikeHex, body.vx + hit.nx * dvCar * 0.8, 1.2 + dvCar * 0.12, body.vz + hit.nz * dvCar * 0.8);
-        v.bike = false;
-        log(`[crash] the bike flies off a ${v.bodyType}'s rack`);
-      }
-    }
-    if (dvCar < OTHER_TUMBLE_DV || v.bus || v.trailer || v.moto || v.riderRig || v.held || v.trap) return;
-    const taken = trafficSystem.takeCar(v.x, v.z, 0.6, null, v);
-    if (!taken) return;
-    const done = parkedCars.take(null, { kind: taken.kind, hex: taken.hex, style: taken.style, deco: v.deco ?? taken.deco, ...(taken.rack ? { rack: taken.rack, bikeHex: taken.bikeHex, bike: v.bike } : {}), x: taken.x, z: taken.z, yaw: taken.yaw, y: 0, lit: true });
-    const p = done?.collider?.parked;
-    if (!p) return;
-    addColliders([done.collider]);
-    p.vx = body.vx; p.vz = body.vz; p.w = body.angularVel;
-    parkedCars.tumble(p, -hit.nx, -hit.nz, dvCar, hit.x, hit.z, tumbleBody(controllerManager.carLook?.kind).b);
-    // a wreck stays while the player's about, not for good (cleared once they're well away, and not kept for the next play)
-    parkedCars.unsave(p);
-    wrecks.push(p);
-    log(`[crash] a ${taken.kind} in traffic wrecked at ${Math.round(dvCar * 2.237)} mph`);
   });
   trafficSystem.setPlayerStruckListener?.((vx, vz, speed, type) => {
     const cm = controllerManager;
@@ -4055,10 +4028,20 @@ async function initApp() {
     // the recording's length
     const rawDt = frameAt ? (profAt - frameAt) / 1000 : f.dt;
     frameAt = profAt;
-    const dt = Math.min(Math.max(f.dt, 0.001), 0.05);
+    const frameDt = Math.min(Math.max(f.dt, 0.001), 0.05);
+    const dt = controllerManager.crashStep(frameDt, rawDt);
     // The studio occupies the same renderer and freezes the city in place, even mid-jump.
     if (warmedUp && avatarCreator.open) {
-      avatarCreator.draw(dt);
+      avatarCreator.draw(frameDt);
+      return;
+    }
+    // Hold the city exactly at contact. Keep rendering, recording and the
+    // listener alive without feeding a zero time step to the physics solvers.
+    if (dt === 0) {
+      cameraSystem.update(frameDt, elapsed);
+      audioSystem.update(frameDt, elapsed, cameraSystem.camera, lightingSystem.lookId === 'midnight');
+      tickRecording(rawDt);
+      drawFrame(now, rawDt, false);
       return;
     }
     elapsed += dt;
@@ -4137,7 +4120,7 @@ async function initApp() {
     }
     // parked cars a crash shoved, sliding to a stop (parked-cars.js), and found where they are now
     parkedLife.update(dt, cameraSystem.camera, stillList);
-    for (const col of parkedCars.step(dt, (p) => controllerManager.settleParked(p))) for (const cm of colliderManagers) cm.refreshCollider(col);
+    for (const col of parkedCars.step(dt, settleParked)) for (const cm of colliderManagers) cm.refreshCollider(col);
     // the parked trailers, after their pickups if a crash shoved them (trailers.js)
     truckRigs.update(parkedCars, dt, colliderManagers.flatMap((cm) => Object.values(cm.entities)), trafficSystem.cars);
     {

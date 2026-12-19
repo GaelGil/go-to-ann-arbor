@@ -53,8 +53,13 @@ function vehicleContact(a, b, contact) {
   }
   const centerN = (cx - faceX) * rx + (cz - faceZ) * rz;
   const directionN = itx * rx + itz * rz;
-  if (directionN > 1e-8) hi = Math.min(hi, -centerN / directionN);
-  else if (directionN < -1e-8) lo = Math.max(lo, -centerN / directionN);
+  // A fast car's bumper compresses over a patch, even if one end of it
+  // arrives a millimetre first. Otherwise the sweep's tiny inset turns a
+  // nearly square hit into a corner strike and sends both cars spinning.
+  const closing = (b.vx - a.vx) * nx + (b.vz - a.vz) * nz;
+  const crush = a.mass > 900 && b.mass > 900 && closing > 20 ? Math.min(0.17, (closing - 20) * 0.006) : 0;
+  if (directionN > 1e-8) hi = Math.min(hi, (crush - centerN) / directionN);
+  else if (directionN < -1e-8) lo = Math.max(lo, (crush - centerN) / directionN);
   const midpoint = (lo + hi) * 0.5;
   const planeDistance = Math.min(0, centerN + midpoint * directionN);
   contact.x = cx + itx * midpoint - rx * planeDistance * 0.5;
@@ -81,6 +86,8 @@ function resolveVehicleContact(a, b, contact) {
   contact.impulse = 0;
   if (closing <= 0 || inverseA + inverseB === 0) return 0;
 
+  // Preserve the incoming velocity for loose parts before the contact shares it.
+  contact.vx = a.vx; contact.vz = a.vz;
   const restitution = closing > 1 ? 0.08 : 0;
   const impulse = (1 + restitution) * closing
     / (inverseA + inverseB + normalA * normalA * inertiaA + normalB * normalB * inertiaB);
@@ -159,4 +166,10 @@ function sweptVehicleContact(a, b, contact) {
   return false;
 }
 
-export { vehicleContact, resolveVehicleContact, sweptVehicleContact };
+// Preserve the low-speed suspension response and feed extra impulse into the
+// springs progressively, up to the rigid body's crash range.
+function suspensionKick(dv) {
+  return Math.min(12, dv) + Math.min(50, Math.max(0, dv - 15)) * 0.45;
+}
+
+export { vehicleContact, resolveVehicleContact, sweptVehicleContact, suspensionKick };

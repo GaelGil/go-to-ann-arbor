@@ -235,8 +235,9 @@ const CORE_BOUNDS = (() => {
 })();
 const inCore = (x, z) => x >= CORE_BOUNDS.minX && x <= CORE_BOUNDS.maxX && z >= CORE_BOUNDS.minZ && z <= CORE_BOUNDS.maxZ;
 
+const townSides = Object.freeze({ westX: TOWN_BOUNDS.minX, eastX: TOWN_BOUNDS.maxX });
 function getTownBoundsAtZ() {
-  return { westX: TOWN_BOUNDS.minX, eastX: TOWN_BOUNDS.maxX };
+  return townSides;
 }
 
 // Water: the Huron River, its ponds (Argo, Barton, Geddes) and the lakes, as polygons with holes [[outer, ...holes]]

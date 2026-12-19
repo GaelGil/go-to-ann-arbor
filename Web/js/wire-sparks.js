@@ -37,7 +37,8 @@ function createWireSparks(scene, { cue = null } = {}) {
   const later = [];
   const dummy = new THREE.Object3D();
   let clock = 0, screechAt = -1, arcAt = -1;
-  const sound = (kind, x, y, z, i) => cue?.(kind, { x, y, z }, i);
+  const at = new THREE.Vector3();
+  const sound = (kind, x, y, z, i) => cue?.(kind, at.set(x, y, z), i);
 
   // n streaks from (x, y, z), flung every way at up to `power` m/s, a little upward
   function burst(x, y, z, n, power) {
@@ -68,6 +69,7 @@ function createWireSparks(scene, { cue = null } = {}) {
     for (let k = 0; k < pops; k++) later.push({ t: 0.5 + random() * 1.6, x: x + (random() - 0.5) * 3, y, z: z + (random() - 0.5) * 3 });
   }
 
+  const active = s => s.life > 0;
   function update(dt) {
     for (let k = later.length - 1; k >= 0; k--) {
       const p = later[k];
@@ -77,27 +79,33 @@ function createWireSparks(scene, { cue = null } = {}) {
       arc(p.x, p.y, p.z, 0.55);
     }
     clock += dt;
-    if (wire.mesh.visible || wire.sparks.some((s) => s.life > 0)) step(wire, dt);
-    if (steel.mesh.visible || steel.sparks.some((s) => s.life > 0)) step(steel, dt);
+    if (wire.mesh.visible || wire.sparks.some(active)) step(wire, dt);
+    if (steel.mesh.visible || steel.sparks.some(active)) step(steel, dt);
   }
 
-  // steel scraping on the road at (x, y, z), going (vx, vy, vz): n streaks thrown back against the slide, spread a
-  // little and kicked up off the ground, faster the faster it slides; and the screech, renewed as it goes on
-  function scrape(x, y, z, vx, vy, vz, n) {
+  // One wide fan of sparks and a thud from the corner that landed hardest.
+  function slam(x, y, z, vx, vz, speed) {
+    const weight = Math.min(1, speed / 20);
+    scrape(x, y, z, vx, -speed * 0.45, vz, Math.round(8 + 30 * weight), true);
+    sound('slam', x, y, z, weight);
+  }
+
+  // Kick streaks back against the slide and renew the screech as the car goes on.
+  function scrape(x, y, z, vx, vy, vz, n, landing = false) {
     const sp = Math.hypot(vx, vy, vz);
     if (!(sp > 0.5) || !(n > 0)) return;
     const ux = -vx / sp, uy = -vy / sp, uz = -vz / sp;
     for (let k = 0; k < n; k++) {
       const s = steel.sparks[steel.cursor];
       steel.cursor = (steel.cursor + 1) % SCRAPE_MAX;
-      const v = Math.min(14, 1.5 + sp * (0.25 + random() * 0.45)), a = (random() - 0.5) * 1.1;
+      const v = Math.min(34, 1.5 + sp * (0.25 + random() * 0.45)), a = (random() - 0.5) * (landing ? 2.1 : 1.1);
       const ca = Math.cos(a), sa = Math.sin(a);
       s.x = x + (random() - 0.5) * 0.3; s.y = y; s.z = z + (random() - 0.5) * 0.3;
       s.vx = (ux * ca - uz * sa) * v; s.vz = (uz * ca + ux * sa) * v;
       s.vy = Math.max(0.4, uy * v + 0.8 + random() * (1.2 + sp * 0.12));
       s.max = s.life = 0.18 + random() * 0.32;
     }
-    if (clock - screechAt > 0.3) {
+    if (!landing && clock - screechAt > 0.3) {
       screechAt = clock;
       sound('scrape', x, y, z, Math.min(1, 0.25 + sp / 22));
     }
@@ -128,7 +136,7 @@ function createWireSparks(scene, { cue = null } = {}) {
     if (n) P.mesh.instanceMatrix.needsUpdate = true;
   }
 
-  return { tear, snap, scrape, update };
+  return { tear, snap, scrape, slam, update };
 }
 
 export { createWireSparks };

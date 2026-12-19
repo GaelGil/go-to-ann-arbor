@@ -78,7 +78,7 @@ function fitResources(context, resources) {
 // the Cube's clang when a car hits it (the-cube.js), heard across Regents Plaza
 // and a playground swing's chain creaking on its hook (playgrounds.js), heard across the playground
 // (and the screech of steel on the road, a power line's arc, a sheared pump's vapour and a fence going over)
-const STEEL_REACH = { clang: [5, 140], creak: [1.5, 30], backup: [14, 160], scrape: [5, 110], arc: [8, 220], vent: [3, 50], fence: [3, 70], meter: [3, 80] };
+const STEEL_REACH = { clang: [5, 140], creak: [1.5, 30], backup: [14, 160], slam: [10, 145], scrape: [5, 110], arc: [8, 220], vent: [3, 50], fence: [3, 70], meter: [3, 80] };
 // the player's own car's pops on the overrun: a crack heard down the street, not only beside the pipes
 const OWN_REACH = { pop: [3, 60] };
 const ANIMAL_REACH = { bark: [5, 65], whistle: [6, 78], praise: [3, 35], chatter: [1.5, 30], quack: [3, 70], honk: [6, 150], hiss: [1.2, 18], wingbeat: [2, 40], hawk: [40, 420], snort: [4, 90], coo: [1.2, 22], caw: [6, 160], chirp: [1, 28] };
@@ -473,7 +473,7 @@ class CityAudioSystem {
     const player = this.sources.controllers.getActiveEntity();
     const vehicle = impact.kind === 'vehicle' ? a === player ? b : b === player ? a : null : null;
     let honked = false;
-    if (vehicle && separated && now - contact.horn > 1.5) {
+    if (vehicle && speed <= 25 && separated && now - contact.horn > 1.5) {
       honked = this.emit('horn', { id: vehicle, x: vehicle.x, y: (vehicle._gy ?? 0) + 0.7, z: vehicle.z,
         heading: vehicle.yaw + vehicle.yawOffset, seed: ++this.collisionSequence },
       { intensity: 0.8, when: now + 0.12, priority: true });
@@ -486,8 +486,9 @@ class CityAudioSystem {
     const light = a.type === 'cyclist' || b.type === 'cyclist';
     const severity = clamp((speed - 0.8) / 22, 0, 1) * (light ? 0.65 : 1);
     const intensity = (0.12 + 0.88 * Math.sqrt(severity)) * (light ? 0.7 : 1);
+    const heavy = !light && impact.kind === 'vehicle' ? clamp((speed - 24) / 61, 0, 1) : 0;
     // The physics record is reused. emit() copies this position so the crash remains at the contact point.
-    if (!this.emit('crash', { id: a, x, y, z, seed: ++this.collisionSequence }, { severity, intensity })) return honked;
+    if (!this.emit('crash', { id: a, x, y, z, seed: ++this.collisionSequence }, { severity, intensity, heavy })) return honked;
     contact.played = now;
     contact.speed = speed;
     return true;

@@ -8,7 +8,7 @@ import { buildRoadNetwork, CROSSWALK } from './road-network.js';
 import { planClosures } from './road-work.js';
 import { log } from '../lamp-game.js';
 import { createPedestrianSystem } from './pedestrian-system.js';
-import { vehicleContact, resolveVehicleContact, sweptVehicleContact } from './vehicle-physics.js';
+import { vehicleContact, resolveVehicleContact, sweptVehicleContact, suspensionKick } from './vehicle-physics.js';
 import { SIGNAL_TIMING, signalPhase, leftArrow, pedSignal } from './city-config.js';
 import { cityUniforms, createContactShadowMaterial, createCarFlareMaterial } from './tsl-materials.js';
 import { HEADLIGHTS, createVehicleHeadlight, placeVehicleHeadlight } from './vehicle-lights.js';
@@ -518,28 +518,33 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   const sparkGeo = new THREE.BoxGeometry(0.038, 0.038, 0.26);
   const sparkMat = new THREE.MeshBasicNodeMaterial({ color: 0xffc438 });
   const sparkInst = new THREE.InstancedMesh(sparkGeo, sparkMat, MAX_SPARKS);
+  sparkInst.name = 'CollisionSparks';
   const sparks = [];
   let sparkCursor = 0;
   for (let s = 0; s < MAX_SPARKS; s++) {
     sparks.push({ x: 0, y: -10, z: 0, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 0.4 });
   }
   // y: the contact's height above the ground (Lamp: terrain.js)
-  function spawnCollisionSparks(x, y, z, nx, nz, impactSpeed) {
+  function spawnCollisionSparks(x, y, z, nx, nz, impactSpeed, cars = false) {
     y += groundHeight(x, z);
-    const count = Math.min(24, Math.max(8, Math.floor(impactSpeed * 1.4)));
+    const severity = cars ? Math.max(0, Math.min(1, (impactSpeed - 25) / 64)) : 0;
+    const count = Math.min(24, Math.max(8, Math.floor(impactSpeed * 1.4))) + Math.round(severity * 60);
     const tx = -nz;
     const tz = nx;
     for (let k = 0; k < count; k++) {
       const sp = sparks[sparkCursor];
       sparkCursor = (sparkCursor + 1) % MAX_SPARKS;
       const spread = (Math.random() - 0.5) * 2.2;
-      const outBoost = (0.3 + Math.random() * 0.9) * Math.min(14.0, impactSpeed * 0.65);
-      const tanBoost = spread * Math.min(12.0, impactSpeed * 0.55);
+      // At speed the crushed metal carries most of the spray through the
+      // contact, with a shorter fan kicked back towards the striking car.
+      const forward = severity > 0 && Math.random() < 0.78;
+      const outBoost = (0.3 + Math.random() * 0.9) * (forward ? -14 - severity * 19 : Math.min(14, impactSpeed * 0.65));
+      const tanBoost = spread * (Math.min(12, impactSpeed * 0.55) + 4 * severity);
       sp.x = x + (Math.random() - 0.5) * 0.35;
       sp.y = y + (Math.random() - 0.5) * 0.18;
       sp.z = z + (Math.random() - 0.5) * 0.35;
       sp.vx = nx * outBoost + tx * tanBoost;
-      sp.vy = 2.4 + Math.random() * 5.4;
+      sp.vy = 2.4 + Math.random() * (5.4 + 3.6 * severity);
       sp.vz = nz * outBoost + tz * tanBoost;
       sp.maxLife = 0.28 + Math.random() * 0.24;
       sp.life = sp.maxLife;
@@ -2522,10 +2527,14 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       pe.vx = a.vx - a.sin * pe.speed;
       pe.vz = a.vz - a.cos * pe.speed;
       pe.angularVel = a.angularVel;
-      const kick = Math.min(12, hit.impulse / a.mass);
+      if (pe.tumble) {
+        pe.tumble.p.x = pe.position.x; pe.tumble.p.z = pe.position.z;
+        pe.tumble.v.x = a.vx; pe.tumble.v.z = a.vz; pe.tumble.w.y = a.angularVel;
+      }
+      const kick = suspensionKick(hit.impulse / a.mass);
       pe.pitchVel += (hit.nx * a.sin + hit.nz * a.cos) * kick * 0.16;
       pe.rollVel -= (hit.nx * a.cos - hit.nz * a.sin) * kick * 0.2;
-      pe.heaveVel += Math.min(0.7, kick * 0.06);
+      pe.heaveVel += Math.min(0.7, kick * 0.06) + Math.max(0, kick - 12) * 0.07;
     }
     impactSuspension(v, -hit.nx, -hit.nz, hit.impulse / b.mass);
     if (pe.type !== 'person') reportCollision(pe, v, hit.x, 0.58, hit.z, hit.nx, hit.nz, speed);
@@ -2535,12 +2544,12 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     if ((pe.type === 'person' || (pe.type === 'cyclist' && speed > CYCLIST_STRUCK)) && !pe.fallen && v.edge !== TRAIL_EDGE && speed > 3.5 && carComing > 3) playerStruck?.(hit.nx * speed, hit.nz * speed, speed, pe.type);
     // a motorbike into a car (or a car into it) hard: its rider goes flying
     else if (pe.bike && speed > 7) playerStruck?.(hit.nx * speed, hit.nz * speed, speed, 'motorbike');
-    if (speed > 2.2) spawnCollisionSparks(hit.x, 0.58, hit.z, hit.nx, hit.nz, speed);
+    if (speed > 2.2) spawnCollisionSparks(hit.x, 0.58, hit.z, hit.nx, hit.nz, speed, pe.type === 'car' && !pe.bike && !v.riderRig);
     // a bike, scooter or board hit hard by the player's car or motorbike: its rider goes flying
     if (v.riderRig && !v.riderOff && pe.type === 'car' && speed > 4.5) throwRider(v, a.vx, a.vz, hit, speed);
     // Lamp: a car into a car hard: each rides its share of the hit out as a rigid body (main.js, car-tumble.js), this
     // one taken out of traffic as a wreck where it's left
-    else if (pe.type === 'car' && !pe.bike && hardHit) hardHit(v, pe, hit, hit.impulse / a.mass, hit.impulse / b.mass, b);
+    else if (pe.type === 'car' && !pe.bike && hardHit) hardHit(v, pe, hit, hit.impulse / a.mass, hit.impulse / b.mass, b, speed);
   }
 
   // Lamp: the player against a traffic rig's trailer: pushed off it (it's far the heavier), the trailer swung about its
@@ -3533,7 +3542,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
           sp.vz *= 0.78;
         }
         const tLife = Math.max(0, sp.life / sp.maxLife);
-        const spdXZ = Math.hypot(sp.vx, sp.vz) || 0.001;
+        const spdXZ = Math.sqrt(sp.vx * sp.vx + sp.vz * sp.vz) || 0.001;
         const yawSp = Math.atan2(sp.vx, sp.vz);
         const pitchSp = -Math.atan2(sp.vy, spdXZ);
         dummy.position.set(sp.x, sp.y, sp.z);
@@ -4987,7 +4996,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     // 3. Collision sparks, including the player's own impacts against buildings
     if (playerEntity && playerEntity.lastCollisionSpark) {
       const bs = playerEntity.lastCollisionSpark;
-      spawnCollisionSparks(bs.x, bs.y, bs.z, bs.nx, bs.nz, bs.speed);
+      spawnCollisionSparks(bs.x, bs.y, bs.z, bs.nx, bs.nz, bs.speed, bs.cars);
       playerEntity.lastCollisionSpark = null;
     }
     updateSparks(dt);
@@ -5264,6 +5273,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     update,
     setCollisionListener,
     setHardHitListener,
+    spawnCollisionSparks,
     setBoatOffListener,
     takeCar,
     nearestCar,
