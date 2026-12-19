@@ -1217,9 +1217,12 @@ async function initApp() {
     controllerManager.smashCars(hit, b.g + b.y + 0.56, closing, a.hex, b);
     trafficSystem.spawnCollisionSparks(hit.x, 0.56, hit.z, hit.nx, hit.nz, closing, true);
   };
-  controllerManager.onWallSmash = (at, strength, brick) => {
+  controllerManager.onWallSmash = (at, strength, brick, speed = 0) => {
     audioSystem.cue(brick ? 'thud' : 'fence', at, 0.6 + strength * 0.4);
-    audioSystem.cue('crash', at, 0.7 + strength * 0.3);
+    // The collision voice already carries the metal, bass and glass at
+    // high speed. Fade the second crunch out as that voice takes over.
+    const crunch = 1 - Math.min(1, Math.max(0, (speed - 24) / 30));
+    if (crunch) audioSystem.cue('crash', at, (0.7 + strength * 0.3) * crunch);
   };
   controllerManager.parkedCars = parkedCars;
   const settleParked = p => controllerManager.settleParked(p);

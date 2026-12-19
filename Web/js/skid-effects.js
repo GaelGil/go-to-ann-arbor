@@ -216,23 +216,25 @@ function createSkidEffects(scene) {
 
   // A radiator bursts once. A wreck can then vent for a few seconds at rest.
   // Hold a bounded set of references and reuse the tyre smoke sprites for both.
-  const hoods = Array.from({ length: 12 }, () => ({ car: null, time: 0, wait: 0 }));
+  const hoods = Array.from({ length: 12 }, () => ({ car: null, pivot: null, x: 0, z: 0, end: 1, time: 0, wait: 0 }));
   let nextHood = 0, steaming = 0;
-  function crash(x, y, z, vx, vz, closing, wreck) {
+  function crash(x, y, z, vx, vz, closing, wreck, nx = 0, nz = 0) {
     if (!(closing > 24)) return;
     const k = Math.min(1, (closing - 24) / 65), count = Math.round(7 + k * 15);
     for (let i = 0; i < count; i++) {
       const s = S[smokeCursor]; smokeCursor = (smokeCursor + 1) % MAX_SMOKE;
       const angle = random() * Math.PI * 2, speed = 1 + random() * (2 + k * 4);
       const carry = random() * 0.095;
-      s.x = x + Math.sin(angle) * 0.6; s.y = y + random() * 0.35; s.z = z + Math.cos(angle) * 0.6;
-      s.vx = Math.sin(angle) * speed + vx * carry; s.vz = Math.cos(angle) * speed + vz * carry;
+      const dx = Math.sin(angle), dz = Math.cos(angle);
+      const back = 2 * Math.min(0, dx * nx + dz * nz);
+      s.x = x + (dx - back * nx) * 0.6; s.y = y + random() * 0.35; s.z = z + (dz - back * nz) * 0.6;
+      s.vx = (dx - back * nx) * speed + vx * carry; s.vz = (dz - back * nz) * speed + vz * carry;
       s.vy = 0.35 + random() * 2.6;
       s.r = 0.66 + random() * 0.56; s.life = 1 + random() * 0.38;
       s.age = 0; s.k = 0.71 + random() * 0.24; s.grow = 2.8;
     }
     puffing = true;
-    if (!wreck?.mat || wreck.gone) return;
+    if (!(wreck?.mat || wreck?.chassisPivot) || wreck.gone) return;
     let slot = hoods[nextHood];
     for (const h of hoods) if (h.car === wreck) { slot = h; break; }
     if (slot.car !== wreck) {
@@ -240,19 +242,34 @@ function createSkidEffects(scene) {
       nextHood = (nextHood + 1) % hoods.length;
     }
     slot.car = wreck; slot.time = 12 + k * 3; slot.wait = 0.35;
+    slot.pivot = wreck.chassisPivot;
+    if (slot.pivot) {
+      slot.x = wreck.position.x; slot.z = wreck.position.z;
+      slot.end = Math.sin(wreck.heading) * nx + Math.cos(wreck.heading) * nz > 0 ? -1 : 1;
+    }
   }
-  function steam(dt) {
+  function steam(dt, player) {
     for (const h of hoods) {
       const c = h.car;
       if (!c) continue;
       h.time -= dt;
-      if (h.time <= 0 || c.gone) { h.car = null; steaming--; continue; }
+      if (h.pivot) {
+        // The player entity is reused. Don't take the steam along on a
+        // teleport, into the next car or down the street after driving off.
+        if (c !== player || h.pivot !== c.chassisPivot || (!c.tumble && Math.abs(c.speed) > 6)
+          || Math.abs(c.position.x - h.x) + Math.abs(c.position.z - h.z) > 10) h.time = 0;
+        h.x = c.position.x; h.z = c.position.z;
+      }
+      if (h.time <= 0 || c.gone) { h.car = h.pivot = null; steaming--; continue; }
       // Steam clings to a stopped car. A flying wreck leaves the burst behind.
       if ((h.wait -= dt) > 0 || c.tumble?.clear > 0.2 || c.vx * c.vx + c.vz * c.vz > 25) continue;
       h.wait = 0.11 + random() * 0.07;
-      wp.set(0.25, 0.9, c.halfL * 0.68).applyMatrix4(c.mat);
+      if (h.pivot) {
+        if (Math.abs(c.speed) > 5) continue;
+        h.pivot.localToWorld(wp.set(0.19, 0.78, h.end * (c.boxL || 2.18) * 0.72));
+      } else wp.set(0.25, 0.9, c.halfL * 0.68).applyMatrix4(c.mat);
       const s = S[smokeCursor]; smokeCursor = (smokeCursor + 1) % MAX_SMOKE;
-      s.x = wp.x; s.y = Math.max(c.g + 0.28, wp.y); s.z = wp.z;
+      s.x = wp.x; s.y = Math.max((h.pivot ? c.position.y : c.g) + 0.28, wp.y); s.z = wp.z;
       s.vx = random() * 0.42 - 0.24; s.vz = random() * 0.36 - 0.18; s.vy = 1.15 + random() * 0.75;
       s.age = 0; s.r = 0.35 + random() * 0.22; s.life = 1.35 + random() * 0.5;
       s.k = 0.54 * Math.min(1, h.time / 3); s.grow = 2.5;
@@ -262,7 +279,7 @@ function createSkidEffects(scene) {
 
   function update(dt, car, driving, camera) {
     dt = Math.min(dt, 0.05);
-    if (steaming) steam(dt);
+    if (steaming) steam(dt, car);
     // none while the car rides out a crash (controllers.js tumbleStep) or is off the ground: its wheels aren't on the
     // road, and the slide it had going in is left over in car.skid, which only the driving sets
     const skid = driving && car && !car.tumble && !car.airborne ? car.skid || 0 : 0;

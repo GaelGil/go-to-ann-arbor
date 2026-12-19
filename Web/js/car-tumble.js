@@ -39,6 +39,9 @@ const SHOVE_GRIP = 1.45;
 // A crash that changes the player's car's speed by more than this (m/s, about 27 mph) is played out (controllers.js),
 // and one that changes a parked car's or one in traffic's by more than this (about 16 mph)
 const TUMBLE_DV = 12, OTHER_TUMBLE_DV = 7;
+// Switch to the wall rebound model above 40 mph. A launch also needs
+// this much speed perpendicular to the wall.
+const WALL_LAUNCH_SPEED = 18;
 
 // What a tumbling car sets off around it, set by main.js: `scrape(x, y, z, vx, vy, vz, n)`, sparks where its body (not
 // a wheel) slides on the ground faster than SCRAPE_SPEED (wire-sparks.js)
@@ -66,7 +69,7 @@ function createTumble(kind, { x, y, z, yaw, pitch = 0, roll = 0, vx = 0, vz = 0,
     v: new THREE.Vector3(vx, 0, vz),
     q: new THREE.Quaternion().setFromEuler(new THREE.Euler(-pitch, yaw, -roll, 'YXZ')),
     w: new THREE.Vector3(0, w, 0),
-    t: 0, still: 0, settle: null, big: false, lift: 0, now: 0, clear: 0, lastSlam: -1, launchSpeed: 0
+    t: 0, still: 0, settle: null, big: false, lift: 0, now: 0, clear: 0, lastSlam: -1, launchSpeed: 0, wallImpact: false
   };
 }
 
@@ -113,6 +116,27 @@ function kickTumble(T, nx, nz, dv, hx, hz, atY = null, launch = 1) {
   }
   T.w.add(_tq);
   return Math.sqrt(T.w.x * T.w.x + T.w.z * T.w.z) - before;
+}
+
+// A wall arrests the bumper. The far end comes up, the opposite pitch to a
+// car scooping another up. Give the nose room to dive without driving the
+// wheels into the road on the first substep. Otherwise the ground impulse
+// catapults tall vehicles much higher than low ones at the same speed.
+function kickWallTumble(T, nx, nz, speed, hx, hz) {
+  _f.set(0, 0, 1).applyQuaternion(T.q);
+  const along = Math.abs(nx * _f.x + nz * _f.z), across = Math.abs(nx * _f.z - nz * _f.x);
+  const halfL = T.body.size[2] / 2 - 0.25, halfW = T.body.size[0] / 2;
+  const reach = halfL * along + halfW * across;
+  const lift = 2.5 + 0.1 * Math.min(72, speed - WALL_LAUNCH_SPEED);
+  const pitch = Math.min(6, lift * 0.9 / Math.max(1, reach));
+  const offset = (hz - T.p.z) * nx - (hx - T.p.x) * nz;
+  const limit = lift * 0.09 / Math.max(1, halfL * across + halfW * along);
+  const twist = Math.max(-limit, Math.min(limit, offset * pitch * 0.36));
+  T.wallImpact = true;
+  T.launchSpeed = T.v.y = lift;
+  T.w.x = -nz * pitch + nx * twist;
+  T.w.z = nx * pitch + nz * twist;
+  return pitch;
 }
 
 // Moved (dx, dz) by something solid it met (a wall, a car): moved with it, and the speed into it gone
@@ -190,11 +214,23 @@ function stepTumble(T, dt, ground, curb, right = true, rock = 0) {
     T.settle.t = Math.min(1, T.settle.t + dt / (T.settle.rocked ? 0.65 : 0.9));
     const e = T.settle.t * T.settle.t * (3 - 2 * T.settle.t);
     T.q.slerpQuaternions(T.settle.q0, T.settle.q1, e);
-    T.p.y = T.settle.y0 + (ground(T.p.x, T.p.z) + CH - T.settle.y0) * e;
+    const floor = ground(T.p.x, T.p.z);
+    T.p.y = T.settle.y0 + (floor + CH - T.settle.y0) * e;
+    if (T.settle.up < 0.9) {
+      // Rock back over the lowest edge. Interpolating height alone buries
+      // the doors halfway through righting a car that landed on its roof.
+      _u.set(0, 1, 0).applyQuaternion(_wq.copy(T.q).conjugate());
+      const support = Math.abs(_u.x) * W / 2 + Math.abs(_u.z) * (L / 2 - 0.25)
+        + (_u.y >= 0 ? CH : CH - H) * _u.y;
+      T.p.y = Math.max(T.p.y, floor + support);
+    }
     T.v.set(0, 0, 0); T.w.set(0, 0, 0);
     return T.settle.t >= 1 ? 'righted' : 'moving';
   }
   const n = 4, h = dt / n, r = _r;
+  // A crumpled end drags after landing. Bleed off the spin so a car
+  // doesn't keep pirouetting on its nose after a diagonal strike.
+  if (T.wallImpact && T.lastSlam >= 0) T.w.multiplyScalar(Math.exp(-0.44 * dt));
   // (the fastest body corner sliding on the ground this step, for its sparks)
   let scrape = 0, sx = 0, sy = 0, sz = 0, svx = 0, svz = 0;
   const canSlam = T.t - T.lastSlam > 0.08;
@@ -243,11 +279,12 @@ function stepTumble(T, dt, ground, curb, right = true, rock = 0) {
       // Lose energy to crumpling once per landing. A second axle hitting
       // during that same bounce still has to respect the rebound limit.
       if (strike > 4 && T.t - T.lastSlam > 0.08) {
-        const loss = Math.min(0.22, strike * 0.011);
+        const loss = T.wallImpact ? Math.min(0.32, strike * 0.019) : Math.min(0.22, strike * 0.011);
         T.v.multiplyScalar(1 - loss);
         T.w.multiplyScalar(1 - loss);
         T.lastSlam = T.t;
       }
+      if (T.wallImpact && T.lastSlam >= 0 && T.w.lengthSq() > 64) T.w.setLength(8);
       if (T.lastSlam >= 0) T.v.y = Math.min(T.v.y, 0.52 * T.launchSpeed);
     }
     // (out of the ground once, by the deepest corner: each pushing it out on its own sent it up too far)
@@ -282,6 +319,24 @@ function stepTumble(T, dt, ground, curb, right = true, rock = 0) {
   return 'moving';
 }
 
+// Project the tilted box onto the two horizontal axes used for wall
+// contacts. Keep the usual bumper clearance throughout a rollover.
+function tumbleFootprint(T, body) {
+  const { size, h } = T.body;
+  _wq.copy(T.q).conjugate();
+  for (let axis = 0; axis < 2; axis++) {
+    if (axis) _u.set(body.sin, 0, body.cos);
+    else _u.set(body.cos, 0, -body.sin);
+    _u.applyQuaternion(_wq);
+    const extent = Math.abs(_u.x) * size[0] / 2 + Math.abs(_u.y) * Math.max(h, size[1] - h)
+      + Math.abs(_u.z) * (size[2] / 2 - 0.25);
+    if (axis) body.hz = Math.max(body.hz, extent);
+    else body.hx = Math.max(body.hx, extent);
+  }
+  body.extX = Math.abs(body.cos) * body.hx + Math.abs(body.sin) * body.hz;
+  body.extZ = Math.abs(body.sin) * body.hx + Math.abs(body.cos) * body.hz;
+}
+
 // Where it stands and how it's turned, as a car is drawn: (x, y, z) the ground under it when upright, heading (yaw),
 // pitch (nose up) and roll, for the Euler (-pitch, yaw, -roll, 'YXZ')
 const _e = new THREE.Euler();
@@ -303,4 +358,4 @@ function headingOf(T) {
   return Math.atan2(_f.x, _f.z);
 }
 
-export { tumbleHooks, TUMBLE_DV, OTHER_TUMBLE_DV, SHOVE_GRIP, TUMBLE_BODY, TRIP_GRIP, tumbleBody, createTumble, kickTumble, pushTumble, stepTumble, poseOf, tumbleMatrix, headingOf };
+export { tumbleHooks, TUMBLE_DV, OTHER_TUMBLE_DV, WALL_LAUNCH_SPEED, SHOVE_GRIP, TUMBLE_BODY, TRIP_GRIP, tumbleBody, createTumble, kickTumble, kickWallTumble, pushTumble, stepTumble, tumbleFootprint, poseOf, tumbleMatrix, headingOf };

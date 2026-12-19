@@ -110,9 +110,9 @@ function createWallDebris(scene, { ground = null } = {}) {
     }
   }
 
-  // The contact normal points into the other car. Carry pieces along with the
-  // incoming body, with the widest fan for the small, light bits of glass.
-  function smashCar(x, y, z, vx, vz, nx, nz, closing, colorA, colorB) {
+  // Carry pieces into the other car with the incoming body. For a wall
+  // the normal and velocity point back out, so keep the whole fan outside.
+  function smashCar(x, y, z, vx, vz, nx, nz, closing, colorA, colorB, wall = false) {
     if (!(closing > 20)) return;
     const k = Math.min(1, (closing - 20) / 69);
     const count = Math.round(11 + 44 * k), hubs = k > 0.72 ? 2 : 1;
@@ -124,7 +124,7 @@ function createWallDebris(scene, { ground = null } = {}) {
       const lateral = (random() - 0.5) * 1.72;
       const side = (random() - 0.5) * (7 + 15 * k) * (type === 'shard' ? 1.32 : 0.8);
       const carry = 0.08 + random() * 0.32;
-      const forward = (random() - 0.3) * (3 + 7 * k);
+      const forward = (random() - (wall ? 0 : 0.3)) * (3 + 7 * k);
       add(type, x + nz * lateral, y + random() * 0.48, z - nx * lateral,
         vx * carry + nx * forward + nz * side, 1.25 + random() * (3.2 + 5.8 * k) * (type === 'shard' ? 1 : 0.7),
         vz * carry + nz * forward - nx * side);

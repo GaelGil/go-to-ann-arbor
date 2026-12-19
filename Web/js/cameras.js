@@ -500,7 +500,10 @@ class CameraSystem {
       if (cop?.airborne) jc.copSeen = 0; else jc.copSeen = (jc.copSeen ?? 0) + dt;
     }
     const copHolds = cop && jc.copFlew && (cop.airborne || jc.copSeen < 0.6) && jc.after < 3;
-    if (jc.after > (jc.trick ? .16 : jc.stats ? 1.0 : 0.8) && !copHolds) return this.endJumpCam(), false;
+    // A roof landing can outlast the usual hold. Finish righting the car
+    // outside instead of cutting to an inverted cockpit mid-roll.
+    const righting = this.activePresetId === 'pov' && entity.tumble?.wallImpact;
+    if (jc.after > (jc.trick ? .16 : jc.stats ? 1.0 : 0.8) && !copHolds && !righting) return this.endJumpCam(), false;
     // A riding dog gets a moving shot, with the usual jump camera as
     // fallback if a building cuts it off or a cruiser follows the jump.
     if (jc.windowTime) {

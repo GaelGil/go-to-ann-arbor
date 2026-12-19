@@ -486,7 +486,7 @@ class CityAudioSystem {
     const light = a.type === 'cyclist' || b.type === 'cyclist';
     const severity = clamp((speed - 0.8) / 22, 0, 1) * (light ? 0.65 : 1);
     const intensity = (0.12 + 0.88 * Math.sqrt(severity)) * (light ? 0.7 : 1);
-    const heavy = !light && impact.kind === 'vehicle' ? clamp((speed - 24) / 61, 0, 1) : 0;
+    const heavy = !light && (impact.kind === 'vehicle' || impact.kind === 'wall') ? clamp((speed - 24) / 61, 0, 1) : 0;
     // The physics record is reused. emit() copies this position so the crash remains at the contact point.
     if (!this.emit('crash', { id: a, x, y, z, seed: ++this.collisionSequence }, { severity, intensity, heavy })) return honked;
     contact.played = now;

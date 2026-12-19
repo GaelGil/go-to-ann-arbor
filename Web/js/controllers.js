@@ -7,7 +7,10 @@ import { carCargoGroup, stepCarried, carriedLeft } from './car-cargo.js';
 import { carDecorGroup, TREE_OFF_DV } from './holidays.js';
 import { createBoatWake } from './boat-wake.js';
 import * as THREE from 'three/webgpu';
-import { TUMBLE_DV, OTHER_TUMBLE_DV, tumbleBody, createTumble, kickTumble, pushTumble, stepTumble, poseOf, headingOf } from './car-tumble.js';
+import {
+  TUMBLE_DV, OTHER_TUMBLE_DV, WALL_LAUNCH_SPEED, tumbleBody, createTumble, kickTumble, kickWallTumble,
+  pushTumble, stepTumble, tumbleFootprint, poseOf, headingOf
+} from './car-tumble.js';
 import { color, float, mix, smoothstep } from 'three/tsl';
 import {
   TOWN_BOUNDS,
@@ -578,10 +581,38 @@ function dogCarAt(car, p, margin) {
   o.cs = Math.cos(car.heading); o.sn = Math.sin(car.heading);
   return c;
 }
-const wallHit = { closing: 0, dv: 0, x: 0, z: 0 };
+// A square hit can still catch just one headlight at the end of a wall.
+// Project the touching wall vertices along the bumper and centre the
+// impulse and debris on just the part of the bumper that made contact.
+function wallOffset(c, x, z, nx, nz, half) {
+  const p = c.polygon, o = c.obb;
+  let lo = Infinity, hi = -Infinity;
+  for (let r = -1; r < (p ? p.holes.length : 0); r++) {
+    const ring = p && (r < 0 ? p.outer : p.holes[r]);
+    for (let i = 0; i < (ring ? ring.length : 4); i++) {
+      let dx, dz;
+      if (ring) {
+        dx = ring[i].x - x; dz = ring[i].z - z;
+      } else if (o) {
+        const u = i & 1 ? o.hx : -o.hx, v = i & 2 ? o.hz : -o.hz;
+        dx = o.cx - x + u * o.cs + v * o.sn;
+        dz = o.cz - z - u * o.sn + v * o.cs;
+      } else {
+        dx = (i & 1 ? c.maxX : c.minX) - x;
+        dz = (i & 2 ? c.maxZ : c.minZ) - z;
+      }
+      if (Math.abs(dx * nx + dz * nz) > 0.12) continue;
+      const t = dz * nx - dx * nz;
+      lo = Math.min(lo, t); hi = Math.max(hi, t);
+    }
+  }
+  return lo <= half && hi >= -half ? (Math.max(lo, -half) + Math.min(hi, half)) * 0.5 : 0;
+}
+
+const wallHit = { closing: 0, dv: 0, x: 0, z: 0, vx: 0, vz: 0 };
 // (`at`: something narrow it met, a pole or a trunk, { x, z }: the contact is where that stands, on the car's skin,
 // not the middle of the face that met it, so a pole caught on a corner swings the car round it)
-function carWallImpulse(car, sin, cos, x, z, nx, nz, mass, hw = 0.86, hl = 2.18, at = null) {
+function carWallImpulse(car, sin, cos, x, z, nx, nz, mass, hw = 0.86, hl = 2.18, at = null, wallSpeed = 0, wall = null) {
   // the point of contact: the car's corners deepest into the wall, averaged (a flat face meets it along its middle)
   let min = Infinity, sx = 0, sz = 0, n = 0;
   for (let k = 0; k < 4; k++) {
@@ -591,15 +622,43 @@ function carWallImpulse(car, sin, cos, x, z, nx, nz, mass, hw = 0.86, hl = 2.18,
     if (d < min - 0.12) { min = d; sx = ox; sz = oz; n = 1; }
     else if (d < min + 0.12) { if (d < min) min = d; sx += ox; sz += oz; n++; }
   }
-  let ax = sx / n, az = sz / n;
+  let ax = sx / n, az = sz / n, offset = 0;
   if (at) {
     // the post, in the car's frame, held to its outline
     const px = at.x - x, pz = at.z - z;
     const lx = Math.max(-hw, Math.min(hw, px * cos - pz * sin)), lz = Math.max(-hl, Math.min(hl, px * sin + pz * cos));
     ax = cos * lx + sin * lz; az = -sin * lx + cos * lz;
+  } else if (wallSpeed && n === 2) {
+    offset = wallOffset(wall, x + ax, z + az, nx, nz, Math.abs(sin * nx + cos * nz) > 0.7 ? hw : hl);
+    ax -= nz * offset; az += nx * offset;
   }
   wallHit.x = x + ax; wallHit.z = z + az;
   let vx = sin * car.speed + (car.vx || 0), vz = cos * car.speed + (car.vz || 0), w = car.angularVel || 0;
+  if (wallSpeed) {
+    // A hard stop crushes the whole leading edge. The single-corner
+    // impulse below can leave the centre still travelling INTO the wall
+    // after yaw has been capped. Solve the rebound along the normal and
+    // lose only part of the momentum along the face to sliding friction.
+    const out = wallSpeed * (0.18 - 0.06 * Math.max(0, Math.min(1, (wallSpeed - WALL_LAUNCH_SPEED) / 71)));
+    const slide = vx * nz - vz * nx;
+    const drag = Math.sign(slide) * Math.min(Math.abs(slide) * 0.5, wallSpeed * 0.45);
+    vx = nx * out + nz * (slide - drag);
+    vz = nz * out - nx * (slide - drag);
+    // Average the load over the crushed edge. Crossing the angle where
+    // one headlight touches first shouldn't suddenly reverse the spin.
+    const f = sin * nx + cos * nz, r = cos * nx - sin * nz;
+    const arm = offset + f * r * (hw / Math.max(0.32, Math.abs(r)) - hl / Math.max(0.32, Math.abs(f)));
+    const turn = (arm * (wallSpeed + out) - (ax * nx + az * nz) * drag) * 0.52 / (hw * hw + hl * hl);
+    const limit = Math.min(3.2, out / hl, 3.2 * wallSpeed / Math.max(1, Math.abs(slide)));
+    car.angularVel = Math.max(-limit, Math.min(limit, w + turn));
+    car.speed = vx * sin + vz * cos;
+    car.vx = vx - sin * car.speed;
+    car.vz = vz - cos * car.speed;
+    wallHit.closing = wallSpeed;
+    wallHit.dv = wallSpeed + out;
+    wallHit.vx = vx; wallHit.vz = vz;
+    return wallHit;
+  }
   const closing = -((vx + w * az) * nx + (vz - w * ax) * nz);
   wallHit.closing = closing; wallHit.dv = 0;
   if (closing <= 0) return wallHit;
@@ -3011,6 +3070,7 @@ class ThirdPersonControllerManager {
     }
 
     const body = collisionBody(mode, radius, carEntity ? carEntity.heading : 0, 0, carEntity, this._horizontalBody ??= {});
+    if (carEntity?.tumble?.launchSpeed) tumbleFootprint(carEntity.tumble, body);
     const { sin: sinH, cos: cosH, extX, extZ } = body;
     const contact = this._buildingContact ??= { nx: 0, nz: 0, depth: 0 };
 
@@ -3132,22 +3192,35 @@ class ThirdPersonControllerManager {
         if (entity?.type === 'cyclist' && into > RIDER_THROW_SPEED && into > Math.abs(entity.speed) * 0.6) {
           this._riderThrow = Math.max(this._riderThrow || 0, Math.abs(entity.speed));
         }
-        if (this._collisionListener && entity && entity.type !== 'person' && !c.quiet) {
-          const sin = carEntity ? sinH : Math.sin(entity.heading);
-          const cos = carEntity ? cosH : Math.cos(entity.heading);
-          const approachSpeed = -((sin * entity.speed + (entity.vx || 0)) * nx + (cos * entity.speed + (entity.vz || 0)) * nz);
-          const support = carEntity ? Math.abs(nx * cos - nz * sin) * body.hx + Math.abs(nx * sin + nz * cos) * body.hz : radius;
-          this.reportCollision(entity, c, 'building', pos.x - nx * support, pos.y + (heli ? 1.1 : 0.56), pos.z - nz * support,
-            nx, 0, nz, approachSpeed);
+        const tree = carEntity && (c.fixedTree || (hasShaft(c.knock) ? c.knock : null));
+        const narrow = tree || (c.maxX - c.minX < 1.4 && c.maxZ - c.minZ < 1.4);
+        const wall = carEntity && !carEntity.bike && !narrow && !c.barrier && !c.knock && !c.thin && !c.rig
+          && !c.stepOn && !c.stand && !(c.solid && c.obb);
+        // Only velocity into the wall counts. A car brushing along it or
+        // spinning a corner back into it mustn't get another launch.
+        let wallSpeed = 0;
+        if (entity && entity.type !== 'person' && !c.quiet) {
+          const sin = carEntity ? sinH : Math.sin(entity.heading), cos = carEntity ? cosH : Math.cos(entity.heading);
+          const vx = sin * entity.speed + (entity.vx || 0), vz = cos * entity.speed + (entity.vz || 0);
+          const approach = -(vx * nx + vz * nz);
+          if (wall && carEntity === this.entities.car && !carEntity.trailer && !carEntity.rig && !carEntity.machine
+            && approach > 1.5 && vx * vx + vz * vz > WALL_LAUNCH_SPEED * WALL_LAUNCH_SPEED
+            && (c.wall || (!c.jump && !c.rampSide && isBuildingSolid(c)))) {
+            wallSpeed = approach;
+          }
+          if (!wallSpeed && this._collisionListener) {
+            const support = carEntity ? Math.abs(nx * cos - nz * sin) * body.hx + Math.abs(nx * sin + nz * cos) * body.hz : radius;
+            this.reportCollision(entity, c, 'building', pos.x - nx * support, pos.y + (heli ? 1.1 : 0.56), pos.z - nz * support,
+              nx, 0, nz, approach);
+          }
         }
 
         if (carEntity) {
           // (a pole, a trunk or a post: met where it stands)
-          const tree = c.fixedTree || (hasShaft(c.knock) ? c.knock : null);
-          const narrow = tree || (c.maxX - c.minX < 1.4 && c.maxZ - c.minZ < 1.4);
           const post = narrow ? (this._post ??= { x: 0, z: 0 }) : null;
           if (post) { post.x = (c.minX + c.maxX) / 2; post.z = (c.minZ + c.maxZ) / 2; }
-          const hit = carWallImpulse(carEntity, sinH, cosH, pos.x, pos.z, nx, nz, carEntity.drive?.mass || 1500, body.hx, body.hz, post);
+          const hit = carWallImpulse(carEntity, sinH, cosH, pos.x, pos.z, nx, nz, carEntity.drive?.mass || 1500, body.hx, body.hz, post, wallSpeed, c);
+          if (wallSpeed) this.reportCollision(entity, c, 'wall', hit.x, pos.y + 0.56, hit.z, nx, 0, nz, wallSpeed);
           if (carEntity.bike && hit.closing > MOTO_THROW_SPEED) this._motoThrow = Math.max(this._motoThrow || 0, hit.closing);
           // a parked trailer's boat hit hard enough (11 mph) is knocked off it, shoved on the way the car pushed (trailers.js)
           if (c.rig && hit.closing > 5) this.truckRigs?.knockBoat?.(c.rig, -nx * hit.closing * 0.45, -nz * hit.closing * 0.45);
@@ -3157,13 +3230,12 @@ class ThirdPersonControllerManager {
             if (Math.abs(vx * nz - vz * nx) > 9) this.wireSparks.scrape(hit.x, pos.y + 0.45, hit.z, vx, 0, vz, 2);
           }
           if (hit.closing > 0.5) {
-            this.carImpactKick(carEntity, sinH, cosH, nx, nz, hit.dv, hit.x, hit.z, tree);
-            // (a wall taken hard, not a post, a barrier or a fence: the big hit, smashWall; nor a pump island's curb, the
-            // bleachers or a road work machine, which have no siding or brick to throw)
-            if (hit.closing > WALL_SMASH && !narrow && !c.barrier && !c.knock && !c.thin && !c.rig && !c.stepOn && !c.stand && !(c.solid && c.obb)
-              && !carEntity.bike) this.smashWall(carEntity, c, hit, nx, nz, pos);
-            if (!tree && hit.closing > 2.2) {
-              carEntity.lastCollisionSpark = { x: hit.x, y: 0.56, z: hit.z, nx, nz, speed: hit.closing };
+            this.carImpactKick(carEntity, sinH, cosH, nx, nz, hit.dv, hit.x, hit.z, tree, false, wallSpeed ? hit : null);
+            if (wall && hit.closing > WALL_SMASH) this.smashWall(carEntity, c, hit, nx, nz, pos, wallSpeed);
+            if (!tree && hit.closing > 2.2 && !(carEntity.lastCollisionSpark?.speed >= hit.closing)) {
+              const spark = carEntity.lastCollisionSpark = carEntity._wallSpark ??= {};
+              spark.x = hit.x; spark.y = wallSpeed ? pos.y + 0.56 - groundHeight(hit.x, hit.z) : 0.56; spark.z = hit.z;
+              spark.nx = nx; spark.nz = nz; spark.speed = hit.closing; spark.wall = !!wallSpeed;
             }
           }
         }
@@ -3275,29 +3347,39 @@ class ThirdPersonControllerManager {
     if (launching || abs) triggerRumble(abs ? 0.35 + 0.3 * road.snow : 0, launching ? 0.3 + 0.3 * (1 - s) : 0, 0.12);
   }
 
-  // Lamp: the player's car driven hard into a wall (resolveHorizontalCollision): pieces of the wall thrown back out
-  // from where it was hit (wall-debris.js: pieces of what the wall is made of, a few
-  // shards of glass), the crack and crunch of it (main.js onWallSmash), and, hard enough to throw the
-  // car about (car-tumble.js), its tail thrown up over its nose and a hop off the ground, as a car stopped dead by a
-  // wall is, rather than only rocked; the wall itself stands as it was
-  smashWall(car, c, hit, nx, nz, pos) {
-    // (only a building's wall throws pieces, of what it's made of: houses.js and buildings.js say, `c.wall`; a
-    // landmark, a retaining wall, a bridge's side or anything else just stops the car)
-    if (car !== this.entities.car || !c.wall || (this._smashAt ?? -Infinity) > performance.now() - 600) return;
-    this._smashAt = performance.now();
+  // Only the surveyed buildings and houses know their cladding. Other
+  // solid walls can still break up the car. Both sprays leave the face
+  // on the street side, including on an upper deck or an airborne hit.
+  smashWall(car, c, hit, nx, nz, pos, wallSpeed = 0) {
+    if (car !== this.entities.car || (!c.wall && wallSpeed <= 20)) return;
+    // Don't let a scrape suppress a much harder hit a moment later.
+    this.stopOnImpact(wallSpeed);
+    const now = performance.now();
+    if ((this._smashAt ?? -Infinity) > now - 600 && wallSpeed <= Math.max(20, this._smashSpeed * 1.5)) return;
+    this._smashAt = now; this._smashSpeed = hit.closing;
     const strength = Math.max(0, Math.min(1, (hit.closing - WALL_SMASH) / 30));
-    const brick = c.wall.look !== 'siding' && c.wall.look !== 'shake';
-    const g = this.getGroundHeight(hit.x, hit.z, 'car');
-    this.wallDebris?.smash(hit.x, g, hit.z, nx, nz, strength, c.wall);
-    this.onWallSmash?.({ x: hit.x, y: g + 0.8, z: hit.z }, strength, brick);
+    const g = wallSpeed ? pos.y : this.getGroundHeight(hit.x, hit.z, 'car');
+    if (c.wall) {
+      const brick = c.wall.look !== 'siding' && c.wall.look !== 'shake';
+      this.wallDebris?.smash(hit.x, g, hit.z, nx, nz, strength, c.wall);
+      const at = this._wallSound ??= {};
+      at.x = hit.x; at.y = g + 0.8; at.z = hit.z;
+      this.onWallSmash?.(at, strength, brick, wallSpeed);
+    }
+    if (wallSpeed > 20) {
+      const x = hit.x + nx * 0.36, z = hit.z + nz * 0.36, y = g + 0.56;
+      const paint = this.carLook?.hex;
+      this.wallDebris?.smashCar(x, y, z, hit.vx, hit.vz, nx, nz, wallSpeed, paint, paint, true);
+      this.skidEffects?.crash(x, y, z, hit.vx, hit.vz, wallSpeed, car, nx, nz);
+    }
     const T = car.tumble;
-    if (T) {
+    if (T && !wallSpeed && !T.launchSpeed) {
       // the nose driven down and the tail up (about the axis along the wall), and a hop
       const k = Math.min(3.2, 0.9 + strength * 2.6);
       T.w.x += -nz * k; T.w.z += nx * k;
       T.v.y = Math.max(T.v.y, 1 + strength * 2.2);
     }
-    log(`[crash] into a ${c.wall.look} wall at ${Math.round(hit.closing * 2.237)} mph`);
+    log(`[crash] into a ${c.wall?.look || 'solid'} wall at ${Math.round(hit.closing * 2.237)} mph`);
   }
 
   // The player's car's cargo riding its moves (car-cargo.js stepCarried): a piece that comes off is thrown on, to land
@@ -3347,12 +3429,13 @@ class ThirdPersonControllerManager {
 
   // The hit point and change in normal speed determine a rollover.
   // Only feedback and suspension use the extra kick from a trunk.
-  carImpactKick(car, sin, cos, nx, nz, dv, hx, hz, tree = null, carHit = false) {
+  carImpactKick(car, sin, cos, nx, nz, dv, hx, hz, tree = null, carHit = false, wall = null) {
     this.parkedCars?.looseSnow?.impact(car, dv, hx, hz);
+    const wallSpeed = wall?.closing > WALL_LAUNCH_SPEED ? wall.closing : 0;
     const trunk = tree && car === this.entities.car && !car.bike;
     if (car === this.entities.car) {
       const felt = trunk ? treeStrike(car, tree, sin, cos, nx, nz, dv) : dv;
-      this.feelHit(carHit ? felt : Math.min(15, felt));
+      this.feelHit(wallSpeed ? 15 + (wallSpeed - WALL_LAUNCH_SPEED) * 0.7 : carHit ? felt : Math.min(15, felt));
     }
     // a tree on its roof goes on as the car was going before the hit, up off it (holidays.js)
     if (car === this.entities.car && this.carLook?.deco === 1 && dv > TREE_OFF_DV && this.flyingTrees) {
@@ -3385,9 +3468,13 @@ class ThirdPersonControllerManager {
       const ld = (car.chassisPivot || car.mesh)?.getObjectByName('CarCargo')?.userData.load;
       if (ld) ld.jolt = Math.max(ld.jolt, dv);
     }
-    if (car === this.entities.car && !car.bike && !car.trailer && !car.rig && !car.machine && !car.tumble && dv > TUMBLE_DV * (car.tumbleK || 1)) this.startTumble(car, nx, nz, dv, hx, hz, carHit); // (no box for a semi, a rig with its trailer or a machine: car-tumble.js)
+    // Skimming along a facade, leave the driver steering. A launched car
+    // could slide for blocks before regaining traction at motorway speed.
+    const glance = wall && (!wallSpeed || Math.abs(wall.vx * nz - wall.vz * nx) > wallSpeed * 0.78);
+    if (car === this.entities.car && !car.bike && !car.trailer && !car.rig && !car.machine && !car.tumble
+      && !glance && dv > TUMBLE_DV * (car.tumbleK || 1)) this.startTumble(car, nx, nz, dv, hx, hz, carHit, wallSpeed);
     if (trunk) return;
-    const kick = carHit ? suspensionKick(dv) : Math.min(12, dv);
+    const kick = carHit || wallSpeed ? suspensionKick(dv) : Math.min(12, dv);
     car.pitchVel = (car.pitchVel || 0) + (sin * nx + cos * nz) * kick * 0.18;
     car.rollVel = (car.rollVel || 0) - (cos * nx - sin * nz) * kick * 0.24;
     car.heaveVel = (car.heaveVel || 0) + kick * 0.1;
@@ -5519,12 +5606,13 @@ class ThirdPersonControllerManager {
 
   // A hard crash (a change of speed over TUMBLE_DV) hands the car to a rigid-body simulation (car-tumble.js) until it's
   // back on its wheels, and the driving takes over again
-  startTumble(c, nx, nz, dv, hx, hz, carHit = false) {
+  startTumble(c, nx, nz, dv, hx, hz, carHit = false, wallSpeed = 0) {
     const T = c.tumble = createTumble(c.kind || this.carLook?.kind, { x: c.position.x, y: c.position.y, z: c.position.z, yaw: c.heading,
       pitch: c.groundPitch || 0, roll: c.groundRoll || 0, vx: Math.sin(c.heading) * c.speed + (c.vx || 0), vz: Math.cos(c.heading) * c.speed + (c.vz || 0), w: c.angularVel || 0 });
     T.paving = !c.airborne && Math.abs(c.position.y - groundHeight(c.position.x, c.position.z)) < .035;
     if (dv) {
-      const tip = kickTumble(T, nx, nz, dv, hx, hz, null, carHit ? 0.33 : 0);
+      const tip = wallSpeed ? kickWallTumble(T, nx, nz, wallSpeed, hx, hz)
+        : kickTumble(T, nx, nz, dv, hx, hz, null, carHit ? 0.33 : 0);
       log(`[crash] ${Math.round(dv * 2.237)} mph of change: the car tips at ${tip.toFixed(1)} rad/s`);
     }
     c.airborne = false; c.vy = 0; c.flightTime = 0;
@@ -5542,7 +5630,7 @@ class ThirdPersonControllerManager {
     const big = T.big, settling = !!T.settle;
     // (set back on its wheels only with the player in it: left on its side, it lies there till they get back in)
     // (and the wheels turned, either way, rock it back over sooner)
-    const sweep = T.launchSpeed && !T.settle && this.colliders?.length;
+    const sweep = T.launchSpeed && this.colliders?.length;
     const steps = sweep ? Math.max(1, Math.ceil(dt * Math.sqrt(T.v.x * T.v.x + T.v.z * T.v.z) / 0.9)) : 1;
     const rock = +(this.keys.left || 0) + +(this.keys.right || 0);
     let state;

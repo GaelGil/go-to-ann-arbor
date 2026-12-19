@@ -130,6 +130,23 @@ for (const view of ['pov', 'chase']) {
 assert.equal(stats.length, 2);
 assert.deepEqual(stats[0].air, stats[1].air);
 assert(stats.every(s => s.distanceFt > 150 && s.heightFt > 15));
+// If a wall crash leaves the cockpit upside down, keep the shot until
+// the car is driveable again. Resume the same view on that frame.
+{
+  cs.setCameraPreset('pov', true);
+  tick();
+  car.tumble = { wallImpact: true };
+  tick(.35, 9.8);
+  assert(cs.jumpCam);
+  car.speed = 0;
+  for (let i = 0; i < 105; i++) tick();
+  assert(cs.jumpCam && !cm.viewInside);
+  car.tumble = null;
+  tick();
+  assert(!cs.jumpCam);
+  inSeat();
+  assert.equal(stats.length, 3);
+}
 // A trunk in front of the first camera passes across the car between
 // the apex and landing checks. The opposite side has an open view.
 {
@@ -192,7 +209,7 @@ for (const speed of [0, 6]) {
   for (let i = 0; i < 16; i++) tick();
   assert(!cs.jumpCam && cm.viewInside);
   assert.equal(cs.activePresetId, 'pov');
-  assert.equal(stats.length, 2);
+  assert.equal(stats.length, 3);
 }
 
 // One V press, one frame. The LCD should never lag a change of

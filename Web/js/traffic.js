@@ -525,9 +525,10 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     sparks.push({ x: 0, y: -10, z: 0, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 0.4 });
   }
   // y: the contact's height above the ground (Lamp: terrain.js)
-  function spawnCollisionSparks(x, y, z, nx, nz, impactSpeed, cars = false) {
+  function spawnCollisionSparks(x, y, z, nx, nz, impactSpeed, cars = false, wall = false) {
     y += groundHeight(x, z);
-    const severity = cars ? Math.max(0, Math.min(1, (impactSpeed - 25) / 64)) : 0;
+    const severity = cars || wall ? Math.max(0, Math.min(1, (impactSpeed - 25) / 64)) : 0;
+    if (wall) { x += nx * 0.27; z += nz * 0.27; }
     const count = Math.min(24, Math.max(8, Math.floor(impactSpeed * 1.4))) + Math.round(severity * 60);
     const tx = -nz;
     const tz = nx;
@@ -537,7 +538,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       const spread = (Math.random() - 0.5) * 2.2;
       // At speed the crushed metal carries most of the spray through the
       // contact, with a shorter fan kicked back towards the striking car.
-      const forward = severity > 0 && Math.random() < 0.78;
+      const forward = !wall && severity > 0 && Math.random() < 0.78;
       const outBoost = (0.3 + Math.random() * 0.9) * (forward ? -14 - severity * 19 : Math.min(14, impactSpeed * 0.65));
       const tanBoost = spread * (Math.min(12, impactSpeed * 0.55) + 4 * severity);
       sp.x = x + (Math.random() - 0.5) * 0.35;
@@ -4996,7 +4997,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     // 3. Collision sparks, including the player's own impacts against buildings
     if (playerEntity && playerEntity.lastCollisionSpark) {
       const bs = playerEntity.lastCollisionSpark;
-      spawnCollisionSparks(bs.x, bs.y, bs.z, bs.nx, bs.nz, bs.speed, bs.cars);
+      spawnCollisionSparks(bs.x, bs.y, bs.z, bs.nx, bs.nz, bs.speed, bs.cars, bs.wall);
       playerEntity.lastCollisionSpark = null;
     }
     updateSparks(dt);
