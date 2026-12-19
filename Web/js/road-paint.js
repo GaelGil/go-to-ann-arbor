@@ -722,7 +722,10 @@ function buildRoadPaint(scene, network, sharedBuilder = null, humps = null, laye
         if (!e.from.shape && signalled(e.from)) strip(...at(e, 0.2, mid), ...at(e, G, mid), lane - 0.2, GREEN);
         if (!e.to.shape && signalled(e.to)) strip(...at(e, e.len - G, mid), ...at(e, e.len - 0.2, mid), lane - 0.2, GREEN);
       }
-      along(e, inner, 0.15, WHITE);
+      // Only a plain lane continues around a widening. Buffered lanes
+      // have separate boundaries and hatching, and parking can end here.
+      const plain = lane === 1.7 && width <= lane + 0.3 && !(sgn > 0 ? pR : pL);
+      along(e, inner, 0.15, WHITE, 1, 1, plain ? { bike: sgn } : null);
       if (width > lane + 0.3) {
         const outer = curb - sgn * width;
         along(e, outer, 0.15, WHITE);
@@ -907,6 +910,9 @@ function buildRoadPaint(scene, network, sharedBuilder = null, humps = null, laye
       let distance = 0.5;
       for (const line of b.lines) {
         const d = Math.abs(p.o - line.o * sign);
+        // Match the physical sides of a double yellow. On a widening
+        // the nearest stripe can be the wrong one, even for a small shift.
+        if (p.kind?.centre && (line.kind?.centre !== p.kind.centre * sign || d > 0.2)) continue;
         if (!line.joins[b.end] && line.col === p.col && line.w === p.w && line.period === p.period &&
           line.duty === p.duty && d < distance) {
           q = line;
@@ -920,7 +926,9 @@ function buildRoadPaint(scene, network, sharedBuilder = null, humps = null, laye
       const dz = B[1] - A[1];
       const cross = a.e.dx * b.e.dz - a.e.dz * b.e.dx;
       let join;
-      if (Math.abs(cross) < 0.001) {
+      // A few centimetres of change between almost parallel centrelines
+      // can put their intersection many metres away. Split the difference.
+      if (Math.abs(cross) < 0.001 || (p.kind && Math.abs(cross) < 0.03 && distance <= 0.2)) {
         if (Math.hypot(dx, dz) > 0.5) continue;
         join = [(A[0] + B[0]) * 0.5, (A[1] + B[1]) * 0.5];
       } else {
@@ -936,24 +944,93 @@ function buildRoadPaint(scene, network, sharedBuilder = null, humps = null, laye
     }
   }
 
-  // Continue the same dash phase around bends, even when adjacent road edges point in opposite directions.
+  // Pull back any unmatched markings before trying longer transitions.
   for (const line of lines) {
     // An unmatched marking keeps its original gap instead of extending towards a curb at a sharp bend.
     for (const end of [0, 1]) {
       if (!line.joins[end]) line.ends[end] = at(line.e, end ? line.e.len - 0.9 : 0.9, line.o);
     }
   }
+  // A through street can gain a lane partway along a block. Use a short
+  // Hermite curve tangent to the two straights. Keep the double yellow
+  // together and take at most 40% of either run, leaving room at both ends.
+  function taper(a, b, incoming, outgoing, sign) {
+    if (!network.isRoadClear || a.e.freeway || b.e.freeway) return;
+    const bike = incoming[0].kind.bike;
+    const mate = side => outgoing[sign < 0 ? outgoing.length - 1 - side : side];
+    const shift = Math.abs(incoming[0].o - mate(0).o * sign);
+    const run = Math.min(15, Math.max(2, shift * 4));
+    const station = ({ e, end }, other) => {
+      // Follow a flared curb on the wider side of the seam, keeping
+      // the line clear of the sidewalk on the narrow approach.
+      const inset = bike && e.half < other.half ? 0.9 : Math.min(run, e.len * 0.4);
+      return end ? e.len - inset : inset;
+    };
+    const s = station(a, b.e), t = station(b, a.e);
+    const steps = Math.min(10, Math.ceil(2 + shift * 2));
+    const paths = [];
+    for (let side = 0; side < incoming.length; side++) {
+      const p = incoming[side], q = mate(side);
+      const [x, z] = at(a.e, s, p.o), [bx, bz] = at(b.e, t, q.o);
+      const dx = bx - x, dz = bz - z, length = Math.hypot(dx, dz);
+      if (length < 3 * shift) return;
+      const points = [];
+      for (let i = 0; i <= steps; i++) {
+        const u = i / steps, v = 1 - u, mix = u * u * (3 - 2 * u);
+        const k = length * u * v * (a.end ? 1 : -1);
+        const px = x + dx * mix + k * (v * a.e.dx - u * b.e.dx * sign);
+        const pz = z + dz * mix + k * (v * a.e.dz - u * b.e.dz * sign);
+        if (!network.isRoadClear(px, pz, 0.15) || streetEdges.occupied(px, pz, 0.15)) return;
+        if (i && length / steps > 1.6) {
+          const mx = (px + points[i - 1][0]) / 2, mz = (pz + points[i - 1][1]) / 2;
+          if (!network.isRoadClear(mx, mz, 0.15) || streetEdges.occupied(mx, mz, 0.15)) return;
+        }
+        points.push([px, pz]);
+      }
+      paths.push({ p, q, points });
+    }
+    // Only trim the old lines once both paths fit. Use the normal paint
+    // pipeline so the same crossing cuts, deck heights and tile edges apply.
+    for (const { p, q, points } of paths) {
+      p.ends[a.end] = points[0];
+      q.ends[b.end] = points[steps];
+      for (let i = 0; i < steps; i++) {
+        lines.push({ e: i < steps / 2 ? a.e : b.e, w: p.w, col: p.col, period: 1, duty: 1,
+          ends: [points[i], points[i + 1]], joins: [] });
+      }
+    }
+  }
+
   // Lamp: where a centre turn lane ends at a bend and the street goes on with a plain double yellow, the turn lane's
   // solid edges taper in to meet the double yellow (its dashed ones stop where the taper starts), rather than both
   // stopping short with a gap and the double yellow starting between them
   for (const roadsAtBend of bends.values()) {
     if (roadsAtBend.length !== 2) continue;
+    const [a, b] = roadsAtBend;
+    const sign = a.end === b.end ? -1 : 1;
+    const dot = (a.e.dx * b.e.dx + a.e.dz * b.e.dz) * sign;
+    if (dot < 0.5) continue;
+    if (dot > 0.94) {
+      for (const p of a.lines) {
+        if (!p.kind?.bike || p.joins[a.end]) continue;
+        const q = b.lines.find(l => l.kind?.bike === p.kind.bike * sign && !l.joins[b.end]);
+        if (q) taper(a, b, [p], [q], sign);
+      }
+    }
+    const ca = a.lines.filter(l => l.kind?.centre && !l.joins[a.end]);
+    const cb = b.lines.filter(l => l.kind?.centre && !l.joins[b.end]);
+    if (ca.length === 2 && cb.length === 2) {
+      // The map also describes two directions on a single paved road as
+      // divided. Only continue there if the median is physically clear.
+      if (dot > 0.94 && (!a.e.divided || clearCentre(a.e, (ca[0].o + ca[1].o) / 2)) &&
+        (!b.e.divided || clearCentre(b.e, (cb[0].o + cb[1].o) / 2))) taper(a, b, ca, cb, sign);
+      continue;
+    }
     for (const [A, B] of [roadsAtBend, [...roadsAtBend].reverse()]) {
-      const sign = A.end === B.end ? -1 : 1;
-      if ((A.e.dx * B.e.dx + A.e.dz * B.e.dz) * sign < 0.5) continue;
+      const centre = B === b ? cb : ca;
+      if (centre.length !== 2) continue;
       const turnLines = A.lines.filter((l) => l.kind?.turn && !l.joins[A.end]);
-      const centre = B.lines.filter((l) => l.kind?.centre && !l.joins[B.end]);
-      if (!turnLines.length || centre.length !== 2) continue;
+      if (!turnLines.length) continue;
       const T = Math.min(18, A.e.len * 0.4);
       const sT = A.end ? A.e.len - 0.9 - T : 0.9 + T;
       for (const l of turnLines) {
@@ -1038,6 +1115,7 @@ function buildRoadPaint(scene, network, sharedBuilder = null, humps = null, laye
         line.phase + t * line.len * line.flow, line.flow);
     }
   }
+  // Continue the same dash phase around bends even when adjacent road edges run in opposite directions.
   for (const root of lines) {
     if (root.phase !== undefined) continue;
     root.phase = 0;

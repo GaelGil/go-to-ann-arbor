@@ -10,6 +10,9 @@ import {
   vec3,
   vec4,
   color,
+  output,
+  emissive,
+  diffuseColor,
   attribute,
   varying,
   vertexStage,
@@ -47,7 +50,7 @@ import {
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { LoftGeometry } from 'three/addons/geometries/LoftGeometry.js';
 import { part, mirrorSection, roundedRectShape, roundedBox } from './vehicles.js';
-import { uploadOnce } from './device-tier.js';
+import { richLights, uploadOnce } from './device-tier.js';
 import { buildDriverWheel, driverWheelMaterial } from './driver-wheels.js';
 
 // Car geometry and materials, lofted with LoftGeometry and adapted from Three.js CarGenerator. The bus (bus.js) lofts
@@ -2983,6 +2986,19 @@ function createLoftedCarMaterial(spec, fixedColorHex = null, { slot = null, styl
     mat.metalnessNode = mix(mat.metalnessNode, 0.92, isBrightwork);
   }
   mat.emissiveNode = localReflections ? emissiveFn().add(coat()) : emissiveFn();
+
+  // Two low beams can push a whole trunk lid past the bloom threshold.
+  // Give pale paint and reflective plates more headroom than dark trim.
+  // Scale RGB together and keep emitted light (especially brakes) intact.
+  if (richLights()) {
+    mat.outputNode = Fn(() => {
+      const lit = max(output.rgb.sub(emissive), vec3(0)).toVar();
+      const peak = max(max(lit.r, lit.g), lit.b);
+      const limit = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114)).mul(0.36).add(0.05);
+      const excess = max(peak.sub(limit.mul(0.25)), 0).mul(nightHeadlamp);
+      return vec4(output.rgb.sub(lit.mul(excess.div(limit.add(excess)))), output.a);
+    })();
+  }
 
   if (driver) {
     // The player's non-instanced shell can take over the same eight patches
