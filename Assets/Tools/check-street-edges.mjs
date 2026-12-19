@@ -30,6 +30,18 @@ for (const p of pieces) {
 }
 for (const { x, z } of curbStalls()) assert.ok(!routes.keepOut(x, z));
 
+// Walk from the Diag across both halves of N University. A spot in
+// either row of median parking is enough to block the painted crossing.
+const median = curbStalls().filter(p => p.x > 800 && p.x < 865 && p.z > 112 && p.z < 119);
+for (const x of [823.1, 849.2]) {
+  assert.ok(!median.some(p => Math.abs(p.x - x) < 4.5), 'parking in the crosswalk at ' + x);
+  for (const side of [-1, 1]) {
+    assert.ok(median.some(p => Math.abs(p.x - x - side * 6.5) < 1), 'missing adjacent parking at ' + x);
+  }
+}
+assert.ok(!curbStalls().some(p => Math.hypot(p.x - 2830.64, p.z + 2319.09) < 1),
+  'unmarked parking blocks the Beal Ave crossing');
+
 // Check both wheel tracks of the through lanes, plus each marked cycleway.
 for (const e of net.paintEdges) {
   function clear(o, w) {

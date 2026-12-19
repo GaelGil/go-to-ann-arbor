@@ -55,37 +55,63 @@ export function levelAt(r, x, z) {
 export const BUCKET = 32;
 export const bucketKey = (bx, bz) => bx * 100003 + bz;
 
+// At each end the street meets the survey over eight metres. The slab,
+// its paint and the wheels all use the same height at each cross-section.
+export function streetDeckY(deck, p) {
+  const s = p[2], left = deck.length - s, dist = Math.min(s, left);
+  if (dist >= 8) return p[3];
+  const end = s < left ? deck.points[0] : deck.points[deck.points.length - 1];
+  return p[3] - (1 - dist / 8) * Math.max(0, end[3] - end[7]);
+}
+
 // The ground at (x, z) on a street's or railway's bridge deck, eased in from the ground over its first and last 8 m.
 // (Lamp) A street's deck, which meets the ground at its ends (terrain.js streetDeck), never sags under its own line
 // there where the bank falls away under it: no lower than the deck less what its end stands over the ground
-export function onDeck(r, x, z, h, overRoads = false) {
+export function onDeck(r, x, z, h, overRoads = false, ceiling = Infinity, only = null) {
   const list = r.buckets.get(bucketKey(Math.floor(x / BUCKET), Math.floor(z / BUCKET)));
   if (!list) return h;
   // (Lamp) the piece of deck (x, z) lies along, before one it's only just past the end of (a fifth of a piece either
   // way, so nothing falls through between pieces turning a corner): taking the first within that reach, a point just
   // past a joint read the piece before's end height, and the ride went up the deck in 4 m stairs
-  let best = null, bestOver = Infinity, bestU = 0, under = false;
+  let best = null, bestOver = Infinity, bestSide = Infinity, surface = h, under = false;
   for (const seg of list) {
     const { deck, a, b } = seg;
+    if (only && deck !== only) continue;
     const ex = b[0] - a[0], ez = b[1] - a[1], l2 = ex * ex + ez * ez;
     const t = ((x - a[0]) * ex + (z - a[1]) * ez) / l2;
     if (t < -0.2 || t > 1.2) continue;
     const u = Math.min(1, Math.max(0, t));
-    if (Math.hypot(x - a[0] - ex * u, z - a[1] - ez * u) > deck.half) continue;
+    const dx = x - a[0] - ex * u, dz = z - a[1] - ez * u, d2 = dx * dx + dz * dz;
+    if (d2 > deck.half * deck.half) continue;
     const over = t < 0 ? -t : t > 1 ? t - 1 : 0;
     // (over a road it crosses, the deck isn't the ground: the road runs on under it, terrain.js roadsUnder)
     // (Lamp: nor where an overpass stands in open air over the ground, its median and shoulders: [8])
     if (!overRoads && (a[5] || b[5] || a[8] || b[8])) { if (over === 0) under = true; continue; }
-    if (over < bestOver) { best = seg; bestOver = over; bestU = u; if (over === 0) break; }
+    // At the two US-23 interchanges an upper span crosses a ramp on
+    // another bridge. Pick the highest reachable layer, then the closer
+    // carriageway on that layer. The index is built bottom-to-top.
+    const layer = deck.layer || 1, side = d2 / (deck.half * deck.half);
+    if (best) {
+      if (layer < (best.layer || 1)) continue;
+      if (layer === (best.layer || 1)) {
+        // The two directions of M-14 overlap along their inner lanes.
+        // A bend in one carriageway shouldn't select the other one.
+        if (deck === best && over !== bestOver) {
+          if (over > bestOver) continue;
+        } else if (side >= bestSide) continue;
+      }
+    }
+    const s = a[2] + (b[2] - a[2]) * u, top = a[3] + (b[3] - a[3]) * u;
+    const w = Math.min(1, Math.min(s, deck.length - s) / 8);
+    let y = h + (top - h) * w;
+    if (deck.kind === 0 && (a[2] < 8 || deck.length - b[2] < 8)) {
+      const ya = streetDeckY(deck, a);
+      y = Math.max(y, ya + (streetDeckY(deck, b) - ya) * u);
+    }
+    if (y > ceiling) continue;
+    best = deck; bestOver = over; bestSide = side; surface = y;
   }
-  if (!best || (under && bestOver > 0)) return h;
-  const { deck, a, b } = best, u = bestU;
-  const s = a[2] + (b[2] - a[2]) * u, top = a[3] + (b[3] - a[3]) * u;
-  const w = Math.min(1, Math.min(s, deck.length - s) / 8);
-  const eased = h + (top - h) * w;
-  if (deck.kind !== 0 || w >= 1) return eased;
-  const end = s < deck.length - s ? deck.points[0] : deck.points[deck.points.length - 1];
-  return Math.max(eased, top - (1 - w) * Math.max(0, end[3] - end[7]));
+  return under && bestOver > 0 ? h : surface;
 }
 
 // The ground at (x, z) under any bridge: the river's banks and bed where it's dug out
@@ -587,6 +613,6 @@ export function drapeLayer(g, layer, tolerance) {
 }
 
 // What the cutting depends on, as text, so a change to any of it makes the saved ground layers again (terrain.js)
-export const CORE_SOURCE = [baseHeight, digCell, digAt, levelAt, onDeck, riverbedOf, groundOf, tessellateLayer, drapeLayer,
+export const CORE_SOURCE = [baseHeight, digCell, digAt, levelAt, streetDeckY, onDeck, riverbedOf, groundOf, tessellateLayer, drapeLayer,
   leafOf, onPlane, coreHeight, cutToGround, deckLayerLift, deckLayer, overpassBuries, deckLift, indexLayer]
   .map((f) => f.toString()).join('\n');

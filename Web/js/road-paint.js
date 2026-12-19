@@ -5,6 +5,7 @@ import { createRoadPaintMaterial } from './tsl-materials.js';
 import { curbStalls } from './curb-parking.js';
 import { curbCutTest } from './yards.js';
 import { bridgeDecks, groundHeight, drawOver, fingerprint, STREAM_TILE, tileKeyOf, streamFromSquares } from './terrain.js';
+import { streetDeckY } from './ground-core.js';
 import { TIER, MOBILE, phoneCanvas, uploadOnce } from './device-tier.js';
 import { reflectedPaint } from './reflected-paint.js';
 import { frameAt, paintFrameInputs } from './brick-streets.js';
@@ -250,9 +251,11 @@ function deckUnder(decks, x, z, dx, dz) {
     if (Math.hypot(x - a[0] - ex * t, z - a[1] - ez * t) > deck.half) continue;
     // (across it, the road under it: even at a sharp angle, I-94 under E Ellsworth Rd at 25°)
     if (dx !== undefined && Math.abs(dx * ex + dz * ez) / Math.sqrt(l2) < 0.96) continue;
-    const top = a[3] + (b[3] - a[3]) * t, ground = a[7] + (b[7] - a[7]) * t;
-    if (top - ground < 0.1) continue; // (at its ends, on the ground: painted as the street is)
-    return top;
+    // Match the actual asphalt pieces, including the last one over
+    // the bank where the centre is dry before the outer lanes are.
+    const ya = streetDeckY(deck, a), yb = streetDeckY(deck, b);
+    if (!a[4] && !b[4] && Math.max(ya - a[7], yb - b[7]) <= .1) continue;
+    return ya + (yb - ya) * t;
   }
   return null;
 }

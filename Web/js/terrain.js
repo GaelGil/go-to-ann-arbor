@@ -24,7 +24,7 @@ import { STADIUM, N as STADIUM_RAYS, RIM_Y, radiiAt, bowlSurface, setWallTops } 
 import { GEO } from './city-geodata.js';
 import { OVERPASSES } from './overpass-data.js';
 import { carveCascades, cascadeDepth, cascadeLevel, cascadeCrossing } from './cascades.js';
-import { baseHeight, digAt, levelAt, onDeck, BUCKET, bucketKey, drapeLayer, CORE_SOURCE, coreHeight, inCore, splitsOf, CORE_FLOOR } from './ground-core.js';
+import { baseHeight, digAt, levelAt, onDeck, streetDeckY, BUCKET, bucketKey, drapeLayer, CORE_SOURCE, coreHeight, inCore, splitsOf, CORE_FLOOR } from './ground-core.js';
 import { LIFT } from './ground-lifts.js';
 import { TIER, XBOX, MOBILE } from './device-tier.js';
 import { unpackGrid, magicOf } from './packed-data.js';
@@ -85,6 +85,33 @@ async function readHeights(url) {
 // held 0.3 m under its underside (river.js DECK_DEPTH), and its mesh is cut again. The survey's banks and fill under a
 // deck came up through its roadway in dark patches, and its own street's grading with them
 const UNDERSIDE = 0.95 + 0.3;
+
+// At the foot of Broadway and the hospital entrance the 6 m survey
+// starts descending into the cut while still in the junction. Carry
+// the approach grade to the lip before fitting the bridge. Blend out
+// within one cell on the span side, clear of Depot St and the tracks.
+function gradeBridgeLandings(g) {
+  const { x0, z0, cols, rows, heights, step } = g;
+  // Junction, direction into the span, half-width including the walks.
+  for (const [x, z, dx, dz, width] of [
+    [453.7, -848.1, 88, -61.3, 9.5],       // Broadway at Division and Beakes
+    [1357.7, -666.9, -9.6, -10.8, 11.5]   // E Medical Center Dr
+  ]) {
+    const len = Math.hypot(dx, dz), ux = dx / len, uz = dz / len;
+    const level = baseHeight(g, x - ux * 15, z - uz * 15);
+    for (let j = Math.max(0, Math.floor((z - 28 - z0) / step)); j < rows && z0 + j * step <= z + 28; j++) {
+      for (let i = Math.max(0, Math.floor((x - 28 - x0) / step)); i < cols && x0 + i * step <= x + 28; i++) {
+        const a = x0 + i * step - x, b = z0 + j * step - z;
+        const s = a * ux + b * uz, side = Math.abs(a * uz - b * ux);
+        const w = Math.min(1, (s + 20) / 8, (7.5 - s) / step, (width + 4 - side) / 4);
+        if (w <= 0) continue;
+        const k = i + j * cols, floor = level - .025 * Math.max(0, s + 15);
+        heights[k] += Math.max(0, floor - heights[k]) * w;
+      }
+    }
+  }
+}
+
 // The six-metre ground grid averages M-14's fill into the rail cut
 // at Barton. Recover the bed between the two survey points outside
 // the approaches. Both carriageways and their exit ramps stay put.
@@ -172,6 +199,7 @@ async function readCore(g, url) {
     }
     const fine = { x0, z0, step, cols: size, rows: size, heights };
     gradeBakerLot(fine);
+    gradeBridgeLandings(fine);
     digBowl(fine);
     g.stadiumGround = fine.stadiumGround;
     const r = g.river;
@@ -455,12 +483,25 @@ function sideBySide(decks) {
           const u = ((P[k][0] - Q[m][0]) * ex + (P[k][1] - Q[m][1]) * ez) / l2;
           if (u < 0 || u > 1) continue;
           const qx = Q[m][0] + ex * u, qz = Q[m][1] + ez * u, d = Math.hypot(P[k][0] - qx, P[k][1] - qz);
-          if (d < bd) { bd = d; best = [qx, qz, Q[m][3] + (Q[m + 1][3] - Q[m][3]) * u]; }
+          if (d < bd) {
+            const y = streetDeckY(B, Q[m]);
+            bd = d; best = [qx, qz, y + (streetDeckY(B, Q[m + 1]) - y) * u];
+          }
         }
         if (!best || bd > A.half + B.half + 1 || Math.abs(best[2] - P[k][3]) > 1.2) continue;
         const left = (best[0] - P[k][0]) * -tz + (best[1] - P[k][1]) * tx;
         if (Math.abs(left) < bd * 0.7) continue; // (ahead or behind it, not beside)
-        (A.gaps ??= []).push([Math.sign(left), P[k][2] - 2.5, P[k][2] + 2.5]);
+        // The ramp alongside Ann Arbor–Saline lies inside the width of the
+        // main bridge. Match that pavement, including the height it meets at
+        // either end, without lowering the clearance over the highway.
+        if (!A.name && B.name && bd < B.half && A.layer === B.layer) {
+          P[k][3] = Math.max(P[k][3], best[2]);
+          if (k === 0 || k === P.length - 1) P[k][7] = Math.max(P[k][7], best[2]);
+        }
+        // Where the two halves of a divided road start a few metres
+        // apart, keep the last section of rail out of the adjacent lane.
+        const run = A.name && A.name === B.name && bd < A.half + B.half ? B.half : 2.5;
+        (A.gaps ??= []).push([Math.sign(left), P[k][2] - run, P[k][2] + run]);
       }
     }
   }
@@ -626,12 +667,23 @@ function streetOf(pts) {
 // street's ways in GEO.roads: the points past the end, in order outward
 function streetOnward(name, end, dir, meters, anyName = false) {
   const out = [];
+  let roads = GEO.roads || [];
+  // The named street survey omits the short, unnamed interchange ramps.
+  // Follow their actual bends and connections in the driving network.
+  if (!name && GEO.roadGraph) {
+    const { links, names, nodes } = GEO.roadGraph;
+    roads = anyName ? roads.slice() : [];
+    for (const [a, b, ni, , , , inner] of links) {
+      if (names[ni]) continue;
+      roads.push(['', [nodes[2 * a], nodes[2 * a + 1], ...inner, nodes[2 * b], nodes[2 * b + 1]]]);
+    }
+  }
   let at = end, d = dir, left = meters;
   for (let hop = 0; hop < 12 && left > 0.5; hop++) {
     let next = null;
     // (Lamp: an overpass's road carried on under another name where its own ends, straight on: US-23's northbound
     // carriageway north of Washtenaw, which the map names I-94 BL there)
-    for (const pass of anyName ? [0, 1] : [0]) for (const road of next ? [] : GEO.roads || []) {
+    for (const pass of anyName ? [0, 1] : [0]) for (const road of next ? [] : roads) {
       if (pass === 0 ? road[0] !== name : road[0] === name) continue;
       const p = road[road.length - 1];
       if (!Array.isArray(p) || p.length < 4) continue;
@@ -714,6 +766,7 @@ const STEEP_END = 0.10; // (Lamp) Broadway's climb from Beakes and Division over
 const UNDER_WALK = 3;   // (Lamp) a road's sidewalk past its curb, kept clear under a bridge (Broadway's over Depot St)
 function streetDeck(g, r, b, gh) {
   const name = b.overpass?.name ?? streetOf(b.pts);
+  const fw = b.overpass ? !!b.overpass.fw : (GEO.roads || []).some((r) => r[0] === name && r[4]);
   let pts = b.pts.map((p) => p.slice());
   const reach = b.w / 2 + 2.5, clearWater = name === 'Broadway St' ? BROADWAY_CLEAR : STREET_CLEAR;
   const shape = (line) => {
@@ -768,7 +821,7 @@ function streetDeck(g, r, b, gh) {
     for (let pass = 0; pass < (b.overpass ? 16 : 4); pass++) {
       for (let i = 1; i + 1 < H.length; i++) H[i] = Math.max(H[i], (H[i - 1] + H[i] + H[i + 1]) / 3);
     }
-    return { S, L, s, wet, overRoad, overRail, G, H };
+    return { S, L, s, wet, overRoad, overRail, G, need, H };
   };
   // Broadway's bridge carries the street over the railway by the depot as well as the river: the map has only its
   // river span, so it's carried on from there south down Broadway past the tracks (the tent then raises it over them)
@@ -781,7 +834,7 @@ function streetDeck(g, r, b, gh) {
   // carried on along its street where an end stands well over the ground (more than the half metre the cars' easing
   // onto it takes up: onDeck), then cut back to where the deck comes down to it
   const longest = name === 'Broadway St' ? 240 : 140;
-  for (let tries = 0; tries < 3 && name; tries++) {
+  for (let tries = 0; tries < 3 && (name || b.overpass); tries++) {
     const lift0 = m.H[0] - m.G[0], lift1 = m.H.at(-1) - m.G.at(-1);
     if (lift0 <= 0.5 && lift1 <= 0.5) break;
     let grew = false;
@@ -795,6 +848,23 @@ function streetDeck(g, r, b, gh) {
     }
     if (!grew) break;
     m = shape(pts);
+  }
+  // At highway cuts the surveyed ground can already be climbing steeply
+  // away from a low deck end. Include the far side of that dip in the
+  // grade calculation, then trim back to the first level landing as usual.
+  if (fw || (b.overpass && !b.overpass.rail)) {
+    let extended = false;
+    for (const start of [true, false]) {
+      const p = start ? pts[0] : pts.at(-1), q = start ? pts[1] : pts.at(-2);
+      const len = Math.hypot(p[0] - q[0], p[1] - q[1]) || 1;
+      const dx = (p[0] - q[0]) / len, dz = (p[1] - q[1]) / len;
+      if (gh(p[0] + dx * 10, p[1] + dz * 10) - gh(p[0], p[1]) <= 10 * STEEP_END) continue;
+      const more = streetOnward(name, p, [dx, dz], 36, true);
+      if (!more.length) continue;
+      pts = start ? more.reverse().concat(pts) : pts.concat(more);
+      extended = true;
+    }
+    if (extended) m = shape(pts);
   }
   // an end that still stands over the ground (its street goes no further: Broadway at Beakes and Division, over Depot
   // St) is brought down to it, the deck coming down to it at 6% whatever it was to clear there, but never lower over the
@@ -838,26 +908,38 @@ function streetDeck(g, r, b, gh) {
       if (along(m.L[i]) >= edge) k = i;
     }
     if (k < 0 || m.H[k] - m.G[k] <= 0.15) continue;
-    const capped = (grade) => m.H.map((h, i) => {
-      const d = along(m.L[i]) - along(m.L[k]);
-      if (d <= 0) return m.G[i];
-      const [x, zz] = m.S[i], least = digAt(r, x, zz) > 0.02 ? levelAt(r, x, zz) + 2.6 : m.G[i];
-      return Math.max(Math.min(h, m.G[k] + grade * d), least);
+    // A wet shoulder only needs the bank clearance. Keep the full
+    // previous profile over streets, tracks and the open channel.
+    const floor = m.H.map((h, i) => {
+      if (!critical[i]) return -Infinity;
+      if (m.overRoad[i] || m.overRail[i] || digAt(r, ...m.S[i]) > .02) return h;
+      return Math.min(h, m.need[i]);
     });
-    for (let grade = GRADE; grade <= STEEP_END + 1e-6; grade += 0.005) {
-      const H = capped(grade);
-      if (H.some((h, i) => critical[i] && h < m.H[i] - 1e-6)) continue;
-      console.log(`[terrain] ${name}'s deck comes down at ${Math.round(grade * 1000) / 10}% to meet the ground short of the junction at (${m.S[k].map(Math.round)}), ${Math.round(along(m.L[k]))} m in from its end`);
-      m.H = H;
-      edge = Infinity;
-      break;
-    }
-    if (edge !== Infinity) console.log(`[terrain] ${name}'s deck still runs into the junction at (${m.S[k].map(Math.round)}): it can't come down by it at 10%`);
+    const fit = (at) => {
+      for (let grade = GRADE; grade <= STEEP_END + 1e-6; grade += 0.005) {
+        const H = m.H.map((h, i) => {
+          const d = along(m.L[i]) - along(m.L[at]);
+          return d <= 0 ? m.G[i] : Math.max(m.G[i], Math.min(h, m.G[at] + grade * d));
+        });
+        if (H.some((h, i) => h < floor[i] - 1e-6)) continue;
+        console.log(`[terrain] ${name}'s deck comes down at ${Math.round(grade * 1000) / 10}% to meet the ground short of the junction at (${m.S[at].map(Math.round)}), ${Math.round(along(m.L[at]))} m in from its end`);
+        m.H = H;
+        return true;
+      }
+      return false;
+    };
+    if (fit(k)) continue;
+    // At Island Dr the extra metre after the opening costs a whole sample
+    // (3.2 m). The opening itself already includes 2 m beyond the curb.
+    const prev = k + (atStart ? -1 : 1);
+    if (prev >= 0 && prev < m.L.length && along(m.L[prev]) >= edge - 1 && fit(prev)) continue;
+    console.log(`[terrain] ${name}'s deck still runs into the junction at (${m.S[k].map(Math.round)}): it can't come down by it at 10%`);
   }
-  // the ends cut back to the last point still standing over the ground
+  // Keep a dry landing beyond the bank. On Fuller Rd the centre of the
+  // road meets the ground while the outside lane is still over the river.
   let a = 0, z = m.S.length - 1;
-  while (a + 2 < z && m.H[a + 1] - m.G[a + 1] < 0.15) a++;
-  while (z - 2 > a && m.H[z - 1] - m.G[z - 1] < 0.15) z--;
+  while (a + 2 < z && !m.wet[a + 1] && m.H[a + 1] - m.G[a + 1] < 0.15) a++;
+  while (z - 2 > a && !m.wet[z - 1] && m.H[z - 1] - m.G[z - 1] < 0.15) z--;
   const cut = (list) => list.slice(a, z + 1);
   const S = cut(m.S), wet = cut(m.wet), overRoad = cut(m.overRoad), overRail = cut(m.overRail), G = cut(m.G), H = cut(m.H);
   const L = cut(m.L).map((l) => l - m.L[a]), s = L.at(-1);
@@ -872,7 +954,6 @@ function streetDeck(g, r, b, gh) {
   const o = b.overpass;
   // (Lamp) a freeway's deck as wide as its road along it: an overpass carried on along the road past the bridge's own
   // way, or a river bridge, met wider lanes there (M-14's 3 lanes onto a 2-lane bridge way) and its parapets stood in them
-  const fw = o ? !!o.fw : (GEO.roads || []).some((r) => r[0] === name && r[4]);
   const w = fw ? Math.max(b.w, widthAlong(S, name)) : b.w;
   const half = o ? w / 2 + (o.fw ? 0.6 : 1.5) : w / 2 + 1.5;
   const flip = o && S.length > 1 && o.pts.length >= 4 && (S[1][0] - S[0][0]) * (o.pts[2] - o.pts[0]) + (S[1][1] - S[0][1]) * (o.pts[3] - o.pts[1]) < 0;
@@ -938,7 +1019,7 @@ function streetDeck(g, r, b, gh) {
       }
     }
   }
-  const deck = { kind: 0, w, name, level: false, half, length: s, overpass: !!o, own, freeway: !!o?.fw, sw, over: o?.over || [], under,
+  const deck = { kind: 0, w, name, level: false, half, length: s, layer: o?.layer || 1, overpass: !!o, own, freeway: !!o?.fw, sw, over: o?.over || [], under,
     keep: o ? roadsKept(S, o.over) : null, gaps: joinGaps(S, L, H, G, name, o?.over || [], half), crossers: roadsNear(S, name, half),
     // [x, z, along, top, over the water, not the ground (a road crosses under: onDeck), a railway under it, the ground,
     // (Lamp) open air under it (not the ground either), on a street's own bridge's fill between its spans]
@@ -1424,9 +1505,11 @@ function groundHeight(x, z) {
 
 // The top of a street's or railway's bridge deck at (x, z), over the roads it crosses too (where groundHeight gives the
 // road under it): for the tracks laid on it (railways.js)
-function deckTop(x, z) {
-  const h = groundHeight(x, z);
-  return grid?.river ? onDeck(grid.river, x, z, h, true) : h;
+function deckTop(x, z, ceiling = Infinity, only = null) {
+  // Start at the ground beneath all decks. Starting on a deck applies
+  // the transition at its ends twice and gives the wheels a different height.
+  const h = riverbedHeight(x, z);
+  return grid?.river ? onDeck(grid.river, x, z, h, true, ceiling, only) : h;
 }
 
 // The top of the deck of a bridge carrying the street `name` at (x, z), or null where none does (Lamp): traffic on a
@@ -1434,16 +1517,17 @@ function deckTop(x, z) {
 function streetDeckTop(x, z, name) {
   const list = grid?.river?.buckets.get(bucketKey(Math.floor(x / BUCKET), Math.floor(z / BUCKET)));
   if (!list || name == null) return null;
+  let nearest = null, distance = Infinity;
   for (const { deck, a, b } of list) {
     if (deck.kind !== 0 || deck.name !== name) continue;
     const ex = b[0] - a[0], ez = b[1] - a[1], l2 = ex * ex + ez * ez || 1;
     const t = ((x - a[0]) * ex + (z - a[1]) * ez) / l2;
     if (t < -0.05 || t > 1.05) continue;
     const u = Math.min(1, Math.max(0, t));
-    if (Math.hypot(x - a[0] - ex * u, z - a[1] - ez * u) > deck.half) continue;
-    return deckTop(x, z);
+    const d = Math.hypot(x - a[0] - ex * u, z - a[1] - ez * u);
+    if (d <= deck.half && d < distance) { nearest = deck; distance = d; }
   }
-  return null;
+  return nearest ? deckTop(x, z, Infinity, nearest) : null;
 }
 const OVERPASS_STREETS = new Set(OVERPASSES.map((o) => o.name));
 
@@ -1476,7 +1560,7 @@ function walkTop(x, z, ux, uz) {
       if (t < -0.05 || t > 1.05) continue;
       const u = Math.min(1, Math.max(0, t));
       if (Math.hypot(x - a[0] - ex * u, z - a[1] - ez * u) > deck.half) continue;
-      if (Math.abs(ux * ex + uz * ez) / Math.sqrt(l2) > 0.7) return deckTop(x, z);
+      if (Math.abs(ux * ex + uz * ez) / Math.sqrt(l2) > 0.7) return deckTop(x, z, Infinity, deck);
     }
   }
   return groundHeight(x, z);
@@ -1487,7 +1571,7 @@ function walkTop(x, z, ux, uz) {
 function groundNear(x, z, at) {
   const h = groundHeight(x, z);
   if (!(Math.abs(h - at) > 1.2)) return h;
-  const top = deckTop(x, z);
+  const top = deckTop(x, z, at + 1.5);
   return Math.abs(top - at) < 1.5 ? top : h;
 }
 

@@ -43,6 +43,7 @@ import { speedLimitAt } from './speed-limits.js';
 import { corridorsOf } from './safety-corridors.js';
 import { createWanted, KINDS } from './wanted.js';
 import { createPoliceHeli } from './police-heli.js';
+import { approachSpeed, pacePursuit, pursuitRoute, steerCruiser } from './police-driving.js';
 import { createSchedule, createStopSigns, fetchTheRideLive } from './theride.js';
 import { curbStalls } from './curb-parking.js';
 import { nextBuses } from './stop-routes.js';
@@ -784,6 +785,16 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     for (const v of vehicles) {
       const e = v.edge;
       if (!e || e === TRAIL_EDGE) continue;
+      if (v.homing) {
+        // The old lane is free. A stopped unit still occupies its real
+        // position, even while waiting to merge back after the stop.
+        if (!v.air && Math.abs(v.speed) < 2) {
+          const body = v.roadblock ??= { owner: v, halfW: v.halfWidth, halfL: v.halfL };
+          body.x = v.x; body.z = v.z; body.fx = v.tx; body.fz = v.tz;
+          still.push(body);
+        }
+        continue;
+      }
       if (!v.conn) {
         occupy(e.occ[v.lane], v, v.s);
         const side = straddle(v);
@@ -894,7 +905,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     const top = street && OVERPASS_STREETS.has(street) ? streetDeckTop(v.x, v.z, street) : null;
     return top ?? groundHeight(v.x, v.z);
   }
-  const apart = (y, v) => Number.isFinite(y) && Math.abs(y - rideHeight(v)) > 3;
+  const apart = (y, v) => Number.isFinite(y) && Math.abs(y - (v.ay ?? rideHeight(v))) > 3;
 
   // Where the player is relative to v: metres ahead, metres to the right, and how fast it moves v's way
   function relateToPlayer(v) {
@@ -939,6 +950,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     for (const b of still) {
       const dx = b.x - v.x, dz = b.z - v.z;
       if (Math.abs(dx) > LOOKAHEAD + 10 || Math.abs(dz) > LOOKAHEAD + 10) continue;
+      if (b.owner && (b.owner === v || apart(b.owner.ay, v))) continue;
       const ahead = dx * fx + dz * fz;
       if (ahead < 0 || ahead > LOOKAHEAD + 10) continue;
       const along = Math.abs(b.fx * fx + b.fz * fz), across = Math.abs(b.fx * fz - b.fz * fx);
@@ -998,8 +1010,16 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     if (!list) return null;
     // (Lamp: and one waiting in the centre turn lane is passed on its right; one there queues only behind the others
     // there)
-    for (const o of list) if (o.s > s && o.v !== v && (v.curb || !o.v.curb) && !(o.v.dl > v.halfWidth + o.v.halfWidth + 0.1 && !v.curb)
-      && (v.centre ? o.v.centre || o.s < s + 2 * v.half + 1 : !inCentre(o.v))) return o;
+    for (const o of list) {
+      if (o.s <= s || o.v === v || (!v.curb && o.v.curb)) continue;
+      // Use the actual lateral clearance, not just a promise to pull over.
+      // Keep looking past a yielding driver for the next car in the queue.
+      const sharing = (v.chase && o.v.pullUntil > clock || o.v.chase && v.pullUntil > clock)
+        && o.v.edge === v.edge && o.v.lane === v.lane;
+      if (!v.curb && (sharing ? Math.abs(o.v.dl - v.dl) > v.halfWidth + o.v.halfWidth + .2
+        : o.v.dl > v.halfWidth + o.v.halfWidth + .1)) continue;
+      if (v.centre ? o.v.centre || o.s < s + 2 * v.half + 1 : !inCentre(o.v)) return o;
+    }
     return null;
   }
 
@@ -1039,7 +1059,6 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     if (!o) return 0;
     // (Lamp: the cruiser after the player goes by the cars pulled over to the curb for its siren, and keeps closer to
     // the rest, as it would, rather than through them)
-    if (v.chase && o.v.pullUntil > clock && o.v.pullOff > 0.8) return 0;
     const gap = o.s - o.v.half - (o.v.tail || 0) - s - v.half; // (Lamp: behind a trailer, from its back)
     if (gap > LOOKAHEAD) return 0;
     if (gap < v.gap) {
@@ -1070,8 +1089,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     // has turned off it.
     // Lamp: the ambulance on a run takes the shortest way to the hospital; the corridor's cruiser the way to the player
     if (v.goal && toHospital) { const m = hospitalMove(v, fromLane); if (m) return m; }
-    // (a turn its own lane can make first: it goes straight through junctions, with no time to change lanes)
-    if (v.chase) { const m = chaseMove(v, true); if (m) return m; }
+    if (v.chase) { const m = chaseMove(v, fromLane); if (m) return m; }
     if (v.route) {
       const next = v.route.edges[v.ri + 1];
       const m = next && e.moves.find((o) => o.to === next);
@@ -1180,7 +1198,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
 
   function yieldToCrossTraffic(v, n) {
     for (const a of n.in) {
-      if (n.signal ? a.axisIndex === v.edge.axisIndex : a.axisIndex !== 0) continue;
+      if (n.signal || v.chase ? a.axisIndex === v.edge.axisIndex : a.axisIndex !== 0) continue;
       for (const list of a.occ) {
         const lead = leadOf(list);
         if (lead && !canStop(lead, a, !n.signal && v.wait > 8)) return true;
@@ -1423,13 +1441,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // May v, its front bumper d metres before the stop line, enter the intersection now? Sets the exit lane.
   // Once too close to stop, v is committed: it goes, and holds the intersection from then on.
   function mayEnter(v, d) {
-    // (the cruiser after the player goes through, siren clearing the way, when its lane can make its turn)
-    // (its exit lane set here too: one left from an earlier move may not exist on this one's road)
-    if (v.chase && v.move.out[v.lane] >= 0 && v.move.out[v.lane] < v.move.to.lanes.length) {
-      v.out = v.move.out[v.lane];
-      v.yielding = false;
-      return true;
-    }
+    // A siren permits running the light, but cross traffic still has to clear.
     const e = v.edge;
     const n = e.to;
     const phase = n.signal ? phaseOf(e, v.lane) : 'green';
@@ -1437,8 +1449,13 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     const stoppable = canStopBefore(v, d) || (phase !== 'green' && v.speed * v.speed < 2 * v.driver.b * d);
     if (stoppable) v.commit = null; // could stop after all: decide afresh
     if (v.commit === n) return true;
-    // Lamp: the player's siren coming up to the junction: hold at the line rather than pull out in front of it
-    if (stoppable && playerSirenOn && !v.isPolice && sirenAhead(n)) return false;
+    // After deciding to yield, finish braking even when the remaining
+    // distance is too short to start a comfortable stop from scratch.
+    if (sirens.length && !v.isPolice && (stoppable || v.sirenStop === n) && sirenAhead(v, n)) {
+      v.sirenStop = n;
+      return false;
+    }
+    v.sirenStop = null;
     if (v.move.out[v.lane] < 0) {
       // missed the lane for the planned move: go wherever this lane goes instead (Lamp: at once if it's come to a stop
       // short of the last 12 m, behind a queue or its stop line, or it would wait there for ever)
@@ -1465,6 +1482,12 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       if (v.stoppedAt !== n && stoppable) return false;
     }
     if (boxBusy(n, e.axisIndex)) return false; // crossing traffic inside
+    if (v.chase) {
+      if (yieldToCrossTraffic(v, n)) return false;
+      v.out = j;
+      v.yielding = false;
+      return true;
+    }
     const lead = ahead(e.occ[v.lane], v.s, v);
     if (lead && lead.v.yielding) return false; // the vehicle ahead waits inside to turn: wait behind the line
     if (v.bus && besideTail(v)) return false; // its tail would swing out over that bus as it starts to turn
@@ -1505,7 +1528,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // pulling out of an intersection or dodging the player, nor in the last 12 m before the next.
   function changeLanes(v) {
     const e = v.edge;
-    if (v.conn || v.commit || v.panic) return;
+    if (v.conn || v.commit || v.panic || clock < v.pullUntil) return;
     if (Math.abs(v.dl) > 0.5 || v.s < v.half + (v.tail || 0) || e.len - v.s - v.half < 12) return;
     let target = -1;
     if (v.move.out[v.lane] < 0) {
@@ -1648,8 +1671,17 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     v.passing = null;
   }
 
-  // Fastest v can take curve c at without exceeding the sideways acceleration its driver accepts
-  const bendSpeed = (v, c) => Math.sqrt(v.driver.aLat / Math.max(c.curv, 1e-3));
+  // When a turn lane starts or ends, two straight segments can join with
+  // a lane-width shift over less than a car length. Stay on the approach
+  // heading through the seam and steer into the new lane as on a lane change.
+  function straightRun(v, c) {
+    if (!v.cruiser || c.len > 6 || c.curv < .16) return 0;
+    const a = v.edge, b = v.move.to;
+    if (a.dx * b.dx + a.dz * b.dz < .99) return 0;
+    const run = (c.x3 - c.x0) * a.dx + (c.z3 - c.z0) * a.dz;
+    return run > .5 ? run : 0;
+  }
+  const bendSpeed = (v, c) => straightRun(v, c) ? 13 : Math.sqrt(v.driver.aLat / Math.max(c.curv, 1e-3));
 
   // IDM acceleration for vehicles ahead in the lane (and, through the intersection, in the lane it leads to),
   // the stop line while v may not go, a red beyond, the player, and slowing down for turns and give-way lines
@@ -1741,8 +1773,11 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     // or flooring it (unless it must brake for something ahead)
     // Lamp: pulled over for a siren behind: ease over to the curb (going on slowly while there's ground to cover) and stop
     if (clock < v.pullUntil) {
-      const over = Math.abs(v.dl - v.pullOff) > 0.35;
-      v.acc = Math.min(v.acc, over && v.speed < 2.5 ? 0 : -Math.min(v.driver.b, 0.8 + v.speed * 0.3));
+      // A driver who stops before getting to the curb can't steer the
+      // remaining distance. Creep the last little bit if there's room.
+      const over = Math.abs(v.dl - v.pullOff) < .16;
+      const speed = v.pullThrough ? 6 : over ? 0 : 2.5;
+      v.acc = Math.min(v.acc, Math.max(-v.driver.b, (speed - v.speed) * 2));
     }
     if (v.panic && v.panicAcc < 0) v.acc = Math.min(v.acc, v.panicAcc);
     else if (v.panic && v.panicAcc > 0 && v.acc > -v.driver.b && v.speed < 1.5 * vWant(v)) v.acc = Math.max(v.acc, v.panicAcc);
@@ -1757,7 +1792,11 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // who swerves the same way isn't driven into; it keeps up its manoeuvre until the danger has passed for AVOID_HOLD.
   // (from upstream)
   function react(v, dt) {
-    if (!player.active || v.impactTime > 0 || clock < v.shaken) {
+    // A trailing cruiser already brakes to a gap. The civilian panic
+    // swerve would turn it across the lane as the driver pulled over.
+    const following = (v.chase || clock < v.holdUntil) && driver === player && v.pAhead > 0
+      && (player.fx * v.tx + player.fz * v.tz > .5 || Math.hypot(player.vx, player.vz) < 1);
+    if (!player.active || following || v.impactTime > 0 || clock < v.shaken) {
       calm(v);
       return;
     }
@@ -1805,7 +1844,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   }
 
   // How v and the player would meet, both keeping on as they go (v down its path at its speed): seconds until the
-  // player would come within AVOID_MARGIN of v (Infinity if not within AVOID_NOTICE), whether at v's front or from
+  // player would come within the safety margin of v (Infinity if not within AVOID_NOTICE), whether at v's front or from
   // behind, whether crossing v's way, and the stretch of road across v's path the player sweeps while level with it
   // ([lo, hi], metres right of v's path, the player's width included)
   const danger = { time: Infinity, front: true, crossing: false, lo: 0, hi: 0 };
@@ -1814,6 +1853,10 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     if (!player.active || Math.abs(player.x - v.x) > 90 || Math.abs(player.z - v.z) > 90) return danger;
     // v's path through where it is (dl is measured from it), along (tx, tz), to the right (-tz, tx)
     const ox = v.x + v.tz * v.dl, oz = v.z - v.tx * v.dl;
+    // A close pass is expected once the driver has made room for our
+    // siren. Still dodge if the cruiser actually veers into that space.
+    const yielding = player.siren && clock < v.pullUntil && player.fx * v.tx + player.fz * v.tz > .8;
+    const clearance = spread(v) + (yielding ? .12 : AVOID_MARGIN);
     let lo = Infinity, hi = -Infinity;
     for (let k = 0; k * AVOID_STEP <= AVOID_NOTICE + 1e-6; k++) {
       const t = k * AVOID_STEP;
@@ -1827,7 +1870,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       const half = player.halfL * s + player.halfW * c;
       lo = Math.min(lo, across - half);
       hi = Math.max(hi, across + half);
-      if (danger.time === Infinity && Math.abs(across - v.dl) < half + spread(v) + AVOID_MARGIN) {
+      if (danger.time === Infinity && Math.abs(across - v.dl) < half + clearance) {
         danger.time = t;
         // (coming at v rather than catching up with it from behind)
         danger.front = player.vx * v.tx + player.vz * v.tz < v.speed;
@@ -1929,7 +1972,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     if (!clearTo(v, target, seconds) || stillGap(v, target - v.dl) < v.speed * seconds) return false;
     const side = target - v.dl + v.halfWidth - .14, height = rideHeight(v);
     for (let s = .45 - v.half; s < v.half + v.speed * seconds; s += 1) {
-      if (!groundClear(v.x + v.tx * s - v.tz * side, v.z + v.tz * s + v.tx * side, .55, height)) return false;
+      if (!groundClear(v.x + v.tx * s - v.tz * side, v.z + v.tz * s + v.tx * side, .55, height, v.edge.street)) return false;
     }
     return true;
   }
@@ -1965,12 +2008,20 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     }
     v.cs = v.s - e.len;
     v.conn = connector(e, v.lane, v.move.to, v.out);
+    // A rolling yield is specific to this shoulder. The next block may
+    // have parking in that space, or the car may be about to turn.
+    v.pullUntil = 0;
     claim(v); // at once, so vehicles deciding later this frame know
   }
 
   function leave(v) {
     if (v.move.to.closed && !leave.warned) { leave.warned = true; log(`[road work] a car turned into closed ${v.move.to.street} from ${v.edge.street} (${v.route ? 'on a route' : v.bus ? 'bus' : 'car'})`); }
     v.s = v.cs - v.conn.len;
+    const run = straightRun(v, v.conn);
+    if (run) {
+      const c = v.conn, to = v.move.to;
+      v.dl += (c.x0 + v.edge.dx * run - c.x3) * to.rx + (c.z0 + v.edge.dz * run - c.z3) * to.rz;
+    }
     if (v.tail) { v.backEdge = v.edge; v.backLane = v.lane; } // (Lamp: its trailer still coming off it)
     v.edge = v.move.to;
     v.lane = v.out;
@@ -1987,10 +2038,22 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   function drive(v, dt) {
     v.laneTimer -= dt;
     if (v.laneTimer <= 0) {
-      v.laneTimer = 0.4 + Math.random() * 0.3;
+      v.laneTimer = v.chase ? .2 : .4 + Math.random() * .3;
+      if (v.chase && !v.conn && !v.commit && v.edge.len - v.s > v.half + v.speed * .2) {
+        v.move = chaseMove(v, v.edge.len - v.s < 28) || v.move;
+      }
       changeLanes(v);
+      if (v.chase) v.sirenOffset = passYieldingCar(v);
     }
     accelerate(v);
+    if (v.chase || clock < v.holdUntil) {
+      // Wait for the front wheels to unwind before accelerating out
+      // of a turn. The lane connector can end well before they do.
+      const curveLimit = Math.sqrt(2 * v.axle * 5 / Math.max(.001, Math.abs(Math.tan(v.delta))));
+      const pace = v.chase ? Math.min(v.pace, curveLimit) : 0;
+      v.acc = Math.min(v.acc, Math.max(-9, (pace - v.speed) * 2.4));
+      if (!pace && v.speed < .12) v.speed = 0;
+    }
     // a bike whose rider was thrown off coasts to a stop and lies there till they're back on
     if (v.riderOff) { v.acc = -6; v.impactTime = Math.max(v.impactTime, 0.3); }
     // Give the driver a moment to recover after an impact before accelerating again.
@@ -2031,18 +2094,18 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     const wheelbase = 2 * v.axle;
     const c = v.conn ? v.cs : v.s;
     // the bend a moment ahead, as the wheel takes a while to turn: its curvature (to the left) over 2 m
-    const ahead = v.axle + 0.5 * v.speed;
+    const ahead = v.cruiser ? .24 * v.speed : v.axle + .5 * v.speed;
     previewPoint(v, c + ahead, bendA);
     previewPoint(v, c + ahead + 2, bendB);
     let bend = Math.atan2(bendB.dx, bendB.dz) - Math.atan2(bendA.dx, bendA.dz);
     bend -= Math.round(bend / (Math.PI * 2)) * Math.PI * 2;
     // ...plus how far right of its path it heads, and how far right of where it should be it is (nose and dl - evade)
     const off = v.dl - (v.evade || (clock < v.pullUntil ? v.pullOff : v.passing ? v.passing.off
-      : centreTarget(v) || v.hornReply?.offset || 0));
+      : (v.chase && v.sirenOffset) || centreTarget(v) || v.hornReply?.offset || 0));
     const want = Math.atan((wheelbase * bend) / 2) + v.nose + Math.atan(((panic ? 3 : 1.2) * off) / (1 + v.speed));
     const lateral = panic ? v.driver.grip : 1.3 * v.driver.aLat; // the sideways acceleration it steers up to
     const most = Math.min(v.driver.lock, Math.atan((lateral * wheelbase) / Math.max(v.speed * v.speed, 1e-3)));
-    const rate = v.driver.steerRate * (panic ? 3.5 : clamp(8 / Math.max(v.speed, 1), 1, 3)) * dt;
+    const rate = (v.cruiser ? 1.25 : v.driver.steerRate * (panic ? 3.5 : clamp(8 / Math.max(v.speed, 1), 1, 3))) * dt;
     v.delta += clamp(clamp(want, -most, most) - v.delta, -rate, rate);
     const slide = v.driver.grip / Math.max(v.speed, 0.1);
     v.yawRate = clamp((v.speed * Math.tan(v.delta)) / wheelbase, -slide, slide);
@@ -2063,6 +2126,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     const j = v.conn || c <= e.len ? -1 : v.move.out[v.lane];
     if (!(j >= 0)) return pathPoint(v, c, out);
     const k = connector(e, v.lane, v.move.to, j);
+    if (straightRun(v, k)) return lanePoint(e, v.lane, c, out);
     if (c - e.len <= k.len) return curvePoint(k, c - e.len, out);
     return lanePoint(v.move.to, j, c - e.len - k.len, out);
   }
@@ -2081,6 +2145,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     if (v.conn) {
       if (c < 0) return lanePoint(e, v.lane, e.len + c, out);
       if (c > v.conn.len) return lanePoint(v.move.to, v.out, c - v.conn.len, out);
+      const run = straightRun(v, v.conn);
+      if (run) return lanePoint(e, v.lane, e.len + c * run / v.conn.len, out);
       return curvePoint(v.conn, c, out);
     }
     if (c < 0 && v.trail) return curvePoint(v.trail, v.trail.len + c, out);
@@ -2113,10 +2179,17 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // side meets the curb (or SHOVE_REACH from its lane). Returns whether the curb stopped it
   function shove(v, dx, dz) {
     if (v.edge === TRAIL_EDGE) { trailRides.shove(v, dx, dz); return false; }
+    // A cruiser driving across the ground has no current lane coordinate.
+    // Calling locate on it would send it back to the point it left the road.
+    if (v.homing) {
+      v.x += dx; v.z += dz;
+      return false;
+    }
     const along = dx * v.tx + dz * v.tz;
     if (v.conn) v.cs = clamp(v.cs + along, -v.half, v.conn.len - 0.01);
     else v.s = clamp(v.s + along, 0, v.edge.len - v.half);
-    const to = clamp(v.dl + dz * v.tx - dx * v.tz, -SHOVE_REACH, SHOVE_REACH);
+    const extent = Math.max(SHOVE_REACH, Math.abs(v.dl));
+    const to = clamp(v.dl + dz * v.tx - dx * v.tz, -extent, extent);
     let blocked = false;
     if (to !== v.dl && !sideOnRoad(v, to)) {
       // as far as it fits
@@ -2206,6 +2279,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
 
     const turn = v.move.turn;
     if (v.evade) v.blink = 0; // no time to signal a swerve
+    else if (clock < v.pullUntil) v.blink = v.dl < v.pullOff - .16 ? 1 : 0;
     else if (clock < (v.parkSignalUntil || 0)) v.blink = v.parkSignal; // (Lamp: pulling out of a parking spot, or about to pull in: parked-life.js)
     else if (v.centre) v.blink = -1; // (Lamp: moving over into the centre turn lane, and waiting there, to turn left)
     else if (v.passing) v.blink = Math.abs(v.dl - v.passing.off) < 0.6 ? 0 : v.dl > v.passing.off ? -1 : 1; // (Lamp: out round, and back)
@@ -2315,31 +2389,6 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     if (!sweptVehicleContact(a, b, hit) && !vehicleContact(a, b, hit)) return;
     // how fast the car itself comes at them: walking or riding into a car that's standing still knocks nobody down
     const carComing = b.vx * hit.nx + b.vz * hit.nz;
-    // the cruiser coming straight at them off its lane (homeIn): as solid as any car, but it holds its line, the
-    // player bounced off it and it slowed, since a shove would put it back on its lane, which read as it vanishing
-    if (v.homing) {
-      const vx0 = b.vx, vz0 = b.vz;
-      const speed = resolveVehicleContact(a, b, hit);
-      pe.position.x = hit.ax + hit.nx * hit.depth;
-      pe.position.z = hit.az + hit.nz * hit.depth;
-      if (pe.mesh) pe.mesh.position.copy(pe.position);
-      if (speed <= 0) return;
-      const lost = Math.hypot(b.vx - vx0, b.vz - vz0);
-      v.speed = Math.max(0, (v.speed || 0) - lost);
-      pe.speed = a.vx * a.sin + a.vz * a.cos;
-      if (pe.type === 'car') {
-        pe.vx = a.vx - a.sin * pe.speed;
-        pe.vz = a.vz - a.cos * pe.speed;
-        pe.angularVel = a.angularVel;
-      }
-      impactSuspension(v, -hit.nx, -hit.nz, hit.impulse / b.mass);
-      if (pe.type !== 'person') reportCollision(pe, v, hit.x, 0.58, hit.z, hit.nx, hit.nz, speed);
-      // (not someone already lying in the road: knocked on again every half second, they convulsed; and a trail rider
-      // never knocks the player down: b2b-riders.js brakes for them, and a touch is a bump)
-      if ((pe.type === 'person' || (pe.type === 'cyclist' && speed > CYCLIST_STRUCK)) && !pe.fallen && v.edge !== TRAIL_EDGE && speed > 3.5 && carComing > 3) playerStruck?.(hit.nx * speed, hit.nz * speed, speed, pe.type);
-      if (speed > 2.2) spawnCollisionSparks(hit.x, 0.58, hit.z, hit.nx, hit.nz, speed);
-      return;
-    }
     const speed = resolveVehicleContact(a, b, hit);
     const pShare = b.mass / (a.mass + b.mass);
     pe.position.x = hit.ax + hit.nx * hit.depth * pShare;
@@ -2547,13 +2596,34 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     if (draw) riderCrowd.add(rig, Math.hypot(rig.x - camX, rig.z - camZ));
   }
 
-  // Only disturbed traffic needs pair contacts. Newly struck cars join the same
-  // queue, and each pair is visited once before any instance matrices are written.
+  const pursuing = v => v.chase || v.homing || clock < v.clearUntil;
+
+  // A towed trailer extends well behind the vehicle's own contact box.
+  // Keep it on its hitch, taking the correction on the cruiser instead.
+  function cruiserTrailer(v, truck) {
+    const b = trailerB, a = trailerA, hit = vehicleHit;
+    readTrafficBody(v, a);
+    readTrailerBody(truck, b);
+    const x = b.x, z = b.z;
+    if (!sweptVehicleContact(a, b, hit) && !vehicleContact(a, b, hit)) return;
+    const speed = resolveVehicleContact(a, b, hit);
+    shove(v, hit.ax - v.x + hit.nx * hit.depth + x - hit.bx,
+      hit.az - v.z + hit.nz * hit.depth + z - hit.bz);
+    if (speed <= 0) return;
+    writeTrafficVelocity(v, a);
+    impactSuspension(v, hit.nx, hit.nz, hit.impulse / a.mass);
+    truck.speed = Math.max(0, Math.min(truck.speed, b.vx * b.sin + b.vz * b.cos));
+    reportCollision(v, truck, hit.x, .56, hit.z, hit.nx, hit.nz, speed);
+  }
+
+  // Pursuing cruisers, including those off lane, remain solid just like
+  // disturbed traffic. Newly struck cars join the same queue. Visit each
+  // pair once before writing any instance matrices.
   function collideTraffic() {
     collisionStep++;
     impacted.length = 0;
     for (const v of vehicles) {
-      if (v.edge && !v.homing && (v.impactTime > 0 || Math.abs(v.yawVel) > 0.05 || v.vx * v.vx + v.vz * v.vz > 0.04)) {
+      if (v.edge && (pursuing(v) || v.impactTime > 0 || Math.abs(v.yawVel) > 0.05 || v.vx * v.vx + v.vz * v.vz > 0.04)) {
         v.contactStep = collisionStep;
         impacted.push(v);
       }
@@ -2561,12 +2631,14 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     for (let i = 0; i < impacted.length; i++) {
       const v = impacted[i];
       for (const o of vehicles) {
-        if (o === v || !o.edge || o.homing || o.contactDone === collisionStep) continue;
-        const reach = v.half + o.half + 0.5;
+        if (o === v || !o.edge || o.contactDone === collisionStep) continue;
+        const reach = v.half + o.half + .5 + (v.tail || 0) + (o.tail || 0);
         const dx = v.x - o.x, dz = v.z - o.z;
         if (Math.abs(dx) > reach + Math.abs(dx - v.prevX + o.prevX)
           || Math.abs(dz) > reach + Math.abs(dz - v.prevZ + o.prevZ)) continue;
-        if (apart(rideHeight(o), v)) continue; // (Lamp: one on an overpass, the other under it)
+        if (apart(o.ay ?? rideHeight(o), v)) continue; // (Lamp: one on an overpass, the other under it)
+        if (v.tr && pursuing(o)) cruiserTrailer(o, v);
+        if (o.tr && pursuing(v)) cruiserTrailer(v, o);
         readTrafficBody(v, contactA);
         readTrafficBody(o, contactB);
         const hit = vehicleHit;
@@ -2575,6 +2647,17 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
         const share = contactB.mass / (contactA.mass + contactB.mass);
         shove(v, hit.ax - v.x + hit.nx * hit.depth * share, hit.az - v.z + hit.nz * hit.depth * share);
         shove(o, hit.bx - o.x - hit.nx * hit.depth * (1 - share), hit.bz - o.z - hit.nz * hit.depth * (1 - share));
+        // If a curb or the end of a lane blocked one body's share, the
+        // other takes the remainder. Don't apply a second impulse.
+        if (pursuing(v) || pursuing(o)) {
+          const a = (v.x - hit.ax) * hit.nx + (v.z - hit.az) * hit.nz;
+          const b = (hit.bx - o.x) * hit.nx + (hit.bz - o.z) * hit.nz;
+          const left = hit.depth - a - b;
+          if (left > .001) {
+            if (a < hit.depth * share) shove(o, -hit.nx * left, -hit.nz * left);
+            else shove(v, hit.nx * left, hit.nz * left);
+          }
+        }
         if (speed <= 0) continue;
         writeTrafficVelocity(v, contactA);
         writeTrafficVelocity(o, contactB);
@@ -2612,6 +2695,10 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     v.yielding = false;
     v.wait = 0;
     v.speed = v.v0 * 0.5;
+    v.pullUntil = v.pullOff = 0;
+    v.sirenOffset = 0;
+    v.sirenStop = null;
+    v.pullThrough = false;
     v.hornReply = null;
     v.hornAt = -Infinity;
     v.acc = 0;
@@ -2632,7 +2719,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     // (Lamp: put down on its lane, a cruiser's chase across the ground and through the air is over: homeIn,
     // chaseVertical)
     v.homing = false; v.air = null; v.ay = null; v.vyG = 0;
-    v.backUntil = 0; v.boxed = 0; v.backs = 0; v.strayTo = null;
+    v.backUntil = v.boxed = v.backs = v.homeAfter = v.holdUntil = v.clearUntil = v.avoidSide = 0;
+    v.strayTo = null;
     if (v.tr) straightenTrailer(v);
   }
 
@@ -2988,7 +3076,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     const top = street && OVERPASS_STREETS.has(street) ? streetDeckTop(v.x, v.z, street) : null;
     if (top !== null) gy = Math.max(gy, top);
     else if (v._gy !== undefined && v._gy > gy + 1) {
-      const top = deckTop(v.x, v.z);
+      const top = deckTop(v.x, v.z, v._gy + 1.5);
       if (top > gy + 1 && Math.abs(v._gy - top) < 1.5) gy = top;
     }
     v._gy = gy;
@@ -3036,8 +3124,9 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     if (c.rack && near) carBikes.add(c.bodyType, c.rack, c.bikeHex, dummy.matrix, c.bike);
     if (c.riderRig && !c.riderOff) poseRider(c, Math.hypot(c.x - camX, c.z - camZ));
     if (c.cruiser || c.ambulance) {
-      const lb = (c.isPolice ? policeLightbars : darkLightbars)[c.bodyType];
-      if (lb) lb.setMatrixAt((c.isPolice ? policeDrawn : darkDrawn)[c.bodyType]++, dummy.matrix);
+      const lit = c.isPolice || clock < c.holdUntil;
+      const lb = (lit ? policeLightbars : darkLightbars)[c.bodyType];
+      if (lb) lb.setMatrixAt((lit ? policeDrawn : darkDrawn)[c.bodyType]++, dummy.matrix);
     }
 
     const attrs = bodyInst.geometry.attributes;
@@ -3278,7 +3367,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     let policeLightsUsed = 0;
     for (let i = 0; i < litVehicleCount && policeLightsUsed < POLICE_LIGHT_POOL_SIZE; i++) {
       const v = litVehicles[i];
-      if (!v.isPolice || v._effDist >= 88) continue;
+      if (!(v.isPolice || clock < v.holdUntil) || v._effDist >= 88) continue;
       const fade = smoothDistFade(v._effDist, 52, 88);
       if (fade <= 0.001) continue;
       const wave = Math.sin((clock + v.blinkPhase) * Math.PI * 6.0);
@@ -3352,48 +3441,77 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   let lastFocusZ = Infinity;
   let vehicleCursor = 0;
 
-  // Lamp: pulling over for a siren. A car with a siren (a cruiser on a call, the ambulance on a run, the corridor's
-  // cruiser after a speeder: `isPolice`) closing from behind, at most the two nearest, has the cars ahead in its way
-  // ease over to the curb (the curb lane as far as the road's edge allows, swerveRoom) and stop till it has gone by
-  // (`pullUntil`, `pullOff`); it passes those well over (ahead).
-  // The player's own cruiser or ambulance with its siren on (`player.siren`), going over 3 m/s, is one too, besides
-  // those two (playerSiren: where it is and its heading, as a car's x, z and yaw); and cross traffic short of a
-  // junction it's coming up to holds at the line (sirenAhead in mayEnter)
+  // Include the whole convoy so a driver doesn't pull back out between
+  // the lead car and backup. Only approaching sirens affect a given car.
   const sirens = [];
   const playerSiren = { x: 0, z: 0, yaw: 0, vx: 0, vz: 0, player: true };
-  let playerSirenOn = false;
   function gatherSirens() {
     sirens.length = 0;
     for (const c of cars) {
-      if (!c.isPolice || !c.edge || c.speed < 3) continue;
+      if (!c.isPolice || !c.edge || c.speed < 3 || c.air) continue;
       if (Math.abs(c.x - focusX) > 320 || Math.abs(c.z - focusZ) > 320) continue;
       sirens.push(c);
-      if (sirens.length >= 2) break;
     }
-    playerSirenOn = player.siren && Math.hypot(player.vx, player.vz) >= 3;
-    if (playerSirenOn) {
+    if (player.siren && Math.hypot(player.vx, player.vz) >= 3) {
       const ps = playerSiren;
       ps.x = player.x; ps.z = player.z; ps.vx = player.vx; ps.vz = player.vz;
+      ps.halfWidth = player.halfW;
       ps.yaw = Math.atan2(player.fx, player.fz);
       sirens.push(ps);
     }
   }
-  // the player's siren coming up to junction n (within 70 m and closing on it, or already in it): cross traffic waits
-  function sirenAhead(n) {
-    const ps = playerSiren;
-    const dx = n.x - ps.x, dz = n.z - ps.z, d = Math.hypot(dx, dz);
-    return d < 18 || (d < 70 && dx * ps.vx + dz * ps.vz > 0.5 * d * Math.hypot(ps.vx, ps.vz));
+  function sirenAhead(v, n) {
+    for (const c of sirens) {
+      const dx = n.x - c.x, dz = n.z - c.z, d = Math.hypot(dx, dz);
+      if (c.player) {
+        // Let the lane ahead of the player clear. Cross traffic waits.
+        if (v.move.turn === 'S' && player.fx * v.tx + player.fz * v.tz > .8) continue;
+        if (d < 18 || (d < 70 && dx * c.vx + dz * c.vz > .5 * d * Math.hypot(c.vx, c.vz))) return true;
+      } else if (c.chase && !c.homing && c.edge.to === n && c.edge.axisIndex !== v.edge.axisIndex
+        && d < Math.min(65, c.speed * 3 + 8)) return true;
+    }
+    return false;
+  }
+  // A partly occupied shoulder may still leave two cars' width on our
+  // side of the centre line. Share that space only on a clear straight.
+  function passYieldingCar(v) {
+    const e = v.edge;
+    if (v.conn || v.panic || v.passing || v.move?.turn !== 'S') return 0;
+    for (const o of e.occ[v.lane]) {
+      const car = o.v, ahead = o.s - v.s;
+      if (ahead > Math.max(24, v.speed * 2.3)) break;
+      if (car === v || car.lane !== v.lane || car.edge !== e || car.conn || !car.pullThrough
+        || clock >= car.pullUntil || ahead < -v.half - car.half - 2) continue;
+      const shift = v.halfWidth + car.halfWidth + .55 - car.pullOff;
+      if (shift > e.lanes[v.lane] - v.halfWidth - .25) continue;
+      if (v.sirenOffset && ahead < v.half + car.half + 2) return v.sirenOffset;
+      if (e.len - o.s > 16 && clearTo(v, -shift, 1.2) && stillGap(v, -shift - v.dl) > v.speed * 1.2) return -shift;
+    }
+    return 0;
   }
   function yieldToSiren(v) {
-    if (v.conn || v.curb || v.parked) return;
+    if (v.conn || v.curb || v.parked || v.passing || clock < v.holdUntil) return;
+    const e = v.edge, remaining = e.len - v.s;
+    if (remaining < v.speed * 1.8 + 6) {
+      if (v.pullThrough && remaining < 10) v.pullUntil = 0;
+      return;
+    }
     const fx = Math.sin(v.yaw), fz = Math.cos(v.yaw);
     for (const c of sirens) {
       const dx = c.x - v.x, dz = c.z - v.z;
       const along = dx * fx + dz * fz;
-      if (along > -4 || along < -75 || Math.abs(dz * fx - dx * fz) > 9) continue;
-      if (Math.sin(c.yaw) * fx + Math.cos(c.yaw) * fz < 0.6) continue;
+      if (along > (clock < v.pullUntil ? 7 : -3) || along < -75 || Math.abs(dz * fx - dx * fz) > 7) continue;
+      if (Math.sin(c.yaw) * fx + Math.cos(c.yaw) * fz < .6) continue;
+      if (!c.player && apart(c.ay ?? rideHeight(c), v)) continue;
       if (clock >= v.pullUntil) {
-        v.pullOff = v.lane === v.edge.lanes.length - 1 ? swerveRoom(v, 1) : 0;
+        // Don't stop in the travel lane, a row of parked cars or the
+        // middle of a junction. With a narrow shoulder keep rolling.
+        const space = e.half - e.lanes[v.lane] - (e.parkR || 0) - v.halfWidth - .25;
+        let room = v.lane === e.lanes.length - 1 ? Math.min(swerveRoom(v, 1), space) : 0;
+        if (room > 0 && !hornRoom(v, room, 1.2)) room = 0;
+        if (room < .45) return;
+        v.pullOff = room;
+        v.pullThrough = room < v.halfWidth + c.halfWidth + .3;
         pulledOver++;
         if (c.player) pulledForPlayer++;
       }
@@ -3588,6 +3706,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // a cruiser joins the pursuit, lights and siren on, as fast as it takes
   function joinPursuit(v) {
     if (v.chase) return;
+    calm(v);
+    v.holdUntil = v.clearUntil = v.pullUntil = v.homeAfter = v.sirenOffset = 0;
     v.parked = false;
     v.chase = true;
     v.isPolice = true;
@@ -3598,14 +3718,19 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     if (v.trap) { trap.state = 'pursuit'; trap.since = clock; }
   }
   // and leaves it: drives on as before (the corridor's goes, out of sight), its calls a couple of minutes off
-  function releaseUnit(v) {
+  function releaseUnit(v, ticket, rank) {
     v.chase = false;
     v.isPolice = false;
     v.parked = false;
     v.v0 = v.baseV0 ?? v.v0;
     // (Lamp: done backing off and boxing in; on its lane, done with the ground's heights too. One off the roads keeps
     // to the ground it's on, and finds its way back to a road, or goes home out of sight: strayBack)
-    v.backUntil = 0; v.boxed = 0; v.backs = 0; v.homeAfter = 0;
+    v.backUntil = v.boxed = v.backs = v.homeAfter = 0;
+    // Quiet the siren at the citation. Cars at the stop stay in place
+    // with the lightbar on for a moment before pulling out in turn.
+    v.holdUntil = ticket && v.range < 48 && !v.air ? clock + 2.4 + rank * .8 : 0;
+    v.clearUntil = ticket ? Math.max(clock, v.holdUntil) + 8 : 0;
+    v.strayTo = null;
     if (!v.homing && !v.air) { v.ay = null; v.vyG = 0; }
     if (v.trap) { trap.state = 'leave'; trap.since = clock; }
     else v.nextCall = clock + 120;
@@ -3613,46 +3738,80 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   }
   function endPursuit(why) {
     if (pursuit.state !== 'none') log(`[police] the pursuit ends: ${why}`);
-    for (const v of pursuit.units) releaseUnit(v);
+    for (let i = 0; i < pursuit.units.length; i++) releaseUnit(pursuit.units[i], why === 'stopped', i);
     pursuit.units.length = 0;
     pursuit.state = 'none';
     pursuit.fled = false;
     scene0 = null;
   }
-  // a cruiser put on a road behind the player, 90-220 m back and going their way, out of sight where it can be
+  const routeToDriver = pursuitRoute();
+  let routeAt = -Infinity;
+  // Avoid dispatching into a left-turn pocket when the chase goes straight.
+  function approachLane(e) {
+    let best = Infinity, lane = 0;
+    for (const m of e.moves) {
+      if (m.to.closed) continue;
+      const cost = (routeToDriver.distances.get(m.to) ?? 700) + (m.turn === 'S' ? 0 : 12);
+      if (cost >= best) continue;
+      for (let i = 0; i < m.out.length; i++) {
+        if (m.out[i] < 0) continue;
+        lane = i; best = cost;
+        break;
+      }
+    }
+    return lane;
+  }
+  // Leave braking room in this lane. Parked cars and traffic on the
+  // other carriageway shouldn't rule out the entire block.
+  function patrolSpace(v, e, lane, s, x, z) {
+    if (visible(x, z, 22) || onRails(e, s) || nearStill(x, z, 6) || !laneClear(e.occ[lane], s, v.half + 10)) return false;
+    for (const o of vehicles) {
+      if (o === v || !o.edge || Math.abs(o.x - x) > 18 || Math.abs(o.z - z) > 18) continue;
+      const dx = x - o.x, dz = z - o.z;
+      if (Math.abs(dx * e.rx + dz * e.rz) < v.halfWidth + o.halfWidth + 1
+        && Math.abs(dx * e.dx + dz * e.dz) < v.half + o.half + (o.tail || 0) + 8) return false;
+    }
+    return true;
+  }
+  // A cruiser on a road behind the driver, out of view and going their way.
   function placeBehind(v) {
-    // (the way they're going; standing still, the way they face)
-    const sp = Math.hypot(driver.vx, driver.vz), hx = sp > 2 ? driver.vx / sp : driver.fx ?? 0, hz = sp > 2 ? driver.vz / sp : driver.fz ?? 1;
+    const sp = Math.hypot(driver.vx, driver.vz);
+    let hx = sp > 2 ? driver.vx / sp : driver.fx ?? 0, hz = sp > 2 ? driver.vz / sp : driver.fz ?? 1;
+    // A momentary swerve shouldn't put the response on the next street.
+    const road = routeToDriver.goal;
+    if (sp > 4 && road && hx * road.dx + hz * road.dz > .8) { hx = road.dx; hz = road.dz; }
+    const lead = !pursuit.units.length && sp > 4;
     let best = null, bestD = Infinity, bestS = 0, bestLane = 0;
-    for (const e of edges) {
+    for (const e of driver === player ? nearEdges : edges) {
       if (!e.general || e.closed || e.dx * hx + e.dz * hz < 0.6 || e.len < 2 * v.half + 8) continue;
-      const mx0 = e.sx - driver.x, mz0 = e.sz - driver.z;
-      if (mx0 * mx0 + mz0 * mz0 > 300 * 300 && (e.sx + e.dx * e.len - driver.x) ** 2 + (e.sz + e.dz * e.len - driver.z) ** 2 > 300 * 300) continue;
-      for (let s = v.half + 4; s <= e.len - v.half - 4; s += 12) {
-        const x = e.sx + e.dx * s, z = e.sz + e.dz * s;
+      const lane = approachLane(e), off = e.lanes[lane];
+      for (let s = v.half + 4; s <= e.len - v.half - 4; s += 6) {
+        const x = e.sx + e.dx * s + e.rx * off, z = e.sz + e.dz * s + e.rz * off;
         const back = -((x - driver.x) * hx + (z - driver.z) * hz), aside = Math.abs((z - driver.z) * hx - (x - driver.x) * hz);
-        if (back < 90 || back > 220 || aside > 40 || vehicles.some((o) => o !== v && o.edge && Math.abs(o.x - x) < 14 && Math.abs(o.z - z) < 14)) continue;
-        // (never where it's in view: it would be seen to appear)
-        if (hasView && visible(x, z, 22)) continue;
-        const d = Math.abs(back - 140) + aside * 2;
-        if (d < bestD) { bestD = d; best = e; bestS = s; bestLane = 0; }
+        if (back < (lead ? 62 : 90) || back > 220 || aside > 40 || !patrolSpace(v, e, lane, s, x, z)) continue;
+        const route = routeToDriver.distances.get(e);
+        const sameRoad = e.street && e.street === road?.street;
+        const d = Math.abs(back - (lead ? 80 : 110)) + aside * (sameRoad ? .5 : 2)
+          + (route == null ? 90 : Math.max(0, route - s - back));
+        if (d < bestD) { bestD = d; best = e; bestS = s; bestLane = lane; }
       }
     }
     // (off the road, with none behind them: on whatever road's a way off, out of sight, headed toward them; it comes
     // the rest of the way across the ground, homeIn)
-    if (!best) for (const e of edges) {
+    if (!best) for (const e of nearEdges) {
       if (!e.general || e.closed || e.len < 2 * v.half + 8) continue;
+      const lane = approachLane(e), off = e.lanes[lane];
       for (let s = v.half + 4; s <= e.len - v.half - 4; s += 12) {
-        const x = e.sx + e.dx * s, z = e.sz + e.dz * s, dx = driver.x - x, dz = driver.z - z, r = Math.hypot(dx, dz);
-        if (r < 70 || r > 200 || (e.dx * dx + e.dz * dz) / r < 0 || vehicles.some((o) => o !== v && o.edge && Math.abs(o.x - x) < 14 && Math.abs(o.z - z) < 14)) continue;
-        if (hasView && visible(x, z, 22)) continue;
-        const d = Math.abs(r - 110);
-        if (d < bestD) { bestD = d; best = e; bestS = s; bestLane = 0; }
+        const x = e.sx + e.dx * s + e.rx * off, z = e.sz + e.dz * s + e.rz * off, dx = driver.x - x, dz = driver.z - z, r = Math.hypot(dx, dz);
+        if (r < 70 || r > 200 || e.dx * dx + e.dz * dz < 0 || !patrolSpace(v, e, lane, s, x, z)) continue;
+        const route = routeToDriver.distances.get(e);
+        const d = Math.abs(r - 95) + (route == null ? 180 : Math.max(0, route - s) * .6);
+        if (d < bestD) { bestD = d; best = e; bestS = s; bestLane = lane; }
       }
     }
     if (!best) return false;
     place(v, best, bestLane, bestS);
-    v.speed = Math.max(8, sp * 0.8);
+    v.speed = Math.max(8, sp * (lead ? 1 : .8));
     v.dl = 0;
     locate(v);
     v.yaw = Math.atan2(v.tx, v.tz);
@@ -3670,11 +3829,9 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       const ex = e.sx + e.dx * e.len / 2 - driver.x, ez = e.sz + e.dz * e.len / 2 - driver.z;
       if (ex * ex + ez * ez > (300 + e.len / 2) ** 2) continue;
       for (let s = v.half + 4; s <= e.len - v.half - 4; s += 12) {
-        const x = e.sx + e.dx * s, z = e.sz + e.dz * s;
+        const x = e.sx + e.dx * s + e.rx * e.lanes[0], z = e.sz + e.dz * s + e.rz * e.lanes[0];
         const on = (x - driver.x) * hx + (z - driver.z) * hz, aside = Math.abs((z - driver.z) * hx - (x - driver.x) * hz);
-        if (on < 150 || on > 260 || aside > 30) continue;
-        if (vehicles.some((o) => o !== v && o.edge && Math.abs(o.x - x) < 14 && Math.abs(o.z - z) < 14)) continue;
-        if (hasView && visible(x, z, 22)) continue;
+        if (on < 150 || on > 260 || aside > 30 || !patrolSpace(v, e, 0, s, x, z)) continue;
         const d = Math.abs(on - 200) + aside * 3;
         if (d < bestD) { bestD = d; best = e; bestS = s; }
       }
@@ -3699,8 +3856,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     && bowlSurface((c.minX + c.maxX) / 2, (c.minZ + c.maxZ) / 2) !== null));
   // (`y`, the cruiser's own height: up a rollback's bed or a ramp, what's beside it below its wheels isn't in its way;
   // without it, the ground's)
-  function groundClear(x, z, clear, y = null) {
-    if (riverDepth(x, z) > 0.25) return false;
+  function groundClear(x, z, clear, y, street) {
+    if (riverDepth(x, z) > .25 && streetDeckTop(x, z, street) == null) return false;
     const bowl = inBowl(x, z);
     if (!bowl && !network.walkable(x - clear, x + clear, z - clear, z + clear) && !network.isRoadClear(x, z, clear)) return false;
     if (!colliderQuery) return true;
@@ -3730,7 +3887,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     const dx = driver.x - v.x, dz = driver.z - v.z, n = Math.ceil(Math.hypot(dx, dz) / 3);
     for (let i = 1; i < n; i++) {
       const x = v.x + (dx * i) / n, z = v.z + (dz * i) / n;
-      if (riverDepth(x, z) > 0.6) return false;
+      if (riverDepth(x, z) > .6 && streetDeckTop(x, z, v.edge.street) == null) return false;
       if (!inBowl(x, z) && !network.walkable(x - 0.3, x + 0.3, z - 0.3, z + 0.3) && !network.isRoadClear(x, z, 0.3)) return false;
     }
     return true;
@@ -3747,7 +3904,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     return Number.isFinite(g) ? (v.edge?.street && OVERPASS_STREETS.has(v.edge.street) ? Math.max(g, road) : g) : road;
   }
   function chaseVertical(v, dt) {
-    if (!v.air && (!v.chase || !v.homing)) { v.ay = null; v.vyG = 0; return; }
+    if (!v.air && !v.homing) { v.ay = null; v.vyG = 0; return; }
     const prevY = v.ay ?? rideHeight(v);
     const ground = chaseGround(v, prevY);
     const a = v.air;
@@ -3796,115 +3953,157 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     if (clock - offRoadAt > 0.5) { offRoadAt = clock; offRoad = !network.isRoadClear(driver.x, driver.z, 0.5); }
     return offRoad;
   }
-  // Lamp: the chasing cruiser, within 60 m of the player (180 m when they've left the roads), leaves its lane and drives
-  // straight at them, over the roadway and off it, across lawns, parks, woods and the stadium's field (groundClear),
-  // round anything solid, aiming a little ahead of where they're going, as fast as it takes and slowing to pull up
-  // behind them; farther off, or blocked, it goes back to a lane of the street it's on and follows the streets
-  // (chaseMove)
+  // Stay in the road simulation through turns and traffic. Only leave the
+  // lane to follow a shortcut, take a jump or reach a driver the road
+  // can't get to. Backup uses the same staggered gaps on and off the road.
   function homeIn(v, dt) {
-    // (in the air off a jump: on as it left the ground, no steering till it's down, chaseVertical)
     if (v.air) {
       v.x += Math.sin(v.yaw) * v.speed * dt; v.z += Math.cos(v.yaw) * v.speed * dt;
       v.acc = 0; v.homing = true;
       return true;
     }
-    const d = Math.hypot(driver.x - v.x, driver.z - v.z);
-    // (and from farther, the player stopped: it comes the rest of the way straight to them, not round the streets)
-    const still = Math.hypot(driver.vx, driver.vz) < 1;
-    // (and the player off a jump, or just down from one, with the ramp ahead of it: from its lane to the ramp)
-    const t = takeoff, ramp = t && clock - t.down < 4 && (t.x - v.x) * t.fx + (t.z - v.z) * t.fz > 0 && Math.hypot(t.x - v.x, t.z - v.z) < 150;
-    const far = playerOffRoad() || ramp ? 260 : still ? 200 : 80, start = playerOffRoad() || ramp ? 180 : still ? 150 : 60;
-    if (!v.chase || pursuit.state === 'none' || !driver.active || d > far || (!v.homing && (d > start || clock < (v.homeAfter ?? 0)))) {
-      // (let go off the roads: a lane looked for twice a second, and toward the nearest road between, strayBack)
-      if (v.homing && !v.chase && clock < (v.strayTry ?? 0)) { strayBack(v, dt); return true; }
-      if (v.homing && !unhome(v)) {
-        if (v.chase) v.speed *= Math.exp(-dt * 2);
-        else { v.strayTry = clock + 0.5; strayBack(v, dt); }
-        return true;
+    const active = v.chase && driver.active;
+    const d = v.range, t = takeoff;
+    const ramp = active && t && clock - t.down < 4 && (t.x - v.x) * t.fx + (t.z - v.z) * t.fz > 0
+      && Math.hypot(t.x - v.x, t.z - v.z) < 150;
+    const across = active && (playerOffRoad() || ramp);
+    const stopped = active && Math.hypot(driver.vx, driver.vz) < 1;
+    const toward = (driver.x - v.x) * v.tx + (driver.z - v.z) * v.tz;
+    if (!v.homing) {
+      if (!active || clock < v.homeAfter) return false;
+      if (across) {
+        if (d > 180) return false;
+      } else {
+        // A stalled unit can go around a blockage. Don't pull out of a
+        // working lane just because the target is close or has stopped.
+        const blocked = v.wait > 1.25 && d > v.spacing + 3 && v === pursuit.units[0];
+        if (stopped) {
+          if (d < 28 || d > 180 || (!blocked && (toward > .8 * d || routeToDriver.distances.has(v.edge)))) return false;
+        } else if (d > 195 || !blocked || toward < .72 * d) return false;
       }
-      return false;
+      if (v.passing) endPass(v);
+      calm(v);
+      v.homing = true;
+      v.commit = null;
+      v.wait = 0;
+      v.ay = rideHeight(v);
+    } else if (!active || d > (across ? 260 : 200) || (!across && !stopped && !v.boxed && v.speed > 7)) {
+      if (clock < v.holdUntil) return driveAcross(v, dt, v.yaw, 0);
+      if (unhome(v)) return false;
+      if (!active || d > 100) return strayBack(v, dt);
     }
-    let ax = driver.x + driver.vx * 0.6 - v.x, az = driver.z + driver.vz * 0.6 - v.z;
-    // (the player off a jump, or just down from one: for the ramp they took off from, on the line they took it, to
-    // fly off it after them)
+    const ps = Math.hypot(driver.vx, driver.vz);
+    // Aim along the route behind the driver. A small lookahead smooths
+    // out the driver's corrections, particularly at walking speed.
+    const lead = ps > 2 ? clamp((d - v.spacing) / ps, 0, .5) : 0;
+    let ax = driver.x + driver.vx * lead - v.x, az = driver.z + driver.vz * lead - v.z;
+    let target = Math.min(50, ps + 16, v.pace);
     if (ramp) {
       const bx = t.x - v.x, bz = t.z - v.z, ahead = bx * t.fx + bz * t.fz;
       if (ahead > 0 && Math.hypot(bx, bz) < 90) {
-        const lead = Math.min(12, ahead * 0.5);
-        ax = t.x - t.fx * lead - v.x; az = t.z - t.fz * lead - v.z;
-        if (ahead < 6) { ax = t.fx; az = t.fz; }
+        const run = Math.min(12, ahead * .5);
+        ax = ahead < 6 ? t.fx : bx - t.fx * run;
+        az = ahead < 6 ? t.fz : bz - t.fz * run;
+        target = Math.max(target, Math.min(45, t.speed));
       }
     }
-    let dy = Math.atan2(ax, az) - v.yaw;
-    dy -= Math.round(dy / (Math.PI * 2)) * Math.PI * 2;
-    const rate = 1.3 + 0.9 * Math.max(0, 1 - v.speed / 25);
-    v.yaw += Math.max(-rate * dt, Math.min(rate * dt, dy));
-    const ps = Math.hypot(driver.vx, driver.vz);
-    // as fast as it takes, but never faster than it can brake from to pull up 7 m behind them (6 m/s²)
-    let target = Math.min(62, ps * 1.15 + 20, ps + Math.sqrt(12 * Math.max(0, d - 7)));
-    if (Math.abs(dy) > 0.9) target *= 0.5;
-    // (one ahead of them as they come, sent in to cut them off: it slows and stops in their way, a block they can go
-    // round, never driven into them head on)
-    if (!ramp && ps > 5 && (v.x - driver.x) * driver.vx + (v.z - driver.z) * driver.vz > 0) target = Math.min(target, Math.max(0, (d - 30) * 0.4));
-    // (for the ramp, at the speed they took it at, at least, to clear what they cleared)
-    if (ramp) target = Math.max(target, Math.min(45, t.speed));
-    // the way ahead clear of curbs, medians and buildings: straight on if it is, else the nearest heading either side
-    // that is (looking further ahead the faster it goes)
-    const look = 2.4 + v.speed * 0.35, h = v.ay ?? rideHeight(v);
-    let ok = false;
-    for (const off of [0, 0.2, -0.2, 0.45, -0.45, 0.8, -0.8, 1.2, -1.2, 1.6, -1.6]) {
-      const y = v.yaw + off;
-      // (the near half too, so nothing thin, a fence or a wall, is stepped over)
-      const sy = Math.sin(y), cy = Math.cos(y);
-      if (!groundClear(v.x + sy * look, v.z + cy * look, 0.9, h) || !groundClear(v.x + sy * 1.2, v.z + cy * 1.2, 0.8, h) || carInWay(v, y, look)) continue;
-      v.yaw += Math.max(-rate * dt * 1.5, Math.min(rate * dt * 1.5, off));
-      if (Math.abs(off) > 0.3) target = Math.min(target, 14);
-      ok = true;
+    return driveAcross(v, dt, Math.atan2(ax, az), target);
+  }
+
+  const paths = [0, .24, -.24, .53, -.53, .91, -.91, 1.35, -1.35];
+  function driveAcross(v, dt, heading, target) {
+    const h = v.ay ?? rideHeight(v), look = 3.2 + Math.max(0, v.speed) * .68;
+    const angle = Math.atan2(Math.sin(heading - v.yaw), Math.cos(heading - v.yaw));
+    const ahead = v.yaw + clamp(angle, -.42, .42);
+    const advancing = target > .5;
+    let steer = angle, blocked = target > .1;
+    if (blocked) for (const off of paths) {
+      const y = ahead + off * (v.avoidSide || 1);
+      const fx = Math.sin(y), fz = Math.cos(y);
+      if (!groundClear(v.x + fx * look, v.z + fz * look, v.halfWidth, h, v.edge.street)
+        || !groundClear(v.x + fx * 2, v.z + fz * 2, v.halfWidth, h, v.edge.street)
+        || trafficGap(v, fx, fz, look, h) < look) continue;
+      if (off) {
+        steer = y - v.yaw;
+        v.avoidSide = Math.sign(off) * (v.avoidSide || 1);
+        target = Math.min(target, 9);
+      }
+      blocked = false;
       break;
     }
-    if (!ok) target = 0;
-    // (boxed in, a car right in front of it or a wall: it backs off a few metres, turning, and tries again)
-    v.boxed = !ok && v.speed < 1 ? (v.boxed ?? 0) + dt : 0;
-    if (ok) v.backs = 0;
-    if (v.boxed > 0.6 && (v.backs ?? 0) < 2) { v.backUntil = clock + 1.4; v.backs = (v.backs ?? 0) + 1; v.boxed = 0; }
-    if (clock < (v.backUntil ?? 0)) {
-      const bx = v.x - Math.sin(v.yaw) * 3 * dt, bz = v.z - Math.cos(v.yaw) * 3 * dt;
-      if (groundClear(bx, bz, 0.6, h)) { v.x = bx; v.z = bz; }
-      v.yaw += Math.sign(dy || 1) * 0.6 * dt;
-      v.speed = 0; v.acc = 0; v.homing = true;
-      v.tx = Math.sin(v.yaw); v.tz = Math.cos(v.yaw); v.nose = 0; v.dl = 0; v.dlv = 0;
-      return true;
+    if (blocked) target = 0;
+    const reverse = clock < v.backUntil && clock >= v.holdUntil;
+    if (reverse) {
+      steer = v.backSteer;
+      target = -2.8;
     }
-    v.acc = Math.max(-9, Math.min(5, (target - v.speed) * 2));
-    v.speed = Math.max(0, v.speed + v.acc * dt);
-    const fx = Math.sin(v.yaw), fz = Math.cos(v.yaw);
-    const nx = v.x + fx * v.speed * dt, nz = v.z + fz * v.speed * dt;
-    // (and never into the player: it holds 6 m off them)
-    if (Math.hypot(driver.x - nx, driver.z - nz) < 6 && Math.hypot(driver.x - nx, driver.z - nz) < d) v.speed = Math.min(v.speed, ps);
-    // (the way ahead seen clear, the boxes ahead swept over everything as it comes; or out of where it's standing,
-    // put down at a curb or against a post)
-    else if (ok || groundClear(nx, nz, 0.6, h) || !groundClear(v.x, v.z, 0.6, h)) { v.x = nx; v.z = nz; }
-    else if (!v.homing) return false;
-    else v.speed = 0;
-    // (stuck: back to a lane, and a few seconds there before it tries across the ground again)
-    // (still boxed in, backed off twice: by the streets)
-    if (!ok && v.speed < 1 && (v.backs ?? 0) >= 2 && v.boxed > 0.6 && unhome(v)) { v.homeAfter = clock + 4; v.backs = 0; return false; }
-    v.homing = true;
-    v.tx = fx; v.tz = fz; v.nose = 0; v.dl = 0; v.dlv = 0;
+    const sign = reverse ? -1 : 1, fx = Math.sin(v.yaw) * sign, fz = Math.cos(v.yaw) * sign;
+    const gap = trafficGap(v, fx, fz, look, h);
+    if (gap < look) target = sign * Math.min(Math.abs(target), approachSpeed(gap, .6, 0));
+    if (v.impactTime > 0) {
+      v.impactTime = Math.max(0, v.impactTime - dt);
+      target = Math.min(target, Math.max(0, v.speed));
+    }
+    const yaw = steerCruiser(v, steer, target, dt) + v.yawVel * dt;
+    v.yawVel -= Math.sign(v.yawVel) * Math.min(Math.abs(v.yawVel), SPIN_FRICTION * dt);
+    const dx = Math.sin(yaw), dz = Math.cos(yaw), step = v.speed * dt;
+    // Test the committed motion, not the candidate path. Even a clear
+    // detour takes time to steer into, and a driver can back into traffic.
+    const nose = step + Math.sign(step) * (v.halfL - .7);
+    if (step && gap > Math.abs(step) && groundClear(v.x + dx * nose, v.z + dz * nose, v.halfWidth, h, v.edge.street)
+      && groundClear(v.x + dx * step, v.z + dz * step, v.halfWidth, h, v.edge.street)) {
+      v.x += dx * step; v.z += dz * step;
+      v.yaw = yaw;
+    } else {
+      v.speed = v.acc = v.yawRate = 0;
+    }
+    // A clear path to one side doesn't mean the nose can turn into
+    // it yet. Back up only if the car actually failed to make progress.
+    v.boxed = advancing && !reverse && Math.abs(v.speed) < .25 ? v.boxed + dt : 0;
+    if (v.speed > 3) v.backs = 0;
+    if (v.boxed > 1.4 && v.backs < 2) {
+      v.backUntil = clock + 1.45;
+      v.backSteer = -Math.sign(steer || 1) * .9;
+      v.backs++;
+      v.boxed = 0;
+    }
+    v.tx = Math.sin(v.yaw); v.tz = Math.cos(v.yaw);
+    v.nose = v.dl = v.dlv = 0;
+    knock(v, dt);
     return true;
   }
-  // another car, bus or cruiser in the way of v heading `y` over the next `look` metres (homeIn: it goes round, or
-  // waits, rather than through)
-  function carInWay(v, y, look) {
-    const fx = Math.sin(y), fz = Math.cos(y), wide = (v.halfWidth ?? 0.9) + 0.5;
+
+  // Free distance from the bumper, including the side of a crossing bus,
+  // trailers and cars the player has left in the street.
+  const chaseTrailer = {};
+  function trafficGap(v, fx, fz, reach, y) {
+    let gap = Infinity;
     for (const o of vehicles) {
       if (o === v || !o.edge) continue;
-      const dx = o.x - v.x, dz = o.z - v.z;
-      if (Math.abs(dx) > look + 8 || Math.abs(dz) > look + 8) continue;
-      const ahead = dx * fx + dz * fz, side = Math.abs(dx * fz - dz * fx);
-      if (ahead > 0 && ahead < look + v.half + (o.half ?? 2.3) && side < wide + (o.halfWidth ?? 0.9)) return true;
+      const x = o.x - v.x, z = o.z - v.z;
+      const limit = reach + v.half + o.half + (o.tail || 0) + 1;
+      if (Math.abs(x) > limit || Math.abs(z) > limit || apart(y, o)) continue;
+      gap = Math.min(gap, bumperGap(v, fx, fz, x, z, Math.sin(o.yaw + o.yawOffset), Math.cos(o.yaw + o.yawOffset), o.halfL ?? o.half, o.halfWidth));
+      if (o.tr) {
+        readTrailerBody(o, chaseTrailer);
+        const b = chaseTrailer;
+        gap = Math.min(gap, bumperGap(v, fx, fz, b.x - v.x, b.z - v.z, b.sin, b.cos, b.halfL, b.halfW));
+      }
     }
-    return false;
+    for (const b of still) {
+      if (!b.owner) gap = Math.min(gap, bumperGap(v, fx, fz, b.x - v.x, b.z - v.z, b.fx, b.fz, b.halfL, b.halfW));
+    }
+    if (player.active && !apart(player.entity?.position.y, v)) {
+      gap = Math.min(gap, bumperGap(v, fx, fz, player.x - v.x, player.z - v.z, player.fx, player.fz, player.halfL, player.halfW));
+    }
+    return gap;
+  }
+  function bumperGap(v, fx, fz, x, z, sx, sz, halfL, halfW) {
+    const ahead = x * fx + z * fz;
+    if (ahead <= 0) return Infinity;
+    const along = Math.abs(fx * sx + fz * sz), side = Math.abs(fx * sz - fz * sx);
+    if (Math.abs(x * fz - z * fx) > v.halfWidth + halfW * along + halfL * side + .18) return Infinity;
+    return ahead - v.halfL - halfL * along - halfW * side;
   }
   // the edges whose stretch comes within 30 m of each 30 m square, in the order of `edges` (unhome looks only through
   // those in its car's square: a lane farther off is never taken)
@@ -3927,93 +4126,100 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     }
     return homeGrid.get(homeCell(x, z)) ?? [];
   }
-  // back onto the nearest lane going its way, keeping its speed
+  // Reacquire a lane only when already travelling along it. Project the
+  // actual position into lane coordinates, including the lateral offset.
+  // Calling place() here used to teleport several cruisers to the same spot.
   function unhome(v) {
-    v.homing = false;
+    if (v.speed < 0) return false;
     const fx = Math.sin(v.yaw), fz = Math.cos(v.yaw);
-    let best = null, bestD = 30, bestS = 0;
-    const near = homeEdges(v.x, v.z);
-    for (const e of near) {
-      if (!e.general || e.closed || e.dx * fx + e.dz * fz < 0.3) continue;
-      const px = v.x - e.sx, pz = v.z - e.sz, s = px * e.dx + pz * e.dz;
-      if (s < v.half || s > e.len - v.half) continue;
-      const off = Math.abs(pz * e.dx - px * e.dz);
-      if (off < bestD) { bestD = off; best = e; bestS = s; }
+    let best = null, error = 1.4, lane = 0, s = 0, offset = 0;
+    for (const e of homeEdges(v.x, v.z)) {
+      if (!e.general || e.closed || e.dx * fx + e.dz * fz < .96) continue;
+      const px = v.x - e.sx, pz = v.z - e.sz, along = px * e.dx + pz * e.dz;
+      if (along < v.half || along > e.len - v.half) continue;
+      const right = px * e.rx + pz * e.rz;
+      for (let i = 0; i < e.lanes.length; i++) {
+        const dl = right - e.lanes[i];
+        if (Math.abs(dl) >= error) continue;
+        const y = streetDeckTop(v.x, v.z, e.street) ?? groundHeight(v.x, v.z);
+        if (v.ay != null && Math.abs(v.ay - y) > 1.2) continue;
+        best = e; lane = i; s = along; offset = dl; error = Math.abs(dl);
+      }
     }
-    // (none going its way: the nearest lane either way, turned to it, when it's done with the player; else it stays
-    // where it is, off its lane, till there is one)
-    if (!best && !v.chase) for (const e of near) {
-      if (!e.general || e.closed) continue;
-      const px = v.x - e.sx, pz = v.z - e.sz, s = px * e.dx + pz * e.dz;
-      if (s < v.half || s > e.len - v.half) continue;
-      const off = Math.abs(pz * e.dx - px * e.dz);
-      if (off < bestD) { bestD = off; best = e; bestS = s; }
-    }
-    if (!best) { v.homing = true; return false; }
-    const speed = v.speed;
-    place(v, best, 0, bestS);
-    v.speed = speed;
+    if (!best) return false;
+    v.edge = best; v.lane = lane; v.s = s; v.dl = offset;
+    v.conn = v.trail = v.commit = v.strayTo = null;
+    v.homing = v.yielding = false;
+    v.ay = null; v.vyG = v.backUntil = v.boxed = v.backs = 0;
+    v.move = chooseMove(v, true);
+    v.homeAfter = clock + 2;
     locate(v);
-    v.yaw = Math.atan2(v.tx, v.tz);
-    // (after the player while it chases; done with them, on its way as any car)
-    v.move = (v.chase ? chaseMove(v, true) : chooseMove(v, true)) || v.move;
+    occupy(best.occ[lane], v, s);
     return true;
   }
-  // Lamp: a cruiser let go off the roads with no lane near (out in a park, on Michigan Stadium's field): it drives back
-  // across the ground toward the nearest road, round what's in the way, till a lane's within reach of unhome; or, out
-  // of sight, goes home (pursuitTick), never left standing there
+
+  // Approach a point ahead on the road at a shallow angle. The unit
+  // remains a physical vehicle until it has merged, even after a ticket.
   function strayBack(v, dt) {
-    if (v.air) { v.x += Math.sin(v.yaw) * v.speed * dt; v.z += Math.cos(v.yaw) * v.speed * dt; return; }
     if (!v.strayTo || clock > v.strayTo.at) {
-      let bx = v.x, bz = v.z, bd = Infinity;
-      for (const e of edges) {
-        if (!e.general || e.closed || e.len < 2 * v.half + 4) continue;
-        const px = v.x - e.sx, pz = v.z - e.sz, s = Math.max(v.half, Math.min(e.len - v.half, px * e.dx + pz * e.dz));
-        const x = e.sx + e.dx * s, z = e.sz + e.dz * s, d = (x - v.x) ** 2 + (z - v.z) ** 2;
-        if (d < bd) { bd = d; bx = x; bz = z; }
+      const fx = Math.sin(v.yaw), fz = Math.cos(v.yaw);
+      const near = homeEdges(v.x, v.z);
+      const aim = v.strayTo ??= {};
+      aim.at = clock + .65;
+      let best = Infinity;
+      for (const e of near.length ? near : edges) {
+        if (!e.general || e.closed || e.len < 2 * v.half + 3) continue;
+        const px = v.x - e.sx, pz = v.z - e.sz;
+        const s = clamp(px * e.dx + pz * e.dz + 10, v.half, e.len - v.half);
+        for (const l of e.lanes) {
+          const x = e.sx + e.dx * s + e.rx * l, z = e.sz + e.dz * s + e.rz * l;
+          const dx = x - v.x, dz = z - v.z, dist = Math.hypot(dx, dz);
+          const score = dist + Math.max(0, 9 - dist) * 2 + (1 - e.dx * fx - e.dz * fz) * 10
+            + Math.max(0, -dx * fx - dz * fz);
+          if (score < best) { best = score; aim.x = x; aim.z = z; }
+        }
       }
-      v.strayTo = { x: bx, z: bz, at: clock + 2 };
+      if (!Number.isFinite(best)) { v.strayTo = null; return driveAcross(v, dt, v.yaw, 0); }
     }
-    let dy = Math.atan2(v.strayTo.x - v.x, v.strayTo.z - v.z) - v.yaw;
-    dy -= Math.round(dy / (Math.PI * 2)) * Math.PI * 2;
-    const h = v.ay ?? rideHeight(v), look = 3 + v.speed * 0.4;
-    let ok = false, target = 7;
-    for (const off of [0, 0.35, -0.35, 0.8, -0.8, 1.3, -1.3]) {
-      const y = v.yaw + Math.max(-0.6, Math.min(0.6, dy)) + off, sy = Math.sin(y), cy = Math.cos(y);
-      if (!groundClear(v.x + sy * look, v.z + cy * look, 0.9, h) || !groundClear(v.x + sy * 1.2, v.z + cy * 1.2, 0.8, h) || carInWay(v, y, look)) continue;
-      v.yaw += Math.max(-1.2 * dt, Math.min(1.2 * dt, y - v.yaw));
-      if (Math.abs(off) > 0.3) target = 4;
-      ok = true;
-      break;
-    }
-    // (nowhere clear ahead: turning where it stands)
-    if (!ok) { target = 0; v.yaw += 0.5 * dt; }
-    v.acc = Math.max(-6, Math.min(3, (target - v.speed) * 2));
-    v.speed = Math.max(0, v.speed + v.acc * dt);
-    const fx = Math.sin(v.yaw), fz = Math.cos(v.yaw);
-    if (ok) { v.x += fx * v.speed * dt; v.z += fz * v.speed * dt; }
-    v.tx = fx; v.tz = fz; v.nose = 0; v.dl = 0; v.dlv = 0;
+    return driveAcross(v, dt, Math.atan2(v.strayTo.x - v.x, v.strayTo.z - v.z), 6);
   }
   // one more cruiser after the player: the one they hit, else the nearest on patrol that's close, else the corridor's
   // at the curb nearby, else one farther off sent up the road behind them out of sight
   let dispatchFailedAt = null;
   function dispatch() {
-    const free = (c) => c.cruiser && !c.trap && c.edge && !c.chase && !c.parked && !c.conn && !c.homing;
+    const free = (c) => c.cruiser && !c.trap && c.edge && !c.chase && !c.parked && !c.conn && !c.homing && !(clock < c.holdUntil);
     let best = rammedCop && free(rammedCop) ? rammedCop : null;
     rammedCop = null;
-    let bestD = 150;
+    const speed = Math.hypot(driver.vx, driver.vz);
+    const lead = !pursuit.units.length && speed > 4;
+    let bestD = 150, fallback = null, fallbackD = 150;
     if (!best) for (const c of cars) {
       if (!free(c)) continue;
-      const d = Math.hypot(c.x - driver.x, c.z - driver.z);
+      const dx = driver.x - c.x, dz = driver.z - c.z;
+      const dist = Math.hypot(dx, dz);
+      const d = dist + (dx * c.tx + dz * c.tz < 0 ? 75 : 0)
+        + (routeToDriver.distances.has(c.edge) ? 0 : 55);
+      // A patrol car stopped across the junction may be minutes behind
+      // by road. Prefer a clear run in the driver's direction for the lead.
+      if (lead && dist > 45 && (c.speed < 1 || c.tx * driver.vx + c.tz * driver.vz < .65 * speed
+        || (routeToDriver.goal && c.edge.street !== routeToDriver.goal.street && dist > 75)
+        || dx * driver.vx + dz * driver.vz < .4 * dist * speed)) {
+        if (d < fallbackD) { fallback = c; fallbackD = d; }
+        continue;
+      }
       if (d < bestD) { bestD = d; best = c; }
     }
-    if (!best && trapCar?.edge && trap.state === 'wait' && Math.hypot(trapCar.x - driver.x, trapCar.z - driver.z) < 300) best = trapCar;
+    if (!best && trapCar?.edge && trap.state === 'wait' && Math.hypot(trapCar.x - driver.x, trapCar.z - driver.z) < 300) {
+      if (!lead || (trapCar.tx * driver.vx + trapCar.tz * driver.vz > .65 * speed
+        && (driver.x - trapCar.x) * trapCar.tx + (driver.z - trapCar.z) * trapCar.tz > -12)) best = trapCar;
+      else fallback ??= trapCar;
+    }
     if (!best) {
       let far = null, farD = Infinity;
       for (const c of cars) {
         if (!free(c)) continue;
         const d = Math.hypot(c.x - driver.x, c.z - driver.z);
-        if (d < farD && (!hasView || !visible(c.x, c.z, 22))) { farD = d; far = c; }
+        if (d > 150 && d < farD && (!hasView || !visible(c.x, c.z, 22))) { farD = d; far = c; }
       }
       if (far && placeBehind(far)) best = far;
     }
@@ -4022,6 +4228,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       const r = cars.find((c) => c.reserve && !c.edge);
       if (r && placeBehind(r)) best = r;
     }
+    best ??= fallback;
     if (!best) {
       if (clock - (dispatchFailedAt ?? -Infinity) > 10) { dispatchFailedAt = clock; log(`[police] no cruiser to send (${pursuit.units.length} for ${wanted.stars} star${wanted.stars === 1 ? '' : 's'})`); }
       return;
@@ -4045,8 +4252,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
         && Math.hypot(v.x - driver.x, v.z - driver.z) > 150) { v.edge = null; v.homing = false; }
       // (Lamp: and any let go still off the roads, out of sight a moment and not right by the player: home, brought
       // back in on a road like any car; strayBack)
-      else if (v.homing && v.edge && !v.chase && !v.air && clock - (v.leftAt ?? 0) > 1 && (!hasView || !visible(v.x, v.z, 22))
-        && Math.hypot(v.x - driver.x, v.z - driver.z) > 40) {
+      else if (v.homing && v.edge && !v.chase && !v.air && clock - (v.leftAt ?? 0) > 8 && (!hasView || !visible(v.x, v.z, 22))
+        && Math.hypot(v.x - driver.x, v.z - driver.z) > 150) {
         log(`[police] a cruiser let go off the roads goes home out of sight, ${Math.round(Math.hypot(v.x - driver.x, v.z - driver.z))} m off`);
         v.edge = null; v.homing = false; v.ay = null; v.vyG = 0; v.speed = 0; v.strayTo = null;
         if (v.trap) trapEnd(v);
@@ -4083,11 +4290,18 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       Object.assign(pursuit, { state: 'chase', since: clock, still: 0, hidden: 0, nextUnit: clock, fled: false });
       log(`[police] wanted: ${stars} star${stars === 1 ? '' : 's'}`);
     }
+    if (onRoad && clock >= routeAt) {
+      if (routeToDriver.update(nearEdges, driver)) {
+        for (const v of pursuit.units) v.laneTimer = 0;
+      }
+      routeAt = clock + .2;
+    }
     // one cruiser for each star, a few seconds apart (none sent up behind them while they're getting away, below four)
     if (onRoad && pursuit.state === 'chase' && pursuit.units.length < stars && clock >= pursuit.nextUnit
       && (stars >= 4 || pursuit.hidden < 1 || !pursuit.units.length)) {
-      pursuit.nextUnit = clock + (pursuit.units.length ? 5 : 0.5);
+      const count = pursuit.units.length;
       dispatch();
+      pursuit.nextUnit = clock + (pursuit.units.length > count ? 5 : .5);
     }
     // from four stars they don't give up (and at any, once the player's stopped): one left behind, more than 250 m
     // off or out of sight 3 s, is sent in again, up the road behind them, or every other time from five stars, on the
@@ -4097,7 +4311,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       for (const v of pursuit.units) {
         const d = Math.hypot(v.x - driver.x, v.z - driver.z);
         v.unseen = hasView && !visible(v.x, v.z, 22) ? (v.unseen ?? 0) + dt : 0;
-        if (v.homing || v.conn || v.air || clock - (v.resent || 0) < 3) continue;
+        if (v.air || clock - (v.resent || 0) < 3) continue;
         // (never one in view, however far, nor one at the stadium with the player in it: in the bowl, behind the stands
         // and walls, it's still coming)
         if (v.unseen < 0.5 || inBowl(v.x, v.z) || (bowlP && d < 250)) continue;
@@ -4113,14 +4327,15 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
         }
       }
     }
+    pacePursuit(pursuit.units, driver);
     policeHeli.setNight(cityUniforms.uInteriorGlow.value > 0.65);
     policeHeli.update(dt, stars >= 4, driver);
     // (`near`, the nearest one; `reach`, the nearest that can get to them across the ground between, reaches)
     let near = Infinity, reach = Infinity;
     for (const v of pursuit.units) {
-      const d = Math.hypot(v.x - driver.x, v.z - driver.z);
+      const d = v.range;
       near = Math.min(near, d);
-      if (d < 30 && d < reach && reaches(v)) reach = d;
+      if (d < 30 && d < reach && !v.air && v.speed < 5 && !apart(driver.entity?.position.y, v) && reaches(v)) reach = d;
     }
     const heli = policeHeli.distanceTo(driver.x, driver.z);
     // lost: out of every one's reach a while (longer, the more they're wanted); never from four stars
@@ -4146,7 +4361,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
         offence('flee', null, 0, true, 0);
       }
     } else if (pursuit.state === 'stopped') {
-      if (mph > 6) pursuit.state = 'chase';
+      if (mph > 6 || (onRoad && reach >= 30)) pursuit.state = 'chase';
       else if (clock - pursuit.since > 1.5) {
         const text = wanted.citation();
         // (a few seconds to read each line; main.js takes it down sooner once they drive off)
@@ -4171,6 +4386,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     takeoff = null;
     wasUp = false;
     offRoadAt = -Infinity;
+    routeAt = -Infinity;
     watch.edge = null;
     watch.over = watch.against = watch.walk = 0;
     watch.speeding = watch.againstDone = watch.walkDone = false;
@@ -4305,11 +4521,19 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // the move toward the player (chooseMove, for the corridor's cruiser after a speeder)
   function chaseMove(v, fromLane) {
     let best = null, bestD = Infinity;
+    const lead = .65 + Math.min(3, (v.edge.len - v.s) / Math.max(8, v.speed));
+    const x = driver.x + driver.vx * lead, z = driver.z + driver.vz * lead;
     for (const m of v.edge.moves) {
       if (m.to.closed || (fromLane && m.out[v.lane] < 0)) continue;
       const e = m.to;
-      const d = Math.hypot(e.sx + e.dx * e.len - driver.x, e.sz + e.dz * e.len - driver.z)
-        + Math.hypot(e.sx - driver.x, e.sz - driver.z) * 0.5;
+      // A long block with the player halfway along it used to lose to
+      // a short side street, because only the far endpoint was scored.
+      const s = clamp((x - e.sx) * e.dx + (z - e.sz) * e.dz, 0, e.len);
+      const route = routeToDriver.distances.get(e);
+      const d = route != null && routeToDriver.distances.get(v.edge) !== 0
+        ? route + (m.turn === 'S' ? 0 : 12)
+        : 700 + Math.hypot(e.sx + e.dx * s - x, e.sz + e.dz * s - z)
+          + .18 * s + (m.turn === 'S' ? 0 : 3) - .55 * (e.dx * driver.vx + e.dz * driver.vz);
       if (d < bestD) { bestD = d; best = m; }
     }
     return best;
@@ -4451,7 +4675,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     for (let scanned = 0; scanned < vehicles.length && budget > 0; scanned++) {
       const v = vehicles[vehicleCursor];
       vehicleCursor = (vehicleCursor + 1) % vehicles.length;
-      if (v.bus || v.held || v.trap || v.reserve || v.onTrail || v.chase) continue; // (the cruiser after the player stays) (TheRide's buses come by the timetable: scheduleBuses; a taken car: takeCar)
+      if (v.bus || v.held || v.trap || v.reserve || v.onTrail || v.chase || v.homing || clock < v.clearUntil) continue;
       // Lamp: more cars than the hour has out (setTrafficShare): one out of sight goes home, and none comes in for it
       if (v.freewayCar ? v.fwRank >= freewayTarget : v.rank >= carTarget) {
         if (v.edge && !v.conn && !v.isPolice && !v.riderOff && (jump || !hasView || !visible(v.x, v.z, 22))) {
@@ -4549,7 +4773,6 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     // Lamp: the trailers pulled along after their tow vehicles (pullTrailer)
     for (const v of vehicles) if (v.tr && v.edge) pullTrailer(v);
     if (player.active && player.mode !== 'dog') {
-      // (the cruiser driving straight at them too: collideWithPlayer keeps it on its line)
       for (const v of vehicles) if (v.edge) collideWithPlayer(v, player);
       // Lamp: and a rig's trailer; and the player's own trailer (controllers.js `trailer.body`) as a body of its own
       for (const v of vehicles) if (v.edge && v.tr) collideTrailer(v, player);

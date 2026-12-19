@@ -1,5 +1,6 @@
 import { GEO } from './city-geodata.js';
 import { streetEdges } from './street-plan.js';
+import { staticGrid } from './static-grid.js';
 
 // Lamp: the parking lanes along a street's curbs, as the map has them (OpenStreetMap's parking:both / :left / :right;
 // untagged, only the metered streets downtown: tools' park_spec), each 2.4 m wide inside the curb. One answer for the
@@ -82,6 +83,31 @@ function curbParking(bits, bike = 0, link = null) {
 // the link-like that curbParking reads, from a road-graph link's fields and points
 const linkOf = (w, lanes, dir, cls, pts, name = '') => ({ w, lanes, dir, cls, mid: pts[pts.length >> 1], ends: [pts[0], pts[pts.length - 1]], name });
 
+// Midblock crossings have no street corner to interrupt a row of stalls.
+// Use the marked crossings from the same survey as road-paint.js. Check
+// both curbs from the centreline, including median parking on N University.
+function markedCrossings() {
+  const points = GEO.controls?.crossings || [];
+  const { cell, start, ids } = staticGrid(40, visit => {
+    for (let i = 0; i + 2 < points.length; i += 3) {
+      if (points[i + 2] !== 1) continue;
+      const x = points[i], z = points[i + 1];
+      visit(x - 20, z - 20, x + 20, z + 20, i);
+    }
+  });
+  return (x, z, tx, tz, width) => {
+    const k = cell(x, z);
+    if (k < 0) return false;
+    for (let j = start[k]; j < start[k + 1]; j++) {
+      const dx = points[ids[j]] - x, dz = points[ids[j] + 1] - z;
+      // Half the painted walk plus room for a pedestrian at its edge.
+      if (Math.abs(dx * tx + dz * tz) < STALL * .5 + 1.75 &&
+          Math.abs(dx * tz - dz * tx) <= width * .5 + 1) return true;
+    }
+    return false;
+  };
+}
+
 // Every stall along every parking lane: its middle at the lane's middle (x, z), the way along the street (tx, tz),
 // toward its curb (nx, nz), and its length and the lane's width
 let stalls = null;
@@ -90,6 +116,7 @@ function curbStalls() {
   stalls = [];
   const G = GEO.roadGraph;
   const N = G.nodes;
+  const crosses = markedCrossings();
   for (const [a, b, ni, w, lanes, dir, flat, cls = 4, bike = 0, , , , bits = 0] of G.links) {
     const pts = [[N[a * 2], N[a * 2 + 1]]];
     for (let i = 0; i < flat.length; i += 2) pts.push([flat[i], flat[i + 1]]);
@@ -111,6 +138,7 @@ function curbStalls() {
       while (k < count && first + k * STALL <= run + L) {
         const s = first + k * STALL - run;
         k++;
+        if (crosses(x0 + tx * s, z0 + tz * s, tx, tz, w)) continue;
         // the right-hand curb going this way is (-tz, tx) (x east, z south)
         for (const side of [1, -1]) {
           const lane = side > 0 ? park.right : park.left;

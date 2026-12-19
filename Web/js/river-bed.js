@@ -83,9 +83,14 @@ export function* bankTiles(core, r, map, bedHeight, waterLevel, groundHeight) {
       const x = x0 + step * tx + i * (step / scale);
       const z = z0 + step * tz + j * (step / scale);
       const h = bedHeight(x, z), level = waterLevel(x, z) ?? h;
-      // Above the road deck and its decals, below the walking surfaces.
-      pos.push(x, h + .073, z);
-      rise.push(h + .073 - level);
+      // The middle of a wet cell can be well under the bridge while a
+      // corner is on the road (Fuller Rd). Tuck that corner under the
+      // asphalt. Check the neighbouring cells too so tile edges agree.
+      const n = (tz + Math.floor(j / scale)) * cols + tx + Math.floor(i / scale);
+      const road = (cells[n] | cells[n - 1] | cells[n - cols] | cells[n - cols - 1]) & ROAD;
+      const y = road ? Math.min(h + .073, groundHeight(x, z) - .035) : h + .073;
+      pos.push(x, y, z);
+      rise.push(y - level);
       return id;
     };
     const endI = Math.min(cols, tx + TILE), endJ = Math.min(rows, tz + TILE);

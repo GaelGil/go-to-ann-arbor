@@ -2716,7 +2716,7 @@ class ThirdPersonControllerManager {
     // and over a road a bridge crosses (where the deck isn't the ground: the road runs on under it), someone up on the
     // deck stays on it
     if (mode !== 'kayak' && Number.isFinite(at)) {
-      const top = deckTop(x, z);
+      const top = deckTop(x, z, at + 1.5);
       if (top > deck + 1 && at > top - 1.5) deck = top;
     }
     const base = deck + (mode !== 'kayak' && onAirfield(x, z) ? PAVE + 0.04 : 0);
@@ -3955,7 +3955,9 @@ class ThirdPersonControllerManager {
           e.mesh.rotation.set(-t.pitch, e.heading, e.type === 'car' ? -t.roll : 0, 'YXZ');
           continue;
         }
-        let [pitch, roll] = groundTilt(e.position.x, e.position.z, e.heading, e.type === 'car' ? 4.2 : 1.6, e.type === 'car' ? 1.8 : 0.4);
+        // Sample the surface at the vehicle's level. A gentle slope on a
+        // road underneath can still bury the nose of a car on a flat deck.
+        let [pitch, roll] = groundTilt(e.position.x, e.position.z, e.heading, e.type === 'car' ? 4.2 : 1.6, e.type === 'car' ? 1.8 : 0.4, e.position.y);
         // (Lamp: steep only because a bridge's deck stands over part of it, under the deck: the ground it's on, as its
         // height has it, not the deck over its nose)
         if (!e.airborne && (Math.abs(pitch) > 0.45 || Math.abs(roll) > 0.45)) {

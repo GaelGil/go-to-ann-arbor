@@ -8,7 +8,7 @@ import { girders, plateJoints, railwayPier } from './bridge-structure.js';
 import { concreteDatum, pouredConcrete, bridgeSteel } from './bridge-finishes.js';
 import { timberMaterial } from './timber.js';
 import { riverbedHeight, riverBanks, riverDepth, waterLevel, bridgeDecks, deckTop, footbridgeTop } from './terrain.js';
-import { overpassBuries } from './ground-core.js';
+import { overpassBuries, streetDeckY } from './ground-core.js';
 import { GEO } from './city-geodata.js';
 import { cityUniforms, createParkLawnMaterial, createRoadSurfaceMaterial } from './tsl-materials.js';
 import { bridgeArt, rng } from './rail-bridge-art.js';
@@ -440,9 +440,8 @@ function streetBridge(d, P, T, out) {
   const hw = d.half, curb = d.w / 2, n = P.length, arched = d.name === 'Broadway St';
   // its top as it's driven (ground-core.js onDeck): over its first and last 8 m coming down to meet the ground at its ends
   P = P.map((p) => {
-    const w = Math.min(1, Math.min(p[2], d.length - p[2]) / 8), end = p[2] < d.length - p[2] ? d.points[0] : d.points.at(-1);
     const q = p.slice();
-    q[3] = p[3] - (1 - w) * Math.max(0, end[3] - end[7]);
+    q[3] = streetDeckY(d, p);
     return q;
   });
   // world points: across the deck by `o` (to the left), `y` over its top or at the world height `wy`
@@ -547,9 +546,10 @@ function streetBridge(d, P, T, out) {
   // run out to the parapet, a barrier standing on it
   const walk = { 1: !!((d.sw ?? 3) & 2), [-1]: !!((d.sw ?? 3) & 1) };
   const edgeOf = (s) => (walk[s] ? curb : hw - 0.35);
-  // the road's surface where it stands over the ground (where it lies on it, the street's own layer is the road)
+  // Carry asphalt all the way across a sloping bank even if the centre
+  // is already on dry land. [4] includes the full width of the crossing.
   for (let i = 0; i + 1 < n; i++) {
-    if (Math.max(lift[i], lift[i + 1]) <= 0.1) continue;
+    if (!P[i][4] && !P[i + 1][4] && Math.max(lift[i], lift[i + 1]) <= 0.1) continue;
     quad(out.asphalt, at(i, edgeOf(1), 0), at(i, -edgeOf(-1), 0), at(i + 1, -edgeOf(-1), 0), at(i + 1, edgeOf(1), 0));
   }
   for (const s of [1, -1]) {
@@ -575,12 +575,19 @@ function streetBridge(d, P, T, out) {
   // Keep the full fascia over Broadway's arches and the buried runs.
   if (!arched) girders(out.steel, out.concrete, P, T, hw, DECK_DEPTH, open, TIER.name !== 'phone' && TIER.name !== 'slow');
   for (let i = 0; i + 1 < n; i++) {
-    if (Math.max(lift[i], lift[i + 1]) <= 0.15) continue;
+    if (!P[i][4] && !P[i + 1][4] && Math.max(lift[i], lift[i + 1]) <= 0.15) continue;
     const ribs = !arched && (open[i] || open[i + 1]);
     const edge = ribs ? -.29 : -DECK_DEPTH;
     for (const s of [1, -1]) {
       const x = hw * s;
-      quad(out.concrete, at(i, x, .9), at(i, x, edge), at(i + 1, x, edge), at(i + 1, x, .9));
+      // A joining street or ramp opens the outside face too. Keep the slab
+      // beneath the road, with no thin concrete wall across the opening.
+      const top = gapped(d, s, P[i][2], P[i + 1][2]) ? 0 : .9;
+      quad(out.concrete, at(i, x, top), at(i, x, edge), at(i + 1, x, edge), at(i + 1, x, top));
+      if (top) {
+        const lip = x + .04 * s;
+        quad(out.concrete, at(i, lip, .72), at(i, lip, .62), at(i + 1, lip, .62), at(i + 1, lip, .72));
+      }
       if (ribs) {
         // Chamfer under the fascia catches the sky at grazing angles.
         quad(out.concrete, at(i, x, edge), at(i, x + .062 * s, edge + .076),
@@ -590,8 +597,6 @@ function streetBridge(d, P, T, out) {
       }
     }
     if (!ribs) quad(out.concrete, at(i, -hw, edge), at(i, hw, edge), at(i + 1, hw, edge), at(i + 1, -hw, edge));
-    // a drip groove's shadow line along each face, a hand under the coping
-    for (const s of [1, -1]) quad(out.concrete, at(i, (hw + 0.04) * s, 0.72), at(i, (hw + 0.04) * s, 0.62), at(i + 1, (hw + 0.04) * s, 0.62), at(i + 1, (hw + 0.04) * s, 0.72));
   }
   // a steel railing on the parapets: a top rail, and posts every 2.5 m
   for (const s of [1, -1]) {
