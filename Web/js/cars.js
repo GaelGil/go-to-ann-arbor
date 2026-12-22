@@ -52,6 +52,7 @@ import { LoftGeometry } from 'three/addons/geometries/LoftGeometry.js';
 import { part, mirrorSection, roundedRectShape, roundedBox } from './vehicles.js';
 import { richLights, uploadOnce } from './device-tier.js';
 import { buildDriverWheel, driverWheelMaterial } from './driver-wheels.js';
+import { ACTIVE_WORLD } from './world-pack.js';
 
 // Car geometry and materials, lofted with LoftGeometry and adapted from Three.js CarGenerator. The bus (bus.js) lofts
 // its body with the same machinery; the pieces every vehicle uses are in vehicles.js.
@@ -2017,12 +2018,19 @@ function carPlateTexture() {
   let seed = 20250917;
   const next = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
   const LETTERS = 'ABCDEFGHJKLMNPRSTUVWXYZ';
+  const california = ACTIVE_WORLD.id === 'san-francisco';
   for (let row = 0; row < PLATE_ROWS; row++) {
     const y0 = row * 64;
-    const lakes = row % 4 === 3;
+    const lakes = !california && row % 4 === 3;
     let label = '';
-    for (let k = 0; k < 3; k++) label += LETTERS[Math.floor(next() * LETTERS.length)];
-    label += ' ' + String(1000 + Math.floor(next() * 9000));
+    if (california) {
+      label = String(1 + Math.floor(next() * 8));
+      for (let k = 0; k < 3; k++) label += LETTERS[Math.floor(next() * LETTERS.length)];
+      label += String(100 + Math.floor(next() * 900));
+    } else {
+      for (let k = 0; k < 3; k++) label += LETTERS[Math.floor(next() * LETTERS.length)];
+      label += ' ' + String(1000 + Math.floor(next() * 9000));
+    }
     ctx.fillStyle = '#f4f5f2';
     ctx.fillRect(0, y0, 128, 64);
     if (lakes) {
@@ -2035,15 +2043,15 @@ function carPlateTexture() {
     }
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#123a73';
-    ctx.font = 'bold 10px sans-serif';
-    ctx.fillText('MICHIGAN', 64, y0 + 8);
+    ctx.fillStyle = california ? '#b3222b' : '#123a73';
+    ctx.font = california ? 'italic 12px serif' : 'bold 10px sans-serif';
+    ctx.fillText(california ? 'California' : 'MICHIGAN', 64, y0 + 8);
     ctx.fillStyle = '#10264d';
     ctx.font = 'bold 22px monospace';
     ctx.fillText(label, 64, y0 + 33);
-    ctx.fillStyle = lakes ? '#0e2b57' : '#1f4f94';
+    ctx.fillStyle = lakes ? '#0e2b57' : california ? '#b3222b' : '#1f4f94';
     ctx.font = lakes ? 'bold 9px sans-serif' : 'italic bold 10px serif';
-    ctx.fillText(lakes ? 'GREAT LAKES' : 'Pure Michigan', 64, y0 + 55);
+    ctx.fillText(lakes ? 'GREAT LAKES' : california ? 'dmv.ca.gov' : 'Pure Michigan', 64, y0 + 55);
   }
   _carPlateTexture = uploadOnce(new THREE.CanvasTexture(canvas));
   _carPlateTexture.colorSpace = THREE.SRGBColorSpace;
@@ -2073,7 +2081,7 @@ function policeDecalTexture() {
   g.restore();
   g.font = '800 30px Arial, sans-serif';
   g.textAlign = 'right';
-  g.fillText('ANN ARBOR', 496, 122);
+  g.fillText(ACTIVE_WORLD.label.toUpperCase(), 496, 122);
   // 911 / EMERGENCY
   g.textAlign = 'center';
   g.font = '900 86px "Arial Black", Arial, sans-serif';

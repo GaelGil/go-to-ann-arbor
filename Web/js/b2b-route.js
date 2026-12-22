@@ -2,14 +2,16 @@
 // far each place along it is by the trail, and its lines for the maps. Plain data, no scene: the map, the place label,
 // the walkers and b2b-trail.js (its paint, signs and riders) all read it.
 import { B2B_WAYS, B2B_PLACES } from './b2b-data.js';
+import { worldHas } from './world-pack.js';
 
 const B2B_NAME = 'Border to Border Trail';
+const ENABLED = worldHas('b2b');
 const OWN = 1, BOARDWALK = 2, BRIDGE = 4;
 // the trail is ten feet of asphalt; OSM's narrower widths are rough guesses
 const TREAD = 3.05;
 
 // Each way: its flags, width and points, with the distance along it at each point
-const WAYS = B2B_WAYS.map((w, i) => {
+const WAYS = (ENABLED ? B2B_WAYS : []).map((w, i) => {
   const pts = [];
   for (let k = 2; k + 1 < w.length; k += 2) pts.push([w[k], w[k + 1]]);
   const cum = [0];
@@ -149,7 +151,7 @@ function distancesFrom(start) {
 let PLACES = null;
 /** The places along it ({ name, x, z, dist: by the trail to each graph node }), worked out on first use */
 function b2bPlaces() {
-  if (!PLACES) PLACES = B2B_PLACES.map(([name, x, z]) => ({ name, x, z, node: nearestNode(x, z), dist: distancesFrom(nearestNode(x, z)) }));
+  if (!PLACES) PLACES = (ENABLED ? B2B_PLACES : []).map(([name, x, z]) => ({ name, x, z, node: nearestNode(x, z), dist: distancesFrom(nearestNode(x, z)) }));
   return PLACES;
 }
 
@@ -257,6 +259,7 @@ function b2bCrossings(P) {
 const B2B_LINES = WAYS.map((w) => ({ own: w.own, pts: w.pts.map(([x, z]) => ({ x, z })) }));
 /** The bounds of its run through town: its own path from Bandemer Park to Parker Mill (not Delhi's, out west) */
 const B2B_BOUNDS = (() => {
+  if (!WAYS.length) return { minX: 0, maxX: 0, minZ: 0, maxZ: 0 };
   const b = { minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity };
   for (const w of WAYS) if (w.own) for (const [x, z] of w.pts) {
     if (x < -1500 || z < -3200) continue;

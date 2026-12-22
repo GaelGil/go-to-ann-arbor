@@ -15,7 +15,7 @@ import * as THREE from 'three/webgpu';
 import { attribute } from 'three/tsl';
 import { hot, log, random, rumble, sound } from '../lamp-game.js';
 import { worldLoad, worldSave } from './world-state.js';
-import { ACTIVE_WORLD } from './world-pack.js';
+import { ACTIVE_WORLD, worldHas } from './world-pack.js';
 import { groundHeight, waterLevel, riverDepth, riverFlow, riverbedHeight, nearestWater } from './terrain.js';
 import { sunTimes } from './lighting.js';
 import { gameMoment } from './game-clock.js';
@@ -270,6 +270,8 @@ export class FishingPlay {
     this.onChange = onChange;
     this.splash = splash;
     this.on = null;
+    this.spots = [];
+    if (!worldHas('fishing')) return;
     this.sounds = makeSounds();
     this.fullSpeed = castSpeed(MAX_CAST);
     this.spots = null; // laid out once the river is (spotsHere)
@@ -356,9 +358,9 @@ export class FishingPlay {
   }
 
   dispose() {
-    this.group.removeFromParent();
-    this.group.traverse((o) => { o.geometry?.dispose(); });
-    this.box.remove();
+    this.group?.removeFromParent();
+    this.group?.traverse((o) => { o.geometry?.dispose(); });
+    this.box?.remove();
     this.on = null;
     if (this.cameraSystem.override === this.camHook) this.cameraSystem.override = null;
     const p = this.cm.entities.person;

@@ -9,6 +9,7 @@ import { seasonDay } from './seasons.js';
 import { log } from '../lamp-game.js';
 import { TOWN_SIZE, TOWN_X0, TOWN_Z0, TOWN_PX, townColor, townGlow } from './town-map.js';
 import { TIER, XBOX } from './device-tier.js';
+import { worldHas } from './world-pack.js';
 
 // Washtenaw County around the detailed city: the real hills and the Huron valley (terrain.js) as farm fields, woodlots
 // and the suburbs' tree cover, out to the fogged horizon. Nothing here is driven on; the city's edge is a lawn border.
@@ -96,6 +97,7 @@ const rand = (x, z) => { const v = Math.sin(x * 12.9898 + z * 78.233) * 43758.54
 // Paints the town from above (blocks: buildings.js allBlocks with their footprints; canopy: street-details.js's
 // [x, z, crown radius, ...]), from scratch each time
 function paintTown({ blocks = [], canopy = null } = {}) {
+  if (!worldHas('country-outskirts')) return;
   const t0 = performance.now();
   const canvasFor = (tex) => {
     const c = document.createElement('canvas');
@@ -250,6 +252,7 @@ function createCountryMaterial() {
 }
 
 function buildOutskirts(scene) {
+  if (!worldHas('country-outskirts')) return { colliders: [], update() {} };
   const group = new THREE.Group();
   group.name = 'Outskirts';
   const B = TOWN_BOUNDS;

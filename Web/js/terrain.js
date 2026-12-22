@@ -20,7 +20,7 @@ import * as THREE from 'three/webgpu';
 import { float, texture, uniform, vec2, positionLocal, positionWorld, cameraPosition, normalize, abs, max, min } from 'three/tsl';
 import { hot, log, work } from '../lamp-game.js';
 import { asset } from './city-asset.js';
-import { ACTIVE_WORLD, worldAsset } from './world-pack.js';
+import { ACTIVE_WORLD, worldAsset, worldHas } from './world-pack.js';
 import { STADIUM, N as STADIUM_RAYS, RIM_Y, radiiAt, bowlSurface, setWallTops } from './stadium-shape.js';
 import { GEO } from './world-geodata.js';
 import { OVERPASSES } from './overpass-data.js';
@@ -30,6 +30,8 @@ import { LIFT } from './ground-lifts.js';
 import { TIER, XBOX, MOBILE } from './device-tier.js';
 import { unpackGrid, magicOf } from './packed-data.js';
 
+const AUTHORED_CITY = worldHas('ann-arbor-landmarks');
+const CASCADES = worldHas('cascades');
 let grid = null; // { x0, z0, step, cols, rows, heights: Float32Array }
 
 // Lamp: kept while main.js runs again for a change (lamp-game.js, "Running the game's code again"), so the heights are
@@ -64,7 +66,7 @@ async function readHeights(url) {
     for (let i = 0; i < heights.length; i++) heights[i] = centimetres[i] / 100 + lo;
     console.log(`[terrain] ${cols} × ${rows} heights at ${step} m`);
     const g = { x0, z0, step, cols, rows, heights };
-    digBowl(g);
+    if (AUTHORED_CITY) digBowl(g);
     g.river = await readRiver(g, './data/river.bin.gz');
     await readCore(g, './data/ground.bin.gz');
     // the bridges' decks once the city's fine ground is in, so each meets the street it carries where it really is
@@ -145,7 +147,7 @@ function clampUnderDecks(g) {
   const c = g.core;
   if (!c) return;
   const { x0, z0, step, size, cm } = c, per = new Map();
-  let n = bartonRailCut(c);
+  let n = AUTHORED_CITY ? bartonRailCut(c) : 0;
   if (n) per.set('Barton rail cut', n);
   for (const deck of g.river.bridges) {
     if (deck.kind === 2) continue;
@@ -190,7 +192,9 @@ async function readCore(g, url) {
     const magic = magicOf(bytes);
     if (magic !== 'GRD1' && magic !== 'GRD2') throw new Error('unknown format');
     const [x0, z0, step, n] = new Float32Array(bytes, 4, 4);
-    const size = Math.round(n), heights = new Float32Array(size * size);
+    const size = Math.round(n);
+    if (size < 3 || ((size - 1) & (size - 2))) throw new Error(`fine ground size ${size} is not 2^k + 1`);
+    const heights = new Float32Array(size * size);
     if (magic === 'GRD2') {
       const cm = unpackGrid(bytes, 20, size, size);
       for (let i = 0; i < heights.length; i++) heights[i] = cm[i] / 100;
@@ -199,10 +203,12 @@ async function readCore(g, url) {
       for (let i = 0, run = 0; i < heights.length; i++) { run += delta[i]; heights[i] = run / 100; }
     }
     const fine = { x0, z0, step, cols: size, rows: size, heights };
-    gradeBakerLot(fine);
-    gradeBridgeLandings(fine);
-    digBowl(fine);
-    g.stadiumGround = fine.stadiumGround;
+    if (AUTHORED_CITY) {
+      gradeBakerLot(fine);
+      gradeBridgeLandings(fine);
+      digBowl(fine);
+      g.stadiumGround = fine.stadiumGround;
+    }
     const r = g.river;
     if (r) {
       const c0 = Math.max(0, Math.floor((r.dx0 - x0) / step)), c1 = Math.min(size - 1, Math.ceil((r.dx0 + r.dcols * r.dstep - x0) / step));
@@ -211,7 +217,7 @@ async function readCore(g, url) {
         const x = x0 + c * step, z = z0 + w * step, f = digAt(r, x, z);
         if (!(f > 0)) continue;
         const i = w * size + c, h = heights[i];
-        const bed = cascadeLevel(x, z, levelAt(r, x, z)) - cascadeDepth(x, z, 1.8);
+        const bed = waterSurface(r, x, z) - (CASCADES ? cascadeDepth(x, z, 1.8) : 1.8);
         if (bed < h) heights[i] = h + (bed - h) * f;
       }
     }
@@ -247,7 +253,7 @@ async function readRiver(g, url) {
     const level = new Float32Array(cm.length);
     for (let i = 0; i < cm.length; i++) level[i] = cm[i] / 100;
     const r = { dx0, dz0, dstep, dcols, drows, dig, lx0, lz0, lstep, lcols, lrows, level, bridges: [], buckets: new Map() };
-    carveCascades(r); // the Argo Cascades' channel, unbroken (cascades.js)
+    if (CASCADES) carveCascades(r); // the Argo Cascades' channel, unbroken (cascades.js)
     joinUnderFootbridges(r);
     packDig(r);
     console.log(`[terrain] the river's bed ${dcols} × ${drows} at ${dstep} m`);
@@ -357,12 +363,12 @@ function buildDecks(g, r) {
   const list = riverBridges().map((b) => {
     const pts = [];
     for (let i = 2; i + 1 < b.length; i += 2) pts.push([b[i], b[i + 1]]);
-    const arch = b[0] === 2 && cascadeCrossing(pts);
+    const arch = b[0] === 2 && CASCADES ? cascadeCrossing(pts) : null;
     return { kind: b[0], w: b[1], pts, ...arch };
   }).filter((b) => b.pts.length >= 2);
   // A dirt path bends through the small pond north of campus. Lay a
   // narrow boardwalk over the actual path where the water covers it.
-  const pond = GEO.trails?.find(t => t[0] === 1 && t[2] === 1573.9 && t[3] === -2813.9 && t.at(-2) === 1603.8 && t.at(-1) === -2815);
+  const pond = AUTHORED_CITY && GEO.trails?.find(t => t[0] === 1 && t[2] === 1573.9 && t[3] === -2813.9 && t.at(-2) === 1603.8 && t.at(-1) === -2815);
   if (pond && digAt(r, 1586.7, -2806.9) > .5) {
     const pts = [];
     for (let i = 2; i + 1 < pond.length; i += 2) pts.push([pond[i], pond[i + 1]]);
@@ -370,7 +376,7 @@ function buildDecks(g, r) {
   }
   // Lamp: and the freeways' grade separations (overpass-data.js), each a street's bridge over the road under it
   // (lowest layer first: a ramp's bridge on layer 2 clears US-23's on layer 1 over M-14, below)
-  const overpasses = OVERPASSES.map((o) => {
+  const overpasses = (AUTHORED_CITY ? OVERPASSES : []).map((o) => {
     const pts = [];
     for (let i = 0; i + 1 < o.pts.length; i += 2) pts.push([o.pts[i], o.pts[i + 1]]);
     return { kind: 0, w: o.w, pts, overpass: o };
@@ -1213,7 +1219,7 @@ function otherDeck(g, r, b, gh) {
       if (overRoad[i]) h = Math.max(h, baseHeight(g, x, z) + 5.6);
       // a footbridge clears the water as drawn: over the Argo Cascades' channel that's the channel's own pool, well above
       // the river's level there (the railway beside it already clears both, so its deck is left as it was)
-      const lv = b.kind === 2 ? cascadeLevel(x, z, levelAt(r, x, z)) : levelAt(r, x, z);
+      const lv = b.kind === 2 ? waterSurface(r, x, z) : levelAt(r, x, z);
       if (wet[i]) need[i] = lv + clear;
       return wet[i] ? Math.max(h, lv + clear) : h;
     });
@@ -1365,12 +1371,14 @@ function roadsUnder(S, line = null, under = null) {
 let pools = null;
 function setPools(p) { pools = p; }
 
+const waterSurface = (river, x, z) => CASCADES ? cascadeLevel(x, z, levelAt(river, x, z)) : levelAt(river, x, z);
+
 // The river's water level at (x, z) (or a pool's), or null where there's no river
 function waterLevel(x, z) {
   const pool = pools?.wet ? pools.wet(x, z) : pools?.at(x, z);
   if (pool) return pool.level;
   const r = grid?.river;
-  return r ? cascadeLevel(x, z, levelAt(r, x, z)) : null; // stepping down the Argo Cascades (cascades.js)
+  return r ? waterSurface(r, x, z) : null; // stepping down the Argo Cascades when this world has them
 }
 
 // The top of a footbridge's deck at (x, z), or -Infinity off every footbridge
@@ -1530,7 +1538,7 @@ function streetDeckTop(x, z, name) {
   }
   return nearest ? deckTop(x, z, Infinity, nearest) : null;
 }
-const OVERPASS_STREETS = new Set(OVERPASSES.map((o) => o.name));
+const OVERPASS_STREETS = new Set((AUTHORED_CITY ? OVERPASSES : []).map((o) => o.name));
 
 // Whether (x, z) lies along a bridge's open span going the way (ux, uz), on it or within `pad` of its edge (Lamp): a
 // city sidewalk's walking line there runs in the air beside the deck, and walkers on it walked the ground far under it
@@ -1602,7 +1610,7 @@ function riverbedHeight(x, z) {
   const r = grid.river;
   const f = r ? digAt(r, x, z) : 0;
   if (f > 0) {
-    const bed = cascadeLevel(x, z, levelAt(r, x, z)) - cascadeDepth(x, z, 1.8);
+    const bed = waterSurface(r, x, z) - (CASCADES ? cascadeDepth(x, z, 1.8) : 1.8);
     if (bed < h) h += (bed - h) * f;
   }
   return h;

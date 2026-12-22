@@ -85,12 +85,15 @@ function decodeVehiclePositions(bytes) {
   return { time: feedTime, vehicles: out };
 }
 
-// ---- Latitude and longitude in the world frame (as build-annarbor.py: 1 unit = 1 m, x east, z south) -----------------
-const LAT0 = 42.27965, LON0 = -83.74838;
+// ---- Latitude and longitude in the active world's frame: 1 unit = 1 m, x east, z south -----------------------------
+// Builders write the exact local scale into GEO.frame. Older packs without kx/ky use the same WGS84 calculation.
+import { GEO } from './world-geodata.js';
+
+const LAT0 = GEO.frame.lat0, LON0 = GEO.frame.lon0;
 const A = 6378137.0, E2 = 0.00669437999014;
 const PHI = LAT0 * Math.PI / 180;
-const KX = Math.PI / 180 * A / Math.sqrt(1 - E2 * Math.sin(PHI) ** 2) * Math.cos(PHI);
-const KY = Math.PI / 180 * A * (1 - E2) / (1 - E2 * Math.sin(PHI) ** 2) ** 1.5;
+const KX = GEO.frame.kx || Math.PI / 180 * A / Math.sqrt(1 - E2 * Math.sin(PHI) ** 2) * Math.cos(PHI);
+const KY = GEO.frame.ky || Math.PI / 180 * A * (1 - E2) / (1 - E2 * Math.sin(PHI) ** 2) ** 1.5;
 const toWorld = (lat, lon) => ({ x: (lon - LON0) * KX, z: -(lat - LAT0) * KY });
 const toLatLon = (x, z) => ({ lat: LAT0 - z / KY, lon: LON0 + x / KX });
 

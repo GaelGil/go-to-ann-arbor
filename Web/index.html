@@ -3,9 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>Go To Ann Arbor</title>
+  <title>Go To San Francisco</title>
   <link rel="icon" href="data:," />
-  <meta name="description" content="A 3D drive, ride, walk and fly around Ann Arbor, Michigan, built from its real streets, buildings, trees and hills. Remixed from Mr.doob's Slop New York." />
+  <meta name="description" content="A 3D drive, ride, walk and fly around real cities, built from their streets, buildings, trees and terrain." />
   <!-- every file the page fetches kept in its resource timings (250 by default; it fetches about 500), so what it
        fetched before its first frame can be counted (Assets/Tools/first-frame-bytes.mjs) -->
   <script>performance.setResourceTimingBufferSize && performance.setResourceTimingBufferSize(4000);</script>
@@ -36,8 +36,16 @@
   <!-- Fetch the city modules in parallel before stylesheets; the module graph controls evaluation order. -->
   <script type="module">
     import './js/world-geodata.js';
-    import { ACTIVE_WORLD, worldAsset } from './js/world-pack.js';
+    import { ACTIVE_WORLD, WORLD_PACKS, worldAsset, worldURL } from './js/world-pack.js';
     document.title = `Go To ${ACTIVE_WORLD.label}`;
+    document.querySelector('meta[name="description"]').content = `A 3D drive, ride, walk and fly around ${ACTIVE_WORLD.label}, built from its real streets, buildings, trees and terrain.`;
+    addEventListener('DOMContentLoaded', () => {
+      const picker = document.getElementById('world-picker');
+      if (!picker) return;
+      for (const world of Object.values(WORLD_PACKS)) picker.add(new Option(world.label, world.id));
+      picker.value = ACTIVE_WORLD.id;
+      picker.addEventListener('change', () => { location.assign(worldURL(picker.value)); });
+    });
     for (const path of ['js/tree-geodata.bin.gz', 'js/building-geodata.bin.gz']) {
       const link = Object.assign(document.createElement('link'), { rel: 'preload', as: 'fetch', href: worldAsset(path), crossOrigin: 'anonymous' });
       document.head.append(link);
@@ -159,7 +167,7 @@
     </defs>
   </svg>
 
-  <!-- Loading Screen: cycling GTA-style Ann Arbor illustrations -->
+  <!-- Loading Screen: city data progress; Ann Arbor also has authored illustrations. -->
   <div id="loading-overlay" role="status" aria-live="polite">
     <div id="loading-slides" class="loader-slides" aria-hidden="true"></div>
     <div class="loader-vignette" aria-hidden="true"></div>
@@ -171,13 +179,14 @@
     </div>
   </div>
   <script>
-    // Cycle GTA-style Ann Arbor illustrations while the city loads, keeping at most two decoded images
+    // Cycle the authored Ann Arbor illustrations while that world loads, keeping at most two decoded images
     // in memory and clearing them completely once the overlay fades out.
     (() => {
       const overlay = document.getElementById('loading-overlay');
       const stage = document.getElementById('loading-slides');
       const caption = document.getElementById('loading-scene');
       if (!overlay || !stage || window.lampPreview || overlay.classList.contains('hidden')) return;
+      if ((new URLSearchParams(location.search).get('world') || 'san-francisco') !== 'ann-arbor') return;
 
       const slides = [
         { src: 'img/loading/main-street.jpg', label: 'Main Street · Downtown', pos: '58% 60%' },
@@ -347,7 +356,7 @@
   </script>
 
   <!-- 3D WebGPU Viewport Container -->
-  <main id="canvas-container" aria-label="3D Interactive Go To Ann Arbor Viewport"></main>
+  <main id="canvas-container" aria-label="Interactive 3D city viewport"></main>
 
   <!-- Top-Left: where the player is (the neighbourhood or place, and the street-name signs) -->
   <header class="hud hud-top-left">
@@ -357,6 +366,11 @@
   <!-- Top-Right Toolbar: Time of Day, Teleport, Map & Clean View -->
   <div class="hud hud-top-right">
     <div id="hud-toolbar" class="panel toolbar">
+      <label class="world-picker" title="Choose city">
+        <span class="sr-only">City</span>
+        <select id="world-picker" aria-label="City"></select>
+      </label>
+      <span class="toolbar-divider" aria-hidden="true"></span>
       <div class="time-switch" role="group" aria-label="Atmosphere &amp; time of day">
         <button id="time-now" class="time-btn active" data-time="now" type="button" title="Now in Ann Arbor">
           <svg class="icon" aria-hidden="true"><use href="#i-locate"/></svg><span class="seg-label">Now</span>

@@ -1,20 +1,54 @@
 <p align="center"><img src="icon.png" width="128" height="128" alt=""></p>
 
-<h1 align="center">Go To Ann Arbor</h1>
+<h1 align="center">Go To San Francisco</h1>
 
-<p align="center">Explore Ann Arbor, Michigan in 3D on foot, by car, by bike or by helicopter.</p>
+<p align="center">Explore present-day San Francisco in 3D on foot, by car, by bike or by helicopter.</p>
 
-<p align="center"><a href="https://lamp.dev/mrubens/go-to-ann-arbor"><img src=".github/play-in-browser.svg" width="220" height="48" alt="Play in your browser"></a>&nbsp;&nbsp;<a href="https://lamp.dev/?repo=https://github.com/mrubens/go-to-ann-arbor&amp;from=readme"><img src=".github/open-in-lamp.svg" width="164" height="48" alt="Open in Lamp"></a></p>
+This fork uses San Francisco by default and keeps the original Ann Arbor world available through the same runtime.
 
 ## Open it in Lamp
 
-[Lamp](https://lamp.dev) is a Mac app that builds apps from a description and changes them as you ask. [Open Go To Ann Arbor in Lamp](https://lamp.dev/?repo=https://github.com/mrubens/go-to-ann-arbor&from=readme) for a copy of your own, to use and to change as you like, with the credits below kept. Or, in Lamp, choose File → Open from GitHub… and paste `https://github.com/mrubens/go-to-ann-arbor`.
+[Lamp](https://lamp.dev) is a Mac app that builds apps from a description and changes them as you ask. In Lamp, choose File → Open from GitHub… and paste this fork's GitHub URL.
 
 ## Running it
 
-It's a web page with no build step: serve `Web/` with any static web server and open it in a browser. The AI inside it, and anything it does with other apps or your Mac, goes through Lamp, so a browser shows it without them.
+The generated world packs need no application build step. From the repository root, run:
+
+```sh
+node native/measure/serve.mjs 8765
+```
+
+Then open:
+
+- `http://127.0.0.1:8765/?world=san-francisco` for San Francisco (the default)
+- `http://127.0.0.1:8765/?world=ann-arbor` for Ann Arbor
+
+The city picker changes the same query parameter and reloads the matching world pack. Player state is isolated by city.
+
+## Rebuilding San Francisco
+
+Run the reproducible hybrid data build from the repository root:
+
+```sh
+python3 Assets/Tools/build-world.py san-francisco
+```
+
+The command pins the generic San Francisco baseline to the commit in `Assets/Worlds/san-francisco.json`, overlays mainland-only DataSF buildings and trees, USGS terrain, and SFMTA Muni GTFS, then installs the pack in `Web/worlds/san-francisco`. Downloads are cached; pass `--refresh` when the source datasets should be fetched again.
 
 ## Credits
+
+### San Francisco world
+
+- Generic road, water, park and rail baseline adapted from [Go To Anywhere](https://github.com/kcm/go-to-anywhere) at the pinned commit in `Assets/Worlds/san-francisco.json`
+- [California city boundaries service](https://services3.arcgis.com/uknczv4rpevve42E/arcgis/rest/services/California_Cities_and_Identifiers_Blue_Version_view/FeatureServer/2) for the mainland San Francisco clip
+- [Building Footprints](https://data.sfgov.org/Housing-and-Buildings/Building-Footprints/ynuv-fyni) by DataSF, including LiDAR-derived heights
+- [Street Tree List](https://data.sfgov.org/City-Infrastructure/Street-Tree-List/tkzw-k3nq) by DataSF
+- [Urban Tree Canopy](https://data.sfgov.org/City-Infrastructure/Urban-Tree-Canopy/ni2e-vpbg) by DataSF
+- [SFMTA GTFS transit data](https://www.sfmta.com/reports/gtfs-transit-data) for Muni routes, stops and trips
+- [USGS 3D Elevation Program](https://www.usgs.gov/3d-elevation-program) bare-earth terrain
+- [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, ODbL-1.0
+
+### Original Ann Arbor world and shared runtime
 
 - Based on [Slop New York](https://github.com/mrdoob/slop-newyork) by Mr.doob, MIT, at commit `13dd142b480b` (license: `LICENSE-slop-newyork`)
 - Uses [Map data](https://www.openstreetmap.org/copyright) by OpenStreetMap contributors, ODbL-1.0

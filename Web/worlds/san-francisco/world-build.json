@@ -1,0 +1,22 @@
+{
+  "counts": {
+    "buildings": 169866,
+    "canopySites": 57645,
+    "streetTrees": 131670
+  },
+  "sources": {
+    "3dep-mainland-fixed-bounds-2049.tif": "15efc02c65d216d219f6f80a73fdf69a909b01bb60dd83c2cd211813b1367a6a",
+    "boundary.geojson": "e6b3699f5706595635085a764c9494efc7d16a9b6f0422cd5f1fea421dfa3e0c",
+    "buildings-000000.json": "ceb73fc5131f614464765899a80dd156aee5c5ab4aeb0313f06e5e4ae7671d22",
+    "buildings-050000.json": "bf542e7d9c56a297cf8d47a5db32d44566fe07f8f8e87590bd7893522f1f61a6",
+    "buildings-100000.json": "c913f72664166fa48751511f60b41f9a2b3fe09b1465555b9ec39ba897c90162",
+    "buildings-150000.json": "5570a98bb422d1bd70221fd96b1819b866ccc14b123f36b3e4ed2b5aaed6b857",
+    "canopy-000000.json": "196ab55d7dc749dff0ca17e2755a5ce4e84e3d201fa58d95d419dad26c000fbd",
+    "canopy-050000.json": "015fa1addcb696e0a6762c793a86bff47c9cc64f451046d4401032a84c368762",
+    "muni-gtfs.zip": "83902acaa5964eb07784ee5e6def5ac66a121a0fd05c1b126b62cd025f9d3f9e",
+    "street-trees-000000.json": "334076e950cf9e7d54a4c2d62c9134fbf71ff255ab2e1ce056559fbc201b9ade",
+    "street-trees-050000.json": "b4d299dbce931b5233eeba0737eb77dce1e986e48a2a6915c987309aca1d9b88",
+    "street-trees-100000.json": "eb94f71b89181f89f30ae07751af87a6997f40cb44d3c5395bccc392e0c3bc29"
+  },
+  "world": "san-francisco"
+}

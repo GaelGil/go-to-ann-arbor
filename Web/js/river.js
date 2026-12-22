@@ -13,6 +13,11 @@ import { GEO } from './world-geodata.js';
 import { cityUniforms, createParkLawnMaterial, createRoadSurfaceMaterial } from './tsl-materials.js';
 import { bridgeArt, rng } from './rail-bridge-art.js';
 import { MOBILE, TIER } from './device-tier.js';
+import { worldHas } from './world-pack.js';
+
+const HAS_CASCADES = worldHas('cascades');
+const atCascadeDrop = (...args) => HAS_CASCADES && nearDrop(...args);
+const atCascadeDam = (...args) => HAS_CASCADES && nearDamWall(...args);
 
 // The Huron River and its ponds sunk into their banks (terrain.js digs the bed from data/river.bin.gz): grassy banks
 // sloping down through mud to the silt of the bed, the water lying flat at the river's level over it, and the bridges
@@ -62,7 +67,7 @@ function buildRiver(group, geos, waterMat) {
   const bankMat = riverbedMaterial(cityUniforms);
   for (const tile of riverBanks()) river.add(meshOf(tile.pos, bankMat, 'RiverBanks', tile));
   // around the Argo Cascades (cascades.js), where the channel's levels step down beside land the map calls water
-  const byCascades = (a, b, k) => Math.max(a[0], b[0], k[0]) > 140 && Math.min(a[0], b[0], k[0]) < 660
+  const byCascades = (a, b, k) => HAS_CASCADES && Math.max(a[0], b[0], k[0]) > 140 && Math.min(a[0], b[0], k[0]) < 660
     && Math.max(a[2], b[2], k[2]) > -1300 && Math.min(a[2], b[2], k[2]) < -1030;
   const dry = (x, z) => { const lv = waterLevel(x, z); return lv === null || riverbedHeight(x, z) > lv + 0.1; };
   // Send the split triangles straight to their tiles. A temporary copy of
@@ -92,10 +97,10 @@ function buildRiver(group, geos, waterMat) {
       // (any piece reaching over it, not only those with a corner in it, so none lies across a step)
       if (l > 9 && byCascades(a, b, k)) return true;
       // Keep the level transition hidden inside the wall's footprint.
-      if (nearDamWall(a[0], a[2], 2.6 + reach)) return true;
+      if (atCascadeDam(a[0], a[2], 2.6 + reach)) return true;
       const x = (a[0] + b[0] + k[0]) / 3, z = (a[2] + b[2] + k[2]) / 3;
-      if (nearDrop(x, z, reach) || nearDrop(a[0], a[2], reach) ||
-          nearDrop(b[0], b[2], reach) || nearDrop(k[0], k[2], reach)) return true;
+      if (atCascadeDrop(x, z, reach) || atCascadeDrop(a[0], a[2], reach) ||
+          atCascadeDrop(b[0], b[2], reach) || atCascadeDrop(k[0], k[2], reach)) return true;
       // A single long triangle can dam up a narrow inlet or leave
       // the visible edge well below the level used by a kayak.
       if (l <= 2.25) return false;
@@ -112,7 +117,7 @@ function buildRiver(group, geos, waterMat) {
       const n = m.geometry.attributes.normal;
       // flat, but for the cascades' drops, which keep their slope (the water's shading tilts with it)
       const ps = m.geometry.attributes.position;
-      for (let i = 0; i < n.count; i++) if (!nearDrop(ps.getX(i), ps.getZ(i), 0)) n.setXYZ(i, 0, 1, 0);
+      for (let i = 0; i < n.count; i++) if (!atCascadeDrop(ps.getX(i), ps.getZ(i), 0)) n.setXYZ(i, 0, 1, 0);
       // Reuse exact positions and normals, preserving the split
       // normals at a weir. Water shades its vertices in both passes.
       m.geometry = compactVertices(m.geometry) || m.geometry;
@@ -325,7 +330,7 @@ function buildBridges(group) {
         // At Argo the nearest pier used to cut through the crest
         // walkway. Seat it one station back on the same span, moving
         // the shaft, bearing, tide mark and boat obstruction together.
-        const clear = j => !nearDamWall(P[j][0], P[j][1], Math.hypot(hw - .6, .65) + .3, 2);
+        const clear = j => !atCascadeDam(P[j][0], P[j][1], Math.hypot(hw - .6, .65) + .3, 2);
         if (!clear(i)) {
           const seat = [i - 1, i + 1].find(j => j > first && j < last && !P[j][5] && wet[j] && clear(j));
           if (seat != null) i = seat;

@@ -2,6 +2,7 @@
 // the browser's MediaRecorder and sent a second at a time to the app around the page, which writes it into the Mac's
 // Movies/Go To Ann Arbor folder (Native.swift). Where there's no app around it, the video downloads when it stops.
 import { log } from '../lamp-game.js';
+import { ACTIVE_WORLD } from './world-pack.js';
 
 const TYPES = ['video/mp4;codecs=avc1.640028,mp4a.40.2', 'video/mp4;codecs=avc1,mp4a', 'video/mp4',
   'video/webm;codecs=vp9,opus', 'video/webm'];
@@ -95,7 +96,7 @@ class VideoRecorder {
       const blob = new Blob(this.parts, { type: this.parts[0].type });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = `Ann Arbor drive.${this.ext}`;
+      a.download = `${ACTIVE_WORLD.label} drive.${this.ext}`;
       document.body.appendChild(a);
       a.click();
       a.remove();

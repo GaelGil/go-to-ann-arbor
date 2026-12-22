@@ -3,6 +3,9 @@
 // crosswalk ordinance); what the police see raises the stars, one to five, by how bad it was and how much of it there
 // has been, and keeps raising them while the player runs. Pulled over, they're handed the whole record as a citation,
 // every line of it, and it's wiped clean. Nothing is lost: it's a warning, however long.
+import { ACTIVE_WORLD, worldHas } from './world-pack.js';
+
+const LOCAL_LAWS = worldHas('local-laws');
 
 // what each is, how bad (`sev`: one star for the small things, two for a crash or a stunt, three for running someone
 // down or ramming a cruiser), when it brings stars (`stars`: 'never', on the record only, for the citation when
@@ -13,10 +16,10 @@
 // $100 (257.617a, 257.618); fleeing an officer, fourth degree, a felony of two years and $500 (257.602a(2))
 // A warning for the dog's human. Never accrue fines, police stars or a record.
 export function dogCitation(bark, mark) {
-  let text = 'CITATION · City of Ann Arbor Animal Control\n'
-    + 'Dog not under reasonable control (off-leash) — Ann Arbor City Code 9:47(1) (fine up to $500)';
-  if (bark) text += '\nBarking noise nuisance — Ann Arbor City Code 9:47(2)';
-  if (mark) text += '\nSanitation nuisance — Ann Arbor City Code 9:47(3)';
+  let text = `CITATION · City of ${ACTIVE_WORLD.label} Animal Control\n`
+    + `Dog not under reasonable control (off-leash) — ${LOCAL_LAWS ? 'Ann Arbor City Code 9:47(1) (fine up to $500)' : 'Local animal-control rules'}`;
+  if (bark) text += `\nBarking noise nuisance — ${LOCAL_LAWS ? 'Ann Arbor City Code 9:47(2)' : 'Local animal-control rules'}`;
+  if (mark) text += `\nSanitation nuisance — ${LOCAL_LAWS ? 'Ann Arbor City Code 9:47(3)' : 'Local animal-control rules'}`;
   return text + '\nYou get off with a warning this time. Keep a hand on the leash.';
 }
 
@@ -36,6 +39,11 @@ const KINDS = {
   cop: { sev: 3, stars: 'seen', fine: 500, jail: 93, law: 'MCL 257.626', what: 'Reckless driving: ramming a police car' },
   flee: { sev: 2, stars: 'seen', fine: 500, jail: 730, law: 'MCL 257.602a', what: 'Failing to stop for a police officer' }
 };
+if (!LOCAL_LAWS) for (const offence of Object.values(KINDS)) {
+  offence.law = 'Local traffic-safety rules';
+  delete offence.fine;
+  delete offence.jail;
+}
 const ORDER = Object.keys(KINDS);
 // what's knocked down, by the kind knockdowns.js gives it: one, and more than one
 const FIXTURES = {
@@ -151,7 +159,7 @@ function createWanted() {
 
   // the citation: everything on the record, worst first within each kind's line, then wiped clean
   function citation() {
-    const lines = ['CITATION · City of Ann Arbor Police'];
+    const lines = [`CITATION · City of ${ACTIVE_WORLD.label} Police`];
     for (const kind of ORDER) {
       const r = record.get(kind);
       if (!r) continue;
@@ -164,7 +172,7 @@ function createWanted() {
       // the most it could all have come to, every count of it, one after another
       let fine = 0, jail = 0;
       for (const [kind, r] of record) { const k = KINDS[kind]; fine += (k.fine ?? 0) * r.n; jail += (k.jail ?? 0) * r.n; }
-      lines.push(`Maximum penalty: $${fine.toLocaleString('en-US')} in fines${jail ? ` and ${timeOf(jail)} in jail` : ''}`);
+      if (fine || jail) lines.push(`Maximum penalty: $${fine.toLocaleString('en-US')} in fines${jail ? ` and ${timeOf(jail)} in jail` : ''}`);
     }
     lines.push(record.size ? 'You get off with a warning this time. Drive safely.' : 'Warning only. Drive safely.');
     return lines.join('\n');

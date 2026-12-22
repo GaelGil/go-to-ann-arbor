@@ -44,7 +44,7 @@ import { corridorsOf } from './safety-corridors.js';
 import { createWanted, KINDS } from './wanted.js';
 import { createPoliceHeli } from './police-heli.js';
 import { approachSpeed, pacePursuit, pursuitRoute, steerCruiser } from './police-driving.js';
-import { createSchedule, createStopSigns, fetchTheRideLive } from './theride.js';
+import { createSchedule, createStopSigns, fetchTransitLive } from './theride.js';
 import { curbStalls } from './curb-parking.js';
 import { nextBuses } from './stop-routes.js';
 import { shelterDraw } from './shelter-finish.js';
@@ -61,6 +61,7 @@ import { decoOf, createCarDecor } from './holidays.js';
 import { rackOf, bikeHexOf, createCarBikes } from './car-bikes.js';
 import { TRACTOR, TRAILERS, PICKUP_HITCH, towStep, towStraight, createRigDrawer, paintFor, rgbOf, ROLLBACK, rollbackTop } from './trailers.js';
 import { findMidblockCrossings, pressMid, midState, jayCrossing, dropJays } from './midblock-crossings.js';
+import { ACTIVE_WORLD } from './world-pack.js';
 
 // Cars and buses follow the road graph, obey signals, yield at crossings and react to collisions.
 // Vehicles replenish around the player; pedestrian-system.js manages the nearby walking population.
@@ -378,8 +379,9 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     } else if (isPolice) {
       // (one of them AAPD's electric patrol car, black with white doors: livery 6, and an electric motor's sound)
       const electric = !trap && (i % 100) === 56;
-      col = electric ? policeBlack : policeNavy;
-      style = carStyleCode({ livery: electric ? 6 : 1, metallic: 1, trim: 2, wheel: 3, plate: i });
+      const blackAndWhite = ACTIVE_WORLD.id === 'san-francisco' || electric;
+      col = blackAndWhite ? policeBlack : policeNavy;
+      style = carStyleCode({ livery: blackAndWhite ? 6 : 1, metallic: 1, trim: 2, wheel: 3, plate: i });
       policeCounts[bodyType]++;
     } else {
       const look = annArborCar(bodyType, counts[bodyType] * 7 + i);
@@ -415,7 +417,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       deco: isPolice || ambulance || moto || curb ? 0 : decoOf(bodyType, (i * 0.618034 + 0.37) % 1),
       // (a bike on a roof rack or a hitch rack behind: car-bikes.js)
       rack: isPolice || ambulance || moto || curb ? 0 : rackOf(bodyType, (i * 0.414214 + 0.11) % 1), bikeHex: bikeHexOf((i * 0.7548 + 0.2) % 1), bike: true });
-    if (isPolice && (style & 7) === 6) car.engine = 'electric';
+    if (isPolice && (style & 7) === 6 && ACTIVE_WORLD.id === 'ann-arbor') car.engine = 'electric';
     if (curb) car.curbSpeed = MOTO_SPECS[bodyType].curbSpeed * (0.85 + (i % 7) * 0.05);
     cars.push(car);
   }
@@ -2957,14 +2959,14 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // Read the local feeds once, before parking and paint. Network
   // updates are independent of this and never hold up city creation.
   let liveSched = null, liveWait = 0, liveBusy = false, liveLogged = false;
-  for (const [i, data] of feeds.entries()) {
+  for (const data of feeds) {
     if (!data) continue;
     const sched = createSchedule(data, network);
-    sched.um = i === 1;
+    sched.um = sched.feed.vehicleStyle === 1; // compatibility with the existing Blue Bus model
     schedules.push(sched);
     for (const [, x, z] of data.stops) busStops.push({ x, z });
     stopSigns.add(data.stops, network, sched);
-    if (!sched.um) liveSched = sched;
+    if (sched.feed.liveVehicles) liveSched = sched;
   }
   network.busBays = busBays(curbStalls(), stopSigns.curbs);
   let boarding, drawShelters;
@@ -2983,9 +2985,9 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     if (liveWait > 0) return;
     liveWait = 30;
     liveBusy = true;
-    fetchTheRideLive(liveSched).then((n) => {
+    fetchTransitLive(liveSched).then((n) => {
       liveBusy = false;
-      if (n != null && !liveLogged) { liveLogged = true; log(`[theride] live: ${n} buses placed by their real positions`); }
+      if (n != null && !liveLogged) { liveLogged = true; log(`[${liveSched.feed.id}] live: ${n} buses placed by their real positions`); }
     });
   }
   function releaseBus(b, done) {
@@ -3042,6 +3044,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
         free.trip = trip;
         free.sched = sched;
         free.um = sched.um;
+        free.vehicleStyle = sched.feed.vehicleStyle || 0;
         free.delay = sched.delayOf(trip);
         free.liveAt = sched.liveStamp(trip);
         free.route = p.route;
@@ -3407,7 +3410,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     cabins.state.setXYZW(i, b.doors, turn, b.speed * 2.237, fleetNumber(b.um, b.unit));
     crew(b, dummy.matrix, Math.hypot(b.x - camX, b.z - camZ, b._gy - camY), clock, turn);
     writeLampState(b, busStates.array, i * 4);
-    busStates.array[i * 4 + 3] = (b.variant ?? i) + 1 + (b.um ? 256 : 0); // past 256: a Blue Bus's colors (bus.js)
+    busStates.array[i * 4 + 3] = (b.variant ?? i) + 1 + (b.vehicleStyle || 0) * 256;
 
     const dxCam = b.x - camX;
     const dzCam = b.z - camZ;
@@ -5114,7 +5117,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     }
     if (peek || !best) return peek ? !!best : null;
     const v = best;
-    const taken = { kind: 'bus', style: fleetNumber(v.um, v.unit), hex: v.um ? BUS_PAINT.um : BUS_PAINT.city, x: v.x, z: v.z, yaw: v.yaw + (v.yawOffset || 0), speed: v.speed };
+    const paint = v.vehicleStyle === 1 ? BUS_PAINT.um : v.vehicleStyle === 2 ? BUS_PAINT.muni : BUS_PAINT.city;
+    const taken = { kind: 'bus', style: fleetNumber(v.um, v.unit), hex: paint, x: v.x, z: v.z, yaw: v.yaw + (v.yawOffset || 0), speed: v.speed };
     v.unit += NUM_BUSES;
     releaseBus(v, true);
     v.trail = null;

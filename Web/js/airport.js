@@ -3,6 +3,7 @@ import { TIER, uploadOnce } from './device-tier.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { log } from '../lamp-game.js';
 import { worldLoad, worldSave } from './world-state.js';
+import { worldHas } from './world-pack.js';
 import { groundHeight, drapeGeometry, drawOver } from './terrain.js';
 import { AIRPORT } from './airport-data.js';
 import { materialColor, smoothstep, uniform } from 'three/tsl';
@@ -53,7 +54,7 @@ function inRing(ring, x, z) {
 }
 // inside the airport's fence (and a few metres in from it)
 function onAirfield(x, z) {
-  return x > BOX.minX && x < BOX.maxX && z > BOX.minZ && z < BOX.maxZ && inRing(FENCE, x, z);
+  return worldHas('airport') && x > BOX.minX && x < BOX.maxX && z > BOX.minZ && z < BOX.maxZ && inRing(FENCE, x, z);
 }
 const AIRFIELD_CENTRE = { x: 160, z: 6110 };
 // the airport's buildings' outlines, and whether a footprint (points [across, along] from (x, z), turned by heading)

@@ -68,6 +68,18 @@ button {
   -webkit-tap-highlight-color: transparent;
 }
 
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 :focus-visible,
 .pad-focus {
   /* (.pad-focus: the button a controller is on, gamepad-controls.js: a focus a script gives isn't always drawn) */
@@ -518,6 +530,30 @@ body.hud-minimized .toolbar > :not(#btn-toggle-hud) {
   gap: 2px;
   height: var(--bar-h);
   padding: 0 5px;
+}
+
+.world-picker {
+  display: flex;
+  align-items: center;
+  min-width: 126px;
+  height: 40px;
+}
+
+.world-picker select {
+  width: 100%;
+  height: 34px;
+  padding: 0 26px 0 10px;
+  border: 0;
+  border-radius: 8px;
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.06);
+  font: 650 12px/1 var(--font-sans);
+  cursor: pointer;
+}
+
+.world-picker select:hover,
+.world-picker select:focus-visible {
+  background: var(--hover);
 }
 
 .toolbar-divider {

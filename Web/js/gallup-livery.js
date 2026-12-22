@@ -16,6 +16,7 @@ import { PersonCrowd, PersonRig, PERSON_BONES } from './pedestrians.js';
 import { cityUniforms, createContactShadowMaterial } from './tsl-materials.js';
 import { board, pileMaterial, pileSurface, timberMaterial } from './timber.js';
 import { onSeason } from './seasons.js';
+import { worldHas } from './world-pack.js';
 
 import { LIFT } from './ground-lifts.js';
 import { dockHeight, dockLayout, FINGERS, LIVERY } from './gallup-docks.js';
@@ -104,6 +105,10 @@ function canoeGeometry() {
 }
 
 function buildLivery(group) {
+  if (!worldHas('boat-livery')) return {
+    update() {}, count: 0, dockTop: () => -Infinity, collide: () => null, nearest: () => null,
+    take: () => null, release() {}, get taken() { return -1; }
+  };
   group.name = 'GallupLivery';
   const water = nearestWater(3970, 335, 200) || { x: 3970, z: 335 };
   const level = waterLevel(water.x, water.z) ?? groundHeight(water.x, water.z);

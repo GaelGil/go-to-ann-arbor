@@ -7,6 +7,7 @@
 // song's title (the streams don't let a page read it).
 import { hot, log, random } from '../lamp-game.js';
 import { worldLoad, worldSave } from './world-state.js';
+import { worldHas } from './world-pack.js';
 
 const STW = (call) => `https://playerservices.streamtheworld.com/api/livestream-redirect/${call}.mp3`;
 const STATIONS = [
@@ -22,6 +23,8 @@ const VOLUME = 0.6;
 
 class CarRadio {
   constructor() {
+    this.disabled = !worldHas('local-radio');
+    if (this.disabled) return;
     const saved = worldLoad('radio');
     this.own = Number.isInteger(saved?.own) ? saved.own : 0;
     this.phones = Number.isInteger(saved?.phones) ? saved.phones : OFF;
@@ -106,6 +109,7 @@ class CarRadio {
   // each frame: in a car with sound on, its station plays; out of one, the earbuds' (in the helicopter, nothing).
   // The app is asked only on a change.
   update(dt, { inCar, carKey, own, phones, soundOn }) {
+    if (this.disabled) return;
     const key = inCar ? (own ? 'own' : carKey) : phones ? 'phones' : null;
     if (key !== this.carKey) {
       this.carKey = key;
@@ -203,6 +207,7 @@ class CarRadio {
   get earbuds() { return this.carKey === 'phones' && this.phones !== OFF; }
 
   stop() {
+    if (this.disabled) return;
     this.playing = OFF;
     this.native?.call('radioStop').catch(() => {});
     if (this.audio) this.webPlay(OFF);

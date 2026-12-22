@@ -12,6 +12,7 @@ import { nearFootballField } from './football-fields.js';
 import { layOutHoles } from './golf.js';
 import { GEO } from './world-geodata.js';
 import { ACCESS_LANES } from './airport-district-data.js';
+import { worldHas } from './world-pack.js';
 import { TRAILS } from './hiking-trails.js';
 import { PATCH, lawnExclusions, plantPatch } from './lawn-patches.js';
 
@@ -144,7 +145,7 @@ export function createLawnBlades(scene, yards, courts, onAirfield, pavilions) {
   const full = TIER.name === 'full';
   if (!full && TIER.name !== 'light') return null;
   const reach = full ? 15 : 11, rows = full ? 37 : 28;
-  const exclusions = lawnExclusions({ ...GEO, trails: TRAILS, parking: GEO.parking.concat(ACCESS_LANES) }, GEO.golf && layOutHoles(GEO.golf), courts, pavilions);
+  const exclusions = lawnExclusions({ ...GEO, trails: TRAILS, parking: GEO.parking.concat(worldHas('airport') ? ACCESS_LANES : []) }, GEO.golf && layOutHoles(GEO.golf), courts, pavilions);
   const blades = tuft(), mat = grassMaterial(reach);
   const group = new THREE.Group();
   group.name = 'NearGrass';

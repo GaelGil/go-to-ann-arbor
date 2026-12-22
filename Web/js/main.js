@@ -1,7 +1,7 @@
 // Lamp's game runtime first: in Lamp's preview it sets the clock and random numbers before anything reads them.
 import { game, hot, save, load, log, input, onInput, label, glyph, pendingRestore, rumble, BUTTON, STICK, TRIGGER } from '../lamp-game.js';
 import { asset } from './city-asset.js';
-import { ACTIVE_WORLD, worldAsset } from './world-pack.js';
+import { ACTIVE_WORLD, worldAsset, worldAssets, worldHas } from './world-pack.js';
 import { worldLoad, worldSave } from './world-state.js';
 import { sunShadowPass } from './shadow-cadence.js';
 import { firstDraws } from './first-draws.js';
@@ -36,7 +36,7 @@ import { setDistricts, setNeighborhoods } from './districts.js';
 import { setRoofShapes, setBuildingLooks, setLidarRoofs, readLidarRoofs, loadDriveways, setEntrySolids, setDraftedEntries, entryTop, entryStair, onEntryStair, paved, onParkingLot } from './houses.js';
 import { buildStreetDetails, nearestDogScent } from './street-details.js';
 import { createTrafficSystem, createHighwayTraffic, freewayLanes, VEHICLE_RADIUS } from './traffic.js';
-import { loadTheRide } from './theride.js';
+import { loadTransitFeed } from './theride.js';
 import { loadCityClosures } from './city-closures.js';
 import { buildRoadPaint } from './road-paint.js';
 import { buildTrafficControls } from './traffic-controls.js';
@@ -194,10 +194,10 @@ async function initApp() {
   // (a passing error while the code came in may have hidden it: index.html)
   if (loadingTrack) loadingTrack.style.visibility = '';
   // the city's road closures asked for now, while the city builds, and waited for only where traffic is built
-  const closuresReady = loadCityClosures().catch(() => null);
+  const closuresReady = worldHas('live-closures') ? loadCityClosures().catch(() => null) : Promise.resolve(null);
   const rackData = live.keep('rackData', () => loadBikeRacks(), { from: ['js/bike-racks.js', 'data/bike-racks.json'] });
-  const busFeeds = live.keep('busFeeds', () => Promise.all([loadTheRide(), loadTheRide('./data/umbus.json.gz', 'umbus')]),
-    { from: ['js/theride.js', 'data/theride.json.gz', 'data/umbus.json.gz'] });
+  const busFeeds = live.keep(`busFeeds:${ACTIVE_WORLD.id}`, () => Promise.all(ACTIVE_WORLD.transitFeeds.map(loadTransitFeed)),
+    { from: ['js/theride.js', ...worldAssets(ACTIVE_WORLD.transitFeeds.map((feed) => feed.asset))] });
   // Only shader compilation has measurable progress; other stages use the sweeping bar.
   const setLoadingProgress = (p) => {
     if (!loadingFill) return;
@@ -373,8 +373,8 @@ async function initApp() {
   // and filled in as they go (the frame below): where the last play left them, else the car's start on Main St
   {
     const saved = worldLoad('player');
-    const at = (saved?.version === 2 && saved.entities?.[saved.activeMode]) || { x: -23, z: 228 };
-    streamGround(TIER.stream, Number.isFinite(at.x) ? at.x : -23, Number.isFinite(at.z) ? at.z : 228);
+    const at = (saved?.version === 2 && saved.entities?.[saved.activeMode]) || ACTIVE_WORLD.start;
+    streamGround(TIER.stream, Number.isFinite(at.x) ? at.x : ACTIVE_WORLD.start.x, Number.isFinite(at.z) ? at.z : ACTIVE_WORLD.start.z);
   }
   // 3. Build Ann Arbor's Geography, Landmarks, Blocks, Street Details & Traffic
   // Lamp: each part of the city is built into a group of its own, set on the ground and cut for culling there
@@ -409,7 +409,15 @@ async function initApp() {
       }
     };
   }
-  await showLoadingStage('Building streets, parks and the Huron River...');
+  const featurePart = (feature, build, fallback, options) => cityPart(worldHas(feature) ? build : () => fallback(), options);
+  const emptyLandmarks = () => ({ colliders: [], seats: [], walkIns: [], signBands: [], obstacles: [], covered: [] });
+  const emptyParking = () => ({ colliders: [], footprints: [], stalls: [], launches: [], signBands: [],
+    top: () => -Infinity, ceiling: () => Infinity, inside: () => false, count: 0 });
+  const emptyAirport = () => ({ colliders: [], hooks: {}, groundHeld: false, policeSpot: null,
+    dress() {}, take: () => null, release() {}, leaveGround() {}, homeGround() {}, claimGround() {},
+    nearestGround: () => null, takeGround: () => null, update() {} });
+  const emptyRiverPeople = () => ({ people: [], taken: -1, nearest: () => null, take: () => null, release() {}, update() {} });
+  await showLoadingStage(`Building ${ACTIVE_WORLD.label}'s streets, parks and waterways...`);
   // Lamp: the yards, woods and curb cuts, read from their own files (yards.js): where the city streams, the yards'
   // squares are read only as the player comes near; built whole, every square now
   await loadYardData();
@@ -431,10 +439,10 @@ async function initApp() {
   restoreCityGrid(cityGrid.shared);
   markInit('cityGrid');
   // Lamp: the Argo Cascades' rocks and white water, on the steps of their water (cascades.js)
-  const cascadesPart = live.keep('cascades', () => cityPart((g) => buildCascades(g, waterLevel, riverbedHeight, onB2B, cityUniforms),
+  const cascadesPart = live.keep('cascades', () => featurePart('cascades', (g) => buildCascades(g, waterLevel, riverbedHeight, onB2B, cityUniforms), () => ({}),
     { cull: mobile ? setupSceneCulling : null, still: true }), { inputs: [heights, grid] });
   // Lamp: kayakers and tubers on their way down the river from the cascades (river-people.js)
-  const riverPeoplePart = live.keep('riverPeople', () => cityPart((g) => buildRiverPeople(g)), { inputs: [heights, grid], from: ['js/river-people.js', 'js/touring-kayak.js', 'js/river-tube.js', 'js/watercraft.js'] });
+  const riverPeoplePart = live.keep('riverPeople', () => featurePart('cascades', (g) => buildRiverPeople(g), emptyRiverPeople), { inputs: [heights, grid], from: ['js/river-people.js', 'js/touring-kayak.js', 'js/river-tube.js', 'js/watercraft.js'] });
   // the real aircraft overhead (planes.js)
   const planesPart = live.keep('planes', () => cityPart((g) => createPlanes(g)), { from: ['js/planes.js', 'js/live-feeds.js'] });
   // the rental scooters where they really stand (scooters.js)
@@ -461,18 +469,18 @@ async function initApp() {
   // what's on the mountain bike trails: rocks, roots, logs, berms, tabletops and trail posts (mtb-trails.js)
   const mtbPart = await live.keep('mtbTrails', () => cityPart((g) => buildMtbTrails(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/mtb-trails.js', 'data/mtb-trails.json'] });
   // the Border to Border Trail's fresh asphalt and centre line, its wayfinding signs and markers (b2b-trail.js)
-  const b2bPart = await live.keep('b2bTrail', () => cityPart((g) => buildB2BTrail(g, cityUniforms, treeWind), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/b2b-trail.js', 'js/trail-bed.js', 'js/trail-finish.js', 'js/b2b-route.js', 'js/b2b-data.js'] });
+  const b2bPart = await live.keep('b2bTrail', () => featurePart('b2b', (g) => buildB2BTrail(g, cityUniforms, treeWind), () => ({}), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/b2b-trail.js', 'js/trail-bed.js', 'js/trail-finish.js', 'js/b2b-route.js', 'js/b2b-data.js'] });
   // Ann Arbor's brick streets by Kerrytown and the Old Fourth Ward, paved over the asphalt (brick-streets.js)
-  const brickPart = await live.keep('brickStreets', () => cityPart(async (g) => {
+  const brickPart = await live.keep('brickStreets', () => featurePart('ann-arbor-landmarks', async (g) => {
     const made = buildBrickStreets(g);
     await setOnTerrain(g); // cut along the road's own triangles, 3 mm over it (brick-streets.js)
     return made;
-  }, { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/brick-streets.js', 'js/brick-streets-data.js'] });
+  }, () => ({}), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/brick-streets.js', 'js/brick-streets-data.js'] });
   // the overhead wires of the older neighbourhoods and arterials: wooden poles, crossarms, sagging lines (utility-poles.js)
   const polesPart = live.keep('utilityPoles', () => cityPart((g) => buildUtilityPoles(g, paved, cityUniforms, barriersPart.made.byRail), { cull: setupSceneCulling, still: true }),
     { inputs: [heights, barriersPart], from: ['js/utility-poles.js', 'js/rail-grid.js', 'js/wheel-support.js', 'js/timber.js', 'js/surface-tile.js'] });
   // Ann Arbor Municipal Airport south of town, with helicopters parked by the FBO to fly (airport.js)
-  const airportPart = live.keep('airport', () => cityPart((g) => createAirport(g)), { inputs: [heights], from: ['js/airport.js', 'js/airport-data.js'] });
+  const airportPart = live.keep('airport', () => featurePart('airport', (g) => createAirport(g), emptyAirport), { inputs: [heights], from: ['js/airport.js', 'js/airport-data.js'] });
   // Lamp: the moon in its real phase (moon.js)
   const moonPart = live.keep('moon', () => cityPart((g) => createMoon(g)), { from: ['js/moon.js'] });
   // the stars where they really are over Ann Arbor at the game's time (sky-stars.js)
@@ -484,22 +492,22 @@ async function initApp() {
     const dark = Math.max(Math.min(1, Math.max(0, (away - 2500) / 4000)), Math.min(1, Math.max(0, (p.y - 150) / 600)));
     return { night: lightingSystem.uNightFactor.value, cover: lightingSystem.sky.cloudCoverage.value, dark, time: performance.now() / 1000 };
   };
-  await showLoadingStage('Laying out the hills of Washtenaw County...');
+  await showLoadingStage(`Laying out the land around ${ACTIVE_WORLD.label}...`);
   const outskirtsPart = live.keep('outskirts', () => cityPart((g) => buildOutskirts(g), { cull: setupSceneCulling, still: true }),
     { inputs: [heights, grid], from: ['js/outskirts.js', 'js/town-map.js'] });
   const outskirts = outskirtsPart.made;
   markInit('outskirts');
-  await showLoadingStage('Building the Big House...');
-  const landmarks = live.keep('landmarks', () => cityPart((g) => buildLandmarks(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: [CITY_MAP, 'js/stadium-geodata.js', 'js/stadium-shape.js', 'js/stadium-seating.js', 'js/sports-posts.js', 'js/campus-landmarks.js', 'js/more-landmarks.js', 'js/nickels-arcade.js', 'js/dairy-layout.js', 'js/dairy-interior.js', 'js/dairy-surface.js', 'js/dairy-art.js', 'js/dairy-display.js', 'assets/dairy-food.jpg', 'assets/dairy-album.jpg', 'js/depot.js', 'js/depot-art.js', 'js/depot-site.js', 'js/depot-surface.js', 'js/street-reflections.js', 'js/metalwork.js', 'js/surface-tile.js', 'js/landmark-glass.js', 'js/skyline-reflections.js', 'js/merge-static.js', 'js/landmarks.js'] });
+  await showLoadingStage(`Building ${ACTIVE_WORLD.label}'s landmarks...`);
+  const landmarks = live.keep('landmarks', () => featurePart('ann-arbor-landmarks', (g) => buildLandmarks(g), emptyLandmarks, { cull: setupSceneCulling, still: true }), { inputs: [heights], from: [CITY_MAP, 'js/stadium-geodata.js', 'js/stadium-shape.js', 'js/stadium-seating.js', 'js/sports-posts.js', 'js/campus-landmarks.js', 'js/more-landmarks.js', 'js/nickels-arcade.js', 'js/dairy-layout.js', 'js/dairy-interior.js', 'js/dairy-surface.js', 'js/dairy-art.js', 'js/dairy-display.js', 'assets/dairy-food.jpg', 'assets/dairy-album.jpg', 'js/depot.js', 'js/depot-art.js', 'js/depot-site.js', 'js/depot-surface.js', 'js/street-reflections.js', 'js/metalwork.js', 'js/surface-tile.js', 'js/landmark-glass.js', 'js/skyline-reflections.js', 'js/merge-static.js', 'js/landmarks.js'] });
   // the parking structures, to drive up floor by floor; they stand in for the survey's blocks (parking-structures.js)
-  const parkingPart = await live.keep('parkingStructures', () => cityPart((g) => buildParkingStructures(g), { cull: setupSceneCulling, still: true }),
+  const parkingPart = await live.keep('parkingStructures', () => featurePart('ann-arbor-landmarks', (g) => buildParkingStructures(g), emptyParking, { cull: setupSceneCulling, still: true }),
     { inputs: [heights], from: ['js/parking-structures.js', 'data/parking-structures.json'] });
   // the West Park Band Shell, closed and fenced in, in place of the survey's block (band-shell.js)
-  const bandShellPart = live.keep('bandShell', () => cityPart((g) => buildBandShell(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/band-shell.js'] });
+  const bandShellPart = live.keep('bandShell', () => featurePart('ann-arbor-landmarks', (g) => buildBandShell(g), () => ({ colliders: [], footprint: null }), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/band-shell.js'] });
   // the town's public restrooms and portable toilets, where the map has them (restrooms.js)
   const restroomsPart = await live.keep('restrooms', () => cityPart((g) => buildRestrooms(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/restrooms.js', 'data/restrooms.json'] });
   // houses drafted from street photos by Open Facades, each in place of the survey's block where it really stands (drafted-houses.js)
-  const draftedPart = await live.keep('draftedHouses', () => cityPart((g) => buildDraftedHouses(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/drafted-houses.js', 'js/drafted-steps.js', 'js/drafted-joinery.js', 'js/drafted-door.js', 'js/drafted-glass.js', 'js/house-glass.js', 'js/drafted/spec-render.js', 'js/drafted/generator.js', 'js/drafted-yards.js', 'data/drafted-houses.json'] });
+  const draftedPart = await live.keep('draftedHouses', () => featurePart('ann-arbor-landmarks', (g) => buildDraftedHouses(g), () => ({ colliders: [], entries: [], yard: [], fences: [] }), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/drafted-houses.js', 'js/drafted-steps.js', 'js/drafted-joinery.js', 'js/drafted-door.js', 'js/drafted-glass.js', 'js/house-glass.js', 'js/drafted/spec-render.js', 'js/drafted/generator.js', 'js/drafted-yards.js', 'data/drafted-houses.json'] });
   const landmarkColliders = [...landmarks.made.colliders, ...parkingPart.made.colliders, ...bandShellPart.made.colliders, ...restroomsPart.made.colliders, ...draftedPart.made.colliders];
   markInit('landmarks');
   await showLoadingStage('Generating building footprints and facades...');
@@ -566,7 +574,7 @@ async function initApp() {
     ...grid.made.footprints,
     ...details.made.footprints,
     ...parkingPart.made.footprints,
-    bandShellPart.made.footprint,
+    ...(bandShellPart.made.footprint ? [bandShellPart.made.footprint] : []),
     ...restroomsPart.made.footprints,
     // the cafes' tables and chairs out on the sidewalks, walked round (never in the way of the cars' lanes)
     ...(seatingPart.made.obstacles || []).map((o) => ({ minX: o.x - o.r, maxX: o.x + o.r, minZ: o.z - o.r, maxZ: o.z + o.r, pedestrianOnly: true })),
@@ -684,7 +692,7 @@ async function initApp() {
     { cull: mobile ? setupSceneCulling : null }), { inputs: [heights], from: ['js/snow-banks.js'] });
   const snowBanks = snowBanksPart.made;
   // Cars parked in the lots and along the main streets downtown, solid to the player (parked-cars.js)
-  const parkedPart = live.keep('parkedCars', () => cityPart((g) => buildParkedCars(g, railways.nearTrack, [...parkingPart.made.stalls, ...pumpSpots(gasStations), ...ARGUS_STALLS], (x, z) => truckRigs.keepOut(x, z) || specials.keepOut(x, z) || snowBanks.keepOut(x, z) || humpsPart.made.keepOut(x, z) || bikeRoutesPart.made.keepOut(x, z), truckRigs.pickupSpots,
+  const parkedPart = live.keep('parkedCars', () => cityPart((g) => buildParkedCars(g, railways.nearTrack, [...parkingPart.made.stalls, ...pumpSpots(gasStations), ...(worldHas('ann-arbor-landmarks') ? ARGUS_STALLS : [])], (x, z) => truckRigs.keepOut(x, z) || specials.keepOut(x, z) || snowBanks.keepOut(x, z) || humpsPart.made.keepOut(x, z) || bikeRoutesPart.made.keepOut(x, z), truckRigs.pickupSpots,
     (x, z) => controllerManager.solidAt(x, groundHeight(x, z) + 1, z), busBays)), { inputs: [heights, traffic, parkingPart, rigsPart, specialsPart, snowBanksPart, humpsPart, bikeRoutesPart], from: ['js/parked-cars.js', 'js/car-shade.js', 'js/axle-contact.js', 'js/curb-parking.js', 'js/railways.js', 'js/gas-stations.js', 'js/more-landmarks.js', 'data/curb-cuts.bin.gz'] });
   const parkedCars = parkedPart.made;
   // Kayaks pulled up on the river's banks at the parks, to get into there (kayak-launches.js)
@@ -1005,7 +1013,7 @@ async function initApp() {
   }
   // Lamp: Ann Arbor's animals, near the player only; never anyone's obstacle (animals.js)
   // (none on the Xbox, where they're never shown: an empty part, so their models and shaders aren't made there at all)
-  const animalsPart = live.keep('animals', () => cityPart((g) => (NO_ANIMALS ? { update() {} } : buildAnimals(g))), { inputs: [heights, details], from: ['js/animals.js', 'js/utility-poles.js', 'js/animal-models.js', 'js/animal-birds.js', 'js/river-birds.js', 'js/city-birds.js', 'js/deer.js'] });
+  const animalsPart = live.keep('animals', () => cityPart((g) => (NO_ANIMALS || !worldHas('ann-arbor-landmarks') ? { update() {} } : buildAnimals(g))), { inputs: [heights, details], from: ['js/animals.js', 'js/utility-poles.js', 'js/animal-models.js', 'js/animal-birds.js', 'js/river-birds.js', 'js/city-birds.js', 'js/deer.js'] });
   // the rooms behind the shopfronts' glass, near the player: furniture and people (shop-interiors.js)
   const shopRoomsPart = live.keep('shopRooms', () => cityPart((g) => createShopInteriors(g)), { inputs: [blocks], from: ['js/shop-interiors.js', 'js/shop-light.js', 'js/reflected-traffic.js', 'js/mirror-traffic.js', 'js/street-reflections.js', 'js/shop-holiday.js', 'js/shop-kits.js', 'js/shop-kits-b.js', 'js/shop-kits-c.js', 'js/shop-kit-core.js', 'js/shop-types.js'] });
   // the shops walked into on foot (more-landmarks.js: Washtenaw Dairy, the farm stop on W Liberty): their doors, and
@@ -1317,7 +1325,7 @@ async function initApp() {
     if (p && !p.gone && !p.deck) racksPart.made.reserve(p.kind, p.x, p.z);
   }
   // Where each way of getting around starts, a view of the city at each (heading 0 faces south, PI north)
-  const SCENIC_STARTS = {
+  const SCENIC_STARTS = worldHas('ann-arbor-landmarks') ? {
     // on the Diag, looking up Ingalls Mall to Burton Tower and Hill Auditorium
     person: { x: 845, z: 242, heading: Math.atan2(797 - 845, 23 - 242) },
     // Main St at William, in the northbound lane, looking up downtown's shopfronts
@@ -1330,6 +1338,12 @@ async function initApp() {
     helicopter: { x: 130, z: 6075, heading: 0.15, atAirport: 1, face: { x: -29, z: 1529 } },
     // in the Argo Cascades' channel just above its first drop, facing down it (cascades.js)
     kayak: { ...CASCADE_START }
+  } : {
+    person: { ...ACTIVE_WORLD.start },
+    car: { ...ACTIVE_WORLD.start },
+    cyclist: { ...ACTIVE_WORLD.start },
+    helicopter: { ...ACTIVE_WORLD.start, above: 90 },
+    kayak: { ...ACTIVE_WORLD.start }
   };
 
   // Fly's start: the player's flying machine is that parked helicopter (its spot stands empty while it's theirs, and a
@@ -1761,6 +1775,46 @@ async function initApp() {
   }
 
   // 6. Wire UI Controls (Strictly using safe DOM APIs: textContent, classList, addEventListener)
+  if (!worldHas('ann-arbor-landmarks')) {
+    const popover = document.getElementById('teleport-popover');
+    const title = (text) => Object.assign(document.createElement('div'), { className: 'pop-title', textContent: text });
+    const destination = (id, name, sub) => {
+      const button = document.createElement('button');
+      button.className = 'pop-item tp-btn';
+      button.type = 'button';
+      button.dataset.teleport = id;
+      const label = Object.assign(document.createElement('span'), { className: 'pop-name', textContent: name });
+      const detail = Object.assign(document.createElement('span'), { className: 'pop-sub', textContent: sub });
+      button.append(label, detail);
+      return button;
+    };
+    popover?.replaceChildren(
+      title('Start'),
+      destination('mainst', ACTIVE_WORLD.startLabel || ACTIVE_WORLD.label, ACTIVE_WORLD.label),
+      title('Landmarks'),
+      ...LANDMARKS.map((landmark) => destination(landmark.id, landmark.short || landmark.name, landmark.district || ACTIVE_WORLD.label))
+    );
+    const mapButton = document.getElementById('btn-open-map');
+    if (mapButton) mapButton.title = `Full ${ACTIVE_WORLD.label} street map [M]`;
+    const nowButton = document.getElementById('time-now');
+    if (nowButton) nowButton.title = `Now in ${ACTIVE_WORLD.label}`;
+    const minimap = document.getElementById('minimap-card');
+    if (minimap) {
+      minimap.title = `Open the full ${ACTIVE_WORLD.label} street map [M]`;
+      minimap.setAttribute('aria-label', `Live ${ACTIVE_WORLD.label} street radar minimap`);
+    }
+    const mapModal = document.getElementById('fullmap-modal');
+    mapModal?.setAttribute('aria-label', `Full ${ACTIVE_WORLD.label} interactive street map`);
+    const mapTitle = mapModal?.querySelector('.fullmap-title h2');
+    if (mapTitle) mapTitle.textContent = `${ACTIVE_WORLD.label} Street Atlas`;
+    const mapSearch = document.getElementById('fullmap-search');
+    if (mapSearch) mapSearch.placeholder = 'Search streets and landmarks';
+    const fit = document.getElementById('map-view-all');
+    if (fit) { fit.title = `All of ${ACTIVE_WORLD.label}`; fit.setAttribute('aria-label', `Fit all of ${ACTIVE_WORLD.label}`); }
+    const radioNow = document.getElementById('radio-now');
+    if (radioNow) radioNow.textContent = `${ACTIVE_WORLD.label} stations`;
+    for (const button of document.querySelectorAll('#camera-popover [data-camera]:not([data-camera="chase"]):not([data-camera="pov"])')) button.hidden = true;
+  }
   const modeButtons = document.querySelectorAll('#mode-switch [data-mode], .pop-mode');
   const cameraButtons = document.querySelectorAll('[data-camera]');
   const timeButtons = document.querySelectorAll('[data-time]');
@@ -2421,7 +2475,7 @@ async function initApp() {
     const ticket = el('div', 'tk');
     const head = el('div', 'tk-head');
     const who = el('div', 'tk-who');
-    who.append(el('div', 'tk-city', 'City of Ann Arbor'), el('div', 'tk-dept', 'Police Department'), el('div', 'tk-kind', 'Traffic Citation'));
+    who.append(el('div', 'tk-city', `City of ${ACTIVE_WORLD.label}`), el('div', 'tk-dept', 'Police Department'), el('div', 'tk-kind', 'Traffic Citation'));
     head.append(who, el('div', 'tk-no', `No. ${String(1e6 + rnd(9e6))}`));
     const row1 = el('div', 'tk-row');
     row1.append(field('Date', `${mo}/${d}/${y}`), field('Time', time));
@@ -3409,11 +3463,14 @@ async function initApp() {
       if (summerTrips[l.id]) { if (open) delete TELEPORT_LOCATIONS[l.id]; else TELEPORT_LOCATIONS[l.id] = summerTrips[l.id]; }
     }
     if (open && golf.active) golf.quit();
-    document.getElementById('golf-destinations').hidden = open;
+    const golfDestinations = document.getElementById('golf-destinations');
+    if (golfDestinations) golfDestinations.hidden = open;
     setSledHills(open);
     sledding.setOpen(open);
-    document.getElementById('sled-destinations').hidden = !open;
-    document.getElementById('sled-legend').hidden = !open;
+    const sledDestinations = document.getElementById('sled-destinations');
+    const sledLegend = document.getElementById('sled-legend');
+    if (sledDestinations) sledDestinations.hidden = !open;
+    if (sledLegend) sledLegend.hidden = !open;
     mapSystem.refreshPlaces();
   };
   refreshSledding();
@@ -3451,7 +3508,7 @@ async function initApp() {
     const done = parkedCars.take(null, { ...BMX_HOME });
     if (done?.collider) addColliders([done.collider]);
   }
-  parkBmx();
+  if (worldHas('ann-arbor-landmarks')) parkBmx();
   // How to do the BMX's tricks, on getting on it
   function rideTips(kind) {
     const pad = input().kind === 'controller';
@@ -3642,16 +3699,18 @@ async function initApp() {
       log(`[weather] ${w.live ? `${ACTIVE_WORLD.label} now` : 'offline, so'}: ${w.text}${w.tempF != null ? `, ${w.tempF}°F` : ''}`);
       if (lightingSystem.activePresetId === 'now') selectTime('now');
     });
-    // the Huron's flow at the USGS gauge, which the kayak's current follows
-    // PFAS in the Huron by town, from the state's sampling: how much foam drifts on it
-    fetchRiverPfas().then((r) => {
-      waterDisturb.pfas.value = r.foam;
-      log(`[pfas] ${r.live ? 'state data' : 'offline, so the last known reading'}: PFOS ${r.detected ? r.ppt : `under ${r.ppt * 2}`} ppt at ${r.site} (${r.date}), foam ${r.foam.toFixed(2)}`);
-    });
-    fetchRiverFlow().then((r) => {
-      controllerManager.riverScale = r.scale;
-      log(`[river] ${r.live ? `Huron at Ann Arbor now: ${Math.round(r.cfs)} cubic feet a second` : 'offline, so its usual flow'}, current ×${r.scale.toFixed(2)}`);
-    });
+    if (worldHas('ann-arbor-landmarks')) {
+      // the Huron's flow at the USGS gauge, which the kayak's current follows
+      // PFAS in the Huron by town, from the state's sampling: how much foam drifts on it
+      fetchRiverPfas().then((r) => {
+        waterDisturb.pfas.value = r.foam;
+        log(`[pfas] ${r.live ? 'state data' : 'offline, so the last known reading'}: PFOS ${r.detected ? r.ppt : `under ${r.ppt * 2}`} ppt at ${r.site} (${r.date}), foam ${r.foam.toFixed(2)}`);
+      });
+      fetchRiverFlow().then((r) => {
+        controllerManager.riverScale = r.scale;
+        log(`[river] ${r.live ? `Huron at Ann Arbor now: ${Math.round(r.cfs)} cubic feet a second` : 'offline, so its usual flow'}, current ×${r.scale.toFixed(2)}`);
+      });
+    }
   };
   selectTime('now');
   // the web fonts change the buttons' widths once they arrive

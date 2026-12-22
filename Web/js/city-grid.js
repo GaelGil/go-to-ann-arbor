@@ -84,6 +84,12 @@ import { onB2B } from './b2b-route.js';
 import { TIER } from './device-tier.js';
 import { nextTask } from './next-task.js';
 import { ARGO, plantCascadeBanks, cascadeBanks, cascadeGaps } from './cascades.js';
+import { worldHas } from './world-pack.js';
+
+const AUTHORED_CITY = worldHas('ann-arbor-landmarks');
+const HAS_CASCADES = worldHas('cascades');
+const HAS_B2B = worldHas('b2b');
+const HAS_AIRPORT = worldHas('airport');
 
 // Live construction data consumed by the building and street-detail builders after buildCityGrid().
 let bigParkClearings;
@@ -2257,11 +2263,11 @@ async function buildCityGrid(scene, yards = null) {
       // round Michigan Stadium (its middle about 25 m west and 1.55 km south of Main & Liberty) are pavers whatever)
       let lx = 0, lz = 0;
       for (const p of r[0]) { lx += p.x; lz += p.z; }
-      const byBigHouse = Math.hypot(lx / r[0].length + 25, lz / r[0].length - 1545) < 450;
+      const byBigHouse = AUTHORED_CITY && Math.hypot(lx / r[0].length + 25, lz / r[0].length - 1545) < 450;
       // (and out past downtown, the central campus and North Campus, whose walks run in webs, any holed paving over
       // 3,000 m² is a lot round its buildings and islands, as the strip malls' and plants' are)
       const mx0 = lx / r[0].length, mz0 = lz / r[0].length;
-      const campus = (mx0 > -600 && mx0 < 1800 && mz0 > -700 && mz0 < 1100) || (mx0 > 2300 && mx0 < 4300 && mz0 > -2900 && mz0 < -1300);
+      const campus = AUTHORED_CITY && ((mx0 > -600 && mx0 < 1800 && mz0 > -700 && mz0 < 1100) || (mx0 > 2300 && mx0 < 4300 && mz0 > -2900 && mz0 < -1300));
       // The broad walks around the block M pass the parking-lot width test.
       // Identify that plaza from the inlay, keeping nearby lots on blacktop.
       const diag = campus && r.length > 1 && pointInPolygonXZ(r[0], DIAG_M.x, DIAG_M.z)
@@ -2320,19 +2326,21 @@ async function buildCityGrid(scene, yards = null) {
     }
     return out;
   };
-  // These two reaches use the waterline shader.
+  // These authored reaches use the waterline shader only in worlds that declare them.
   const W = woodsTrees();
-  const bank = cascadeBanks(LIFT.lawn + 0.01, waterLevel, riverbedHeight, WATER_POLYGONS, W);
-  const shore = createParkLawnMaterial(false, null, true);
-  // Allow for interpolation across the drops. Leave the deeper riverbed visible.
-  shore.maskNode = positionWorld.y.greaterThan(uv().x.sub(0.30));
-  const plant = TIER.name === 'full' || TIER.name === 'light', gallup = gallupBanks(plant);
-  mergeInto([bank.ground, gallup.ground], shore);
-  if (plant) {
-    plantCascadeBanks(group, { waterLevel, riverbedHeight, bank,
-      onTrail: (x, z, margin) => onB2B(x, z, margin) || Number.isFinite(footbridgeTop(x, z)),
-      otherBanks: [['Gallup', gallup.clumps]],
-      lift: LIFT.lawn, dormant: cityUniforms.uLawnDormant, wind: treeWind });
+  if (HAS_CASCADES || HAS_B2B) {
+    const bank = HAS_CASCADES ? cascadeBanks(LIFT.lawn + 0.01, waterLevel, riverbedHeight, WATER_POLYGONS, W) : null;
+    const plant = TIER.name === 'full' || TIER.name === 'light';
+    const gallup = HAS_B2B ? gallupBanks(plant) : null;
+    const shore = createParkLawnMaterial(false, null, true);
+    shore.maskNode = positionWorld.y.greaterThan(uv().x.sub(0.30));
+    mergeInto([bank?.ground, gallup?.ground].filter(Boolean), shore);
+    if (plant && bank) {
+      plantCascadeBanks(group, { waterLevel, riverbedHeight, bank,
+        onTrail: (x, z, margin) => onB2B(x, z, margin) || Number.isFinite(footbridgeTop(x, z)),
+        otherBanks: gallup ? [['Gallup', gallup.clumps]] : [],
+        lift: LIFT.lawn, dormant: cityUniforms.uLawnDormant, wind: treeWind });
+    }
   }
   // The lawn down the rest of the river's banks, drawn whole.
   if (bankLawn.length) {
@@ -2350,23 +2358,23 @@ async function buildCityGrid(scene, yards = null) {
     mergeInto([g], cpLawnMat);
   }
   // Static block details are shared by streamed and whole-city builds.
-  buildDiagM(group, offsetPolygon);
+  if (AUTHORED_CITY) buildDiagM(group, offsetPolygon);
   const grass = railLawns.map((r) => flatGeo([r], LAWN_Y));
-  for (const flat of MALL_LAWNS) grass.push(flatGeo([toRing(flat)], LAWN_Y));
+  for (const flat of AUTHORED_CITY ? MALL_LAWNS : []) grass.push(flatGeo([toRing(flat)], LAWN_Y));
   mergeInto(grass, cpLawnMat);
   const campusPavers = [];
   const pave = (rings, style, angle = -.026) => campusPavers.push(setPavingStyle(flatGeo(rings, LIFT.paving + .009), style, angle));
-  for (const rings of MALL_BRICK) pave(rings.map(toRing), 4);
-  pave([toRing(DIAG_BRICK)], 3);
-  pave([toRing(EAST_WALK)], 4);
-  for (const { outline, angle } of STADIUM_GATES) {
+  for (const rings of AUTHORED_CITY ? MALL_BRICK : []) pave(rings.map(toRing), 4);
+  if (AUTHORED_CITY) pave([toRing(DIAG_BRICK)], 3);
+  if (AUTHORED_CITY) pave([toRing(EAST_WALK)], 4);
+  for (const { outline, angle } of AUTHORED_CITY ? STADIUM_GATES : []) {
     const border = offsetConvexPolygon(outline, -.46), field = offsetConvexPolygon(outline, -.82);
     pave([outline, border], 1); // light stone perimeter
     pave([border, field], 5, angle);
     pave([field], 4, angle);
   }
   mergeInto(campusPavers, plazaLook());
-  mergeInto([flatGeo([BAKER_BANK.map(([x, z]) => ({ x, z }))], LIFT.paving + .009)], cpLawnMat);
+  if (AUTHORED_CITY) mergeInto([flatGeo([BAKER_BANK.map(([x, z]) => ({ x, z }))], LIFT.paving + .009)], cpLawnMat);
   const yardLooks = { lawn: cpLawnMat, concrete: drivewayConcreteMat, blacktop: drivewayBlacktopMat, cuts: cutMat };
   const yardLayers = [];
   if (yards) {
@@ -2411,7 +2419,7 @@ async function buildCityGrid(scene, yards = null) {
   if (stripeGeos.length) mergeInto(stripeGeos, createStripeMaterial());
   await nextTask();
   // The river sunk into its banks, with its bridges (river.js)
-  const bridgeColliders = buildRiver(group, [...WATER_POLYGONS, ...cascadeGaps(), ...riverGaps()].map((rings) => flatGeo(rings, 0)), waterMat);
+  const bridgeColliders = buildRiver(group, [...WATER_POLYGONS, ...(HAS_CASCADES ? cascadeGaps() : []), ...riverGaps()].map((rings) => flatGeo(rings, 0)), waterMat);
   // Woods (kind 0: oaks & maples, close together), park and cemetery trees (1) and yard trees (2)
   for (let i = 0; i < W.length; i += 3) {
     const x = W[i], z = W[i + 1], kind = W[i + 2];
@@ -2425,7 +2433,7 @@ async function buildCityGrid(scene, yards = null) {
     // The trees on the northeast apron at Michigan Stadium. In the
     // Washtenaw 2016 3DEP returns the crowns peak 14.7 and 15.9 m above
     // local ground. Use them here in place of the generic park height.
-    if (kind === 1 && z > 1399 && z < 1404) {
+    if (AUTHORED_CITY && kind === 1 && z > 1399 && z < 1404) {
       if (Math.abs(x - 30.9) < .2 && Math.abs(z - 1402.6) < .2) site.height = 14.7;
       if (Math.abs(x - 36.7) < .2 && Math.abs(z - 1400.8) < .2) site.height = 15.9;
     }
@@ -2433,7 +2441,7 @@ async function buildCityGrid(scene, yards = null) {
   }
 
   // Canopy samples around Airport Blvd, outside the city's tree survey.
-  for (const [x, z, height] of AIRPORT_TREES) {
+  for (const [x, z, height] of HAS_AIRPORT ? AIRPORT_TREES : []) {
     const r = prand(x, z, 2);
     treeSites.push({ x, y: LAWN_Y, z, height, species: r < .45 ? 3 : r < .73 ? 4 : r < .9 ? 2 : 6, likeStreet: true });
   }
@@ -2523,7 +2531,7 @@ async function buildCityGrid(scene, yards = null) {
   // roadway, handed over with the footprints)
   const sidewalks = roadSidewalks;
   // Player colliders of the South Street Viaduct's columns, ramps and portal, and the playgrounds' swing sets
-  const colliders = [...((fdrViaduct && fdrViaduct.colliders) || []), ...(playgrounds.colliders || []), ...(bridgeColliders || []), ...ARGO.barriers()];
+  const colliders = [...((fdrViaduct && fdrViaduct.colliders) || []), ...(playgrounds.colliders || []), ...(bridgeColliders || []), ...(HAS_CASCADES ? ARGO.barriers() : [])];
   // Lamp: what the other parts read from this module, handed back with the grid, so a kept grid gives them back when
   // the module runs again in place (restoreCityGrid) instead of leaving them empty (the parks' and woods' trees)
   const shared = { bigParkClearings, parkTreeSites, parkLampSites, parkLampMeshes, pavedPlazaRects, sidewalkBlocks, fdrViaduct,

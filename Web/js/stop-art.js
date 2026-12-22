@@ -2,6 +2,7 @@
 // window on the post. Each tile contains both pieces of artwork.
 import * as THREE from 'three/webgpu';
 import { TIER } from './device-tier.js';
+import { ACTIVE_WORLD } from './world-pack.js';
 
 export const navy = '#0b2b4b', milk = '#fffdf3', lake = '#046662', maize = '#ffd23d';
 const cols = 4, rows = 3, W = 448, H = 400;
@@ -44,13 +45,14 @@ export function pictogram(g, x, y, scale, paint, glass) {
 }
 
 function flag(g, st) {
-  const { um, lines } = st, brand = um ? navy : lake, accent = um ? maize : milk;
+  const { lines } = st, profile = st.brand || lines[0]?.brand || ACTIVE_WORLD.transitFeeds[0]?.brand || {};
+  const brand = profile.primary || lake, accent = profile.accent || milk;
   box(g, -6, -6, 256, 400, milk);
   box(g, 4, 4, 236, 380, brand, 12);
   box(g, 10, 193, 224, 185, milk, 8);
   pictogram(g, 122, 78, 1.02, accent, brand);
   lettering(g, 'BUS STOP', 122, 166, 196, 36, milk);
-  box(g, 14, 192, 216, 8, um ? maize : '#83cdc3');
+  box(g, 14, 192, 216, 8, accent);
   const routes = lines.slice(0, 6);
   const n = routes.length, col = n > 4 ? 3 : Math.min(n, 2);
   const bands = n > 2 ? 2 : 1, h = 124 / bands;
@@ -59,11 +61,12 @@ function flag(g, st) {
     const x = 18.5 + (i % col) * w, y = 208 + Math.floor(i / col) * h;
     const route = routes[i];
     const name = i === 5 && lines.length > 6 ? '+' + (lines.length - 5) : route.short;
-    if (n > 1) box(g, x + 4, y + 3, w - 8, h - 7, route.um ? navy : lake, 8);
-    lettering(g, name, x + .5 * w, y + h * .49, w - 20, n === 1 ? 114 : n === 2 ? 76 : 41, n === 1 ? brand : route.um ? maize : milk);
+    const routeBrand = route.brand || profile, primary = routeBrand.primary || brand, routeAccent = routeBrand.accent || milk;
+    if (n > 1) box(g, x + 4, y + 3, w - 8, h - 7, primary, 8);
+    lettering(g, name, x + .5 * w, y + h * .49, w - 20, n === 1 ? 114 : n === 2 ? 76 : 41, n === 1 ? brand : routeAccent);
   }
-  if (!n) lettering(g, um ? 'CAMPUS' : 'CITY', 122, 270, 188, 60, brand);
-  lettering(g, um && lines.every(l => l.um) ? 'U–M   TRANSIT' : 'ANN  ARBOR', 122, 354, 188, 24, brand);
+  if (!n) lettering(g, (profile.label || 'TRANSIT').toUpperCase(), 122, 270, 188, 48, brand);
+  lettering(g, (profile.city || ACTIVE_WORLD.label).toUpperCase(), 122, 354, 188, 24, brand);
 }
 
 // Break the location at its most helpful divider rather than in
@@ -82,11 +85,12 @@ export function nameLines(title) {
 }
 
 function routeCard(g, st) {
-  const brand = st.um ? navy : lake;
+  const profile = st.brand || st.lines[0]?.brand || ACTIVE_WORLD.transitFeeds[0]?.brand || {};
+  const brand = profile.primary || lake, accent = profile.accent || milk;
   box(g, -6, -8, 192, 336, milk);
   box(g, 0, 0, 180, 76, brand);
-  box(g, 0, 76, 180, 5, st.um ? maize : '#70cbbd');
-  lettering(g, 'ANN ARBOR', 10, 12, 152, 12, st.um ? maize : '#aeefdf', 'left');
+  box(g, 0, 76, 180, 5, accent);
+  lettering(g, (profile.city || ACTIVE_WORLD.label).toUpperCase(), 10, 12, 152, 12, accent, 'left');
   const parts = nameLines(st.name);
   for (let i = 0; i < parts.length; ++i) lettering(g, parts[i], 10, (parts.length > 1 ? 36 : 46) + 22 * i, 160, 21, milk, 'left');
   const lines = st.lines.slice(0, 5);
@@ -94,8 +98,9 @@ function routeCard(g, st) {
   const h = Math.min(62, 182 / Math.max(lines.length, 1));
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i], y = 108 + i * h, hh = Math.min(h - 5, 36);
-    box(g, 8, y + 2, 37, hh, l.um ? navy : lake, 5);
-    lettering(g, l.short, 26.5, y + 2 + hh * .5, 30, 21, l.um ? maize : milk);
+    const lineBrand = l.brand || profile, primary = lineBrand.primary || brand, lineAccent = lineBrand.accent || milk;
+    box(g, 8, y + 2, 37, hh, primary, 5);
+    lettering(g, l.short, 26.5, y + 2 + hh * .5, 30, 21, lineAccent);
     lettering(g, l.name, 51, y + 10, 121, 15, navy, 'left');
     const to = l.destinations;
     lettering(g, to[0] || 'Last stop', 51, y + 26, 121, 13, '#415668', 'left', 500);
@@ -138,7 +143,10 @@ export function stopArt() {
     g.restore();
     map.needsUpdate = true;
   }
-  for (let i = 0; i < 2; ++i) paint(i, { um: !!i, lines: [], name: 'BUS STOP' });
+  for (let i = 0; i < 2; ++i) {
+    const feed = ACTIVE_WORLD.transitFeeds[i] || ACTIVE_WORLD.transitFeeds[0];
+    paint(i, { feedId: feed?.id, brand: feed?.brand, lines: [], name: 'BUS STOP' });
+  }
   function assign(byDistance) {
     const close = byDistance.slice(0, current.length - 2).filter(s => s.d2 < 48 ** 2);
     for (const st of close) {
@@ -149,7 +157,8 @@ export function stopArt() {
   }
   function offset(st, attr, index) {
     const k = current.indexOf(st);
-    const tile = k < 0 ? +st.um : k;
+    const fallback = Math.max(0, ACTIVE_WORLD.transitFeeds.findIndex((feed) => feed.id === st.feedId));
+    const tile = k < 0 ? Math.min(1, fallback) : k;
     attr.setXY(index, tile % cols / cols, Math.floor(tile / cols) / rows);
   }
   return { map, assign, offset };

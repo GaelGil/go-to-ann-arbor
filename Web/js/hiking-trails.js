@@ -2,6 +2,7 @@
 // the renderer, map, grass, trunks, pedestrian routes, foot and wheel support.
 // Keep the generated survey untouched. Distances are metres east and south.
 import { GEO } from './world-geodata.js';
+import { worldHas } from './world-pack.js';
 
 // The anti-duplication buffer in build-annarbor.py cuts the city's paths
 // 7 m short of an OSM junction. Use the continuous stretches of the city's
@@ -118,4 +119,4 @@ function add(t, extra) {
   TRAILS.push(t);
 }
 for (const t of GEO.trails) add(t, false);
-for (const t of links) add(t, true);
+for (const t of worldHas('ann-arbor-landmarks') ? links : []) add(t, true);

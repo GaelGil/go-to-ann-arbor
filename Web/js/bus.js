@@ -71,7 +71,7 @@ const BUS_SPEC = {
 
 // Lamp: a bus the player drives (special-vehicles.js) as a car's look, { kind: 'bus', hex }: its colour says whose it is,
 // the city's white or the University's Michigan blue (the livery createLoftedBusMaterial paints, by busState.w)
-const BUS_PAINT = { city: 0xf1f3f5, um: 0x0f2f6b };
+const BUS_PAINT = { city: 0xf1f3f5, um: 0x0f2f6b, muni: 0xc41230 };
 
 // Windshield & header rake at the nose (plus slight plan-view bow and upper-rear cap taper)
 function busRake(y, z, x = 0) {
@@ -458,9 +458,12 @@ function createLoftedBusMaterial() {
   // The University of Michigan's Blue Buses (traffic.js marks them by busState.w past 256): Michigan blue all over,
   // a little lighter up top, with a maize band low down
   const isUM = varying(vertexStage(step(255.5, state.w)));
+  const isMuni = varying(vertexStage(step(511.5, state.w)));
   let umLivery = mix(color(0x0f2f6b), color(0x1b3f82), upperHalf);
   umLivery = mix(umLivery, color(0xffcb05), band(p.y.sub(0.58), 0.12, invY).mul(max(side, rear)));
-  const livery = mix(mix(rideLivery, umLivery, isUM), color(0x181c22), skirt).mul(shadeY);
+  let muniLivery = mix(color(0xf4f4f2), color(0xd8d8d6), upperHalf);
+  muniLivery = mix(muniLivery, color(0xc41230), band(p.y.sub(0.72), 0.34, invY).mul(max(side, rear)));
+  const livery = mix(mix(mix(rideLivery, umLivery, isUM), muniLivery, isMuni), color(0x181c22), skirt).mul(shadeY);
 
   const wheelchairBadge = boxMask(p.z.sub(5.52), p.y.sub(0.98), 0.065, 0.075, invZ, invY).mul(doorSide);
   const rearPlateEdge = boxEdge(p.x, p.y.sub(0.76), 0.155, 0.07, invX, invY);

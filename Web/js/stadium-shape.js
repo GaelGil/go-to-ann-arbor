@@ -1,4 +1,7 @@
 import { STADIUM } from './stadium-geodata.js';
+import { worldHas } from './world-pack.js';
+
+const ENABLED = worldHas('ann-arbor-landmarks');
 
 // Michigan Stadium's bowl, shared by terrain.js (which digs the ground out under it) and landmarks.js (which builds its
 // stands): the real field wall and outer wall from OpenStreetMap (stadium-geodata.js), and along every ray from the
@@ -25,6 +28,7 @@ const rowRise = (SEAT_TOP - WALL_TOP) / STADIUM_ROWS;
 const outer = Math.max(...STADIUM.rOut) - CONCOURSE;
 
 export function stadiumTread(x, z, flight = null) {
+  if (!ENABLED) return null;
   const dx = x - STADIUM.cx, dz = z - STADIUM.cz;
   if (Math.abs(dx) > outer || Math.abs(dz) > outer) return null;
   const k = (Math.floor(Math.atan2(dz, dx) / da) + N) % N;
@@ -74,6 +78,7 @@ function radiiAt(angle) {
 
 // The bowl's surface under (x, z), relative to the ground around, or null outside the outer wall
 function bowlSurface(x, z) {
+  if (!ENABLED) return null;
   const dx = x - STADIUM.cx, dz = z - STADIUM.cz, r = Math.hypot(dx, dz);
   const [rIn, rOut] = radiiAt(Math.atan2(dz, dx));
   if (r >= rOut) return null;
@@ -101,6 +106,7 @@ function wallTopAt(angle) {
 // What a car drives on inside the outer wall (relative to the ground around), or null outside it: the field, its
 // padded wall, the stands as one slope down their rows, the top row easing up to the walkway, and the parapet
 function carSurface(x, z) {
+  if (!ENABLED) return null;
   const dx = x - STADIUM.cx, dz = z - STADIUM.cz, r = Math.hypot(dx, dz);
   const angle = Math.atan2(dz, dx), [rIn, rOut] = radiiAt(angle);
   if (r >= rOut) return null;
@@ -119,6 +125,7 @@ function carSurface(x, z) {
 
 // Whether (x, z) is on that ramp: the stands and their run down to the field (where a car climbs the full slope)
 function onStands(x, z) {
+  if (!ENABLED) return false;
   const dx = x - STADIUM.cx, dz = z - STADIUM.cz, r = Math.hypot(dx, dz);
   const [rIn, rOut] = radiiAt(Math.atan2(dz, dx));
   return r > rIn - 4 && r < rOut - CONCOURSE - 1;

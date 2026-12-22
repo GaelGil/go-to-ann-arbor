@@ -8,9 +8,9 @@ import { stopIndex, linesAt } from './stop-routes.js';
 import { nativeFeed, decodeVehiclePositions, toWorld } from './live-feeds.js';
 import { ACTIVE_WORLD } from './world-pack.js';
 
-// Lamp: TheRide, Ann Arbor's buses, on their real routes and timetable. data/theride.json.gz (build-theride.py, from
-// TheRide's GTFS feed) holds the routes, the stops in the map, each route's path and every trip's times at those stops.
-// Here: which trips are on the road at this moment in Ann Arbor (its own clock and calendar), each route's path as a
+// Road transit from the active world's GTFS feeds, on real routes and timetables. Each packed feed holds routes, stops
+// in the map, paths and every trip's times. Here: which trips are on the road at this moment in the world's local time,
+// each route's path as a
 // run of the traffic's road edges (matched to the path once, as a bus first needs it), where on it the timetable puts
 // a bus now, and the stop signs along the curbs. traffic.js drives the buses.
 
@@ -27,7 +27,26 @@ function localTime(ms) {
   return { date: `${p.year}${p.month}${p.day}`, weekday: WEEKDAYS.indexOf(p.weekday), sec: +p.hour * 3600 + +p.minute * 60 + +p.second };
 }
 
-async function loadTheRide(url = './data/theride.json.gz', name = 'theride') {
+function roadRoutes(data, allowed) {
+  if (!allowed?.length || !data.routes.some((route) => route.length > 3)) return data;
+  const routeMap = new Int32Array(data.routes.length).fill(-1), routes = [];
+  data.routes.forEach((route, i) => {
+    if (!allowed.includes(Number(route[3] ?? 3))) return;
+    routeMap[i] = routes.length;
+    routes.push(route);
+  });
+  const trips = [], tripIds = [];
+  data.trips.forEach((trip, i) => {
+    const route = routeMap[trip[0]];
+    if (route < 0) return;
+    trips.push([route, ...trip.slice(1)]);
+    if (data.tripIds) tripIds.push(data.tripIds[i]);
+  });
+  return { ...data, routes, trips, tripIds };
+}
+
+async function loadTransitFeed(feed) {
+  const { asset: url, id: name } = feed;
   try {
     const packed = await asset(url);
     if (!packed) return null;
@@ -35,7 +54,8 @@ async function loadTheRide(url = './data/theride.json.gz', name = 'theride') {
     const bytes = head[0] === 0x1f && head[1] === 0x8b
       ? await new Response(new Response(packed).body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
       : packed;
-    const data = JSON.parse(new TextDecoder().decode(bytes));
+    const data = roadRoutes(JSON.parse(new TextDecoder().decode(bytes)), feed.routeTypes);
+    data.worldFeed = feed;
     log(`[${name}] ${data.routes.length} routes, ${data.stops.length} stops, ${data.trips.length} trips (feed ${data.feed[0]})`);
     return data;
   } catch (error) {
@@ -43,6 +63,11 @@ async function loadTheRide(url = './data/theride.json.gz', name = 'theride') {
     return null;
   }
 }
+
+const loadTheRide = (url = './data/theride.json.gz', name = 'theride') => loadTransitFeed({
+  id: name, asset: url, routeTypes: [3, 11], vehicleStyle: name === 'umbus' ? 1 : 0,
+  brand: { label: name, city: ACTIVE_WORLD.label }
+});
 
 // ---- Names as people say them ----------------------------------------------------------------------------------------
 // The feeds' stop names and headsigns are written for the agency's own use: "SB Fifth Av + Huron", "TO Pauline + Maple",
@@ -77,6 +102,7 @@ const tripStart = (t) => t[6];
 const tripEnd = (t) => t[t.length - 1];
 
 function createSchedule(data, network) {
+  const feed = data.worldFeed || { id: 'transit', vehicleStyle: 0, brand: { label: 'Transit', city: ACTIVE_WORLD.label } };
   const { edges } = network;
   const drivable = edges.filter((e) => e.moves.length && e.len > 4);
   // the drivable edges by 50 m cell, each in every cell within 10 m of it
@@ -97,7 +123,7 @@ function createSchedule(data, network) {
   // TheRide's feed takes its weekday service off on the third Thursday of November and runs it on Thanksgiving, the
   // fourth, when the buses don't run: a day taken off on the third Thursday with nothing on the fourth is moved there.
   // Nobody takes an ordinary Thursday off, so this only ever corrects that slip.
-  for (const ex of data.exceptions) {
+  for (const ex of feed.id === 'theride' ? data.exceptions : []) {
     const [id, d, type] = ex;
     const day = +d.slice(6, 8);
     if (type !== 2 || d.slice(4, 6) !== '11' || day < 15 || day > 21) continue;
@@ -478,7 +504,7 @@ function createSchedule(data, network) {
   }
   const stopName = (stop) => cleanStopName(data.stops[stop]?.[0] || '');
 
-  return { activeTrips, secondsInto, placeAt, label, applyLive, delayOf, liveStamp, departures, stopName, service, stops: data.stops };
+  return { feed, activeTrips, secondsInto, placeAt, label, applyLive, delayOf, liveStamp, departures, stopName, service, stops: data.stops };
 }
 
 // ---- The stop signs ---------------------------------------------------------------------------------------------------
@@ -651,6 +677,8 @@ function createStopSigns(group) {
       site.signs.push(sign);
       site.lines = linesAt(site.signs);
       site.um = site.lines[0]?.um ?? sched.um;
+      site.brand = site.lines[0]?.brand ?? sched.feed.brand;
+      site.feedId = site.lines[0]?.feedId ?? sched.feed.id;
       site.next = site.signs.length === 1 && service.next != null && service.next !== i
         ? sched.stopName(service.next) : '';
       site.calls = site.lines.reduce((n, l) => n + l.calls, 0);
@@ -683,18 +711,19 @@ function createStopSigns(group) {
   return { add, near, at, get count() { return sites.filter(s => s.placed).length; }, curbs, sites };
 }
 
-// Asks the app around the page for TheRide's live positions and moves the schedule's trips to them; how many buses
-// it placed, or null where there's no live feed (Lamp's preview, or the feed not answering)
-const THERIDE_VEHICLES = 'https://rt.theride.org/gtfsrt/vehicles';
-async function fetchTheRideLive(sched) {
-  const bytes = await nativeFeed(THERIDE_VEHICLES);
+// Asks the app around the page for a configured GTFS-realtime feed and moves the schedule's trips to it.
+async function fetchTransitLive(sched) {
+  if (!sched.feed.liveVehicles) return null;
+  const bytes = await nativeFeed(sched.feed.liveVehicles);
   if (!bytes) return null;
   try {
     return sched.applyLive(decodeVehiclePositions(bytes), Date.now());
   } catch (error) {
-    console.warn('[theride] live positions unreadable:', error);
+    console.warn(`[${sched.feed.id}] live positions unreadable:`, error);
     return null;
   }
 }
 
-export { loadTheRide, createSchedule, createStopSigns, localTime, fetchTheRideLive, cleanStopName, cleanHeadsign };
+const fetchTheRideLive = fetchTransitLive;
+
+export { loadTransitFeed, loadTheRide, createSchedule, createStopSigns, localTime, fetchTransitLive, fetchTheRideLive, cleanStopName, cleanHeadsign };

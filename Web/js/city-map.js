@@ -19,12 +19,17 @@ import { rankSearch, bestRoad, searchPlaces } from './map-search.js';
 import { B2B_NAME, B2B_LINES, B2B_BOUNDS } from './b2b-route.js';
 import { groundHeight } from './terrain.js';
 import { layOutHoles } from './golf.js';
-import { AIRPORT } from './airport-data.js';
+import { AIRPORT as AUTHORED_AIRPORT } from './airport-data.js';
 import { neighborhoods } from './districts.js';
 import { onAirfield } from './airport.js';
 import { TIER } from './device-tier.js';
 import { hot, BUTTON, STICK, TRIGGER, glyph, onInput, log } from '../lamp-game.js';
 import { asset } from './city-asset.js';
+import { worldHas } from './world-pack.js';
+
+const HAS_AIRPORT = worldHas('airport');
+const HAS_B2B = worldHas('b2b');
+const AIRPORT = HAS_AIRPORT ? AUTHORED_AIRPORT : { bounds: [], buildings: [], aprons: [], runways: [], taxiways: [] };
 
 // The city's street addresses (build-address-search.py), loaded the first time a search starts with a house number
 let addressBook = null;
@@ -263,7 +268,7 @@ function mapLayers() {
   }
   // Ann Arbor Municipal Airport: its aprons, runways (the grass one as park) and taxiways
   L.field = new Path2D(); // inside its fence, south of the city's edge: land like the town's
-  addRing(L.field, AIRPORT.bounds);
+  if (HAS_AIRPORT) addRing(L.field, AIRPORT.bounds);
   L.airBuildings = new Path2D();
   for (const b of AIRPORT.buildings) addRing(L.airBuildings, b.ring);
   L.airport = new Path2D();
@@ -2288,21 +2293,23 @@ class CityMapSystem {
     ctx.fillStyle = 'rgba(236, 239, 244, 0.95)';
     ctx.fillText(label, x0 + len + 8, y0 + 3);
     // Lamp: the key to the Border to Border Trail's line, over the scale
-    const ly = y0 - 22;
-    ctx.beginPath();
-    ctx.moveTo(x0, ly);
-    ctx.lineTo(x0 + 22, ly);
-    ctx.strokeStyle = MAP.halo;
-    ctx.lineWidth = 9;
-    ctx.stroke();
-    ctx.strokeStyle = MAP.b2b;
-    ctx.lineWidth = 5;
-    ctx.stroke();
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = MAP.halo;
-    ctx.strokeText(B2B_NAME, x0 + 30, ly + 4);
-    ctx.fillStyle = 'rgba(236, 239, 244, 0.95)';
-    ctx.fillText(B2B_NAME, x0 + 30, ly + 4);
+    if (HAS_B2B) {
+      const ly = y0 - 22;
+      ctx.beginPath();
+      ctx.moveTo(x0, ly);
+      ctx.lineTo(x0 + 22, ly);
+      ctx.strokeStyle = MAP.halo;
+      ctx.lineWidth = 9;
+      ctx.stroke();
+      ctx.strokeStyle = MAP.b2b;
+      ctx.lineWidth = 5;
+      ctx.stroke();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = MAP.halo;
+      ctx.strokeText(B2B_NAME, x0 + 30, ly + 4);
+      ctx.fillStyle = 'rgba(236, 239, 244, 0.95)';
+      ctx.fillText(B2B_NAME, x0 + 30, ly + 4);
+    }
   }
 }
 

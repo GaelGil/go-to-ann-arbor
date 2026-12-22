@@ -65,9 +65,9 @@ export function linesAt(signs) {
   const all = new Map();
   for (const { sched, service } of signs) {
     for (const line of service.routes) {
-      const id = +sched.um + '/' + line.short;
+      const id = `${sched.feed.id}/${line.short}`;
       let l = all.get(id);
-      if (!l) all.set(id, l = { ...line, calls: 0, destinations: [], um: sched.um });
+      if (!l) all.set(id, l = { ...line, calls: 0, destinations: [], feedId: sched.feed.id, brand: sched.feed.brand, um: sched.um });
       l.calls += line.calls;
       for (const head of line.destinations) if (!l.destinations.includes(head)) l.destinations.push(head);
     }
@@ -75,13 +75,13 @@ export function linesAt(signs) {
   const lines = [...all.values()].sort((a, b) => b.calls - a.calls || a.short.localeCompare(b.short));
   // The U's 999xx entries are special trips (training, charters,
   // testing) rather than regular public routes.
-  return lines.filter(l => (!l.um || !l.short.startsWith('999')) && (l.calls || !lines[0].calls));
+  return lines.filter(l => (l.feedId !== 'umbus' || !l.short.startsWith('999')) && (l.calls || !lines[0].calls));
 }
 
 export function nextBuses(signs, ms, max = 2) {
   const out = [], seen = new Set();
   for (const { sched, stop } of signs) {
-    for (const d of sched.departures(stop, ms, max)) out.push({ ...d, um: sched.um });
+    for (const d of sched.departures(stop, ms, max)) out.push({ ...d, feedId: sched.feed.id, brand: sched.feed.brand, um: sched.um });
   }
   return out.sort((a, b) => a.secs - b.secs).filter(d => {
     const k = d.short + '|' + d.headsign;

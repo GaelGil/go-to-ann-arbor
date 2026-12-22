@@ -15,6 +15,7 @@ import { hot, log, random, sound } from '../lamp-game.js';
 import { drawOver, groundHeight } from './terrain.js';
 import { blockAt, TOWN_BOUNDS } from './city-config.js';
 import { TIER, XBOX } from './device-tier.js';
+import { worldHas } from './world-pack.js';
 
 const G = 9.81;
 const DAMP = 0.12;          // 1/s: the air on a steel ring and its cord
@@ -129,8 +130,9 @@ export class HookGame {
     this.soundOn = soundOn;
     this.onChange = onChange;
     this.on = null;
-    this.sounds = makeSounds();
     this.colliders = [];
+    if (!worldHas('hook-game')) return;
+    this.sounds = makeSounds();
     if (!this.layOut()) return;
     this.build();
     this.tune();
