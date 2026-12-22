@@ -1,8 +1,10 @@
 {
   "counts": {
     "buildings": 169866,
-    "canopySites": 57645,
-    "streetTrees": 131670
+    "canopySites": 239269,
+    "lawnPolygons": 8146,
+    "streetTrees": 131670,
+    "yardTiles": 539
   },
   "sources": {
     "3dep-mainland-fixed-bounds-2049.tif": "15efc02c65d216d219f6f80a73fdf69a909b01bb60dd83c2cd211813b1367a6a",

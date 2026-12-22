@@ -22,6 +22,9 @@ const seasonDay = () => dayOfYear(askedYMD || worldDate());
 // The date itself, 'YYYY-MM-DD', and the hour there (a date asked for has none)
 const seasonDate = () => askedYMD || worldDate();
 const seasonHour = () => askedYMD ? null : +new Date().toLocaleTimeString('en-GB', { timeZone: ACTIVE_WORLD.timeZone, hour: '2-digit', hourCycle: 'h23' }).slice(0, 2);
+const hasWinterDormancy = (world = ACTIVE_WORLD) => world.winterDormancy;
+const lawnDormancy = (day, world = ACTIVE_WORLD) => !hasWinterDormancy(world) ? 0
+  : day >= 200 ? Math.min(1, Math.max(0, (day - 318) / 22)) : Math.min(1, Math.max(0, (108 - day) / 34));
 
 let current = seasonDay();
 const listeners = [];
@@ -39,4 +42,4 @@ function refreshSeason() {
   return true;
 }
 
-export { onSeason, refreshSeason, seasonDay, seasonDate, seasonHour, dayOfYear };
+export { onSeason, refreshSeason, seasonDay, seasonDate, seasonHour, dayOfYear, hasWinterDormancy, lawnDormancy };

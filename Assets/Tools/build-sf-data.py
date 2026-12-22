@@ -4,6 +4,7 @@ import argparse, gzip, hashlib, json, math, os, re, struct, subprocess, sys, url
 from pathlib import Path
 
 import numpy as np
+import shapely
 from PIL import Image
 from shapely.geometry import MultiPolygon, Point, Polygon, shape
 from shapely.geometry.polygon import orient
@@ -189,10 +190,39 @@ def build_trees(manifest, cache, output, project, land, refresh, source_files):
     for x,z in ordered: sint(xs,x-px); sint(zs,z-pz); px,pz=x,z
     payload=struct.pack('<III',0x3254594e,len(ordered),len(xs))+xs+zs+bytes(trees[p][0] for p in ordered)+bytes(trees[p][1] for p in ordered)
     stable_gzip(output/'tree-geodata.bin.gz',payload); print(f'DataSF street trees: {len(ordered)}')
-    return len(ordered), set((round(x/8),round(z/8)) for x,z in ordered)
+    return len(ordered), [(x/2,z/2) for x,z in ordered]
 
-def build_canopy(manifest, cache, output, project, land, street_cells, refresh, source_files):
-    boundary=prep(land); points={}; minimum=float(manifest.get('canopyMinAcres',.005))
+def flat_polygon(rings):
+    clean=[]
+    for ring in rings:
+        points=[(ring[i],ring[i+1]) for i in range(0,len(ring)-1,2)]
+        if len(points)>=3: clean.append(points)
+    if not clean: return []
+    try: geom=Polygon(clean[0],clean[1:])
+    except Exception: return []
+    if not geom.is_valid: geom=shapely.make_valid(geom)
+    return [part for part in polygon_parts(geom) if not part.is_empty and part.area>=4]
+
+def park_polygons(geo):
+    out=[]
+    for park in geo.get('parks',[]):
+        for rings in park.get('rings',[]):
+            out.extend((polygon,park.get('cat')) for polygon in flat_polygon(rings if rings and isinstance(rings[0],list) else [rings]))
+    return out
+
+def hash_fraction(ix,iz,salt):
+    value=(ix.astype(np.int64)*73856093 ^ iz.astype(np.int64)*19349663 ^ salt) & 0xffffffff
+    value=((value ^ (value>>16))*0x45d9f3b) & 0xffffffff
+    value=((value ^ (value>>16))*0x45d9f3b) & 0xffffffff
+    return (value ^ (value>>16))/4294967296
+
+def within(polygons, points):
+    if not polygons or not len(points): return np.empty(0,dtype=np.int64)
+    hits=shapely.STRtree(polygons).query(points,predicate='within')
+    return np.unique(hits[0]) if hits.size else np.empty(0,dtype=np.int64)
+
+def build_canopy(manifest, cache, output, project, land, geo, street_trees, refresh, source_files):
+    canopy=[]; minimum=float(manifest.get('canopyMinAcres',.005))
     where=f'acres >= {minimum}'
     for path, features in pages(manifest['sources']['canopy'],cache,'canopy',None,':id',where,refresh):
         source_files.append(path)
@@ -200,13 +230,49 @@ def build_canopy(manifest, cache, output, project, land, street_cells, refresh, 
             try: geom=project(shape(feature['geometry'])).intersection(land)
             except Exception: continue
             for polygon in polygon_parts(geom):
-                if polygon.area < 20: continue
-                point=polygon.representative_point(); cell=(round(point.x/4),round(point.y/4))
-                if (round(point.x/8),round(point.y/8)) not in street_cells: points[cell]=(round(point.x,2),round(point.y,2),1)
-    values=[value for _,value in sorted(points.items())]; payload=b'WDS1'+struct.pack('<I',len(values))
-    payload += b''.join(struct.pack('<ff',x,z) for x,z,_ in values)+bytes(kind for _,_,kind in values)
-    stable_gzip(output/'data/woods.bin.gz',payload); print(f'DataSF broad-canopy sites: {len(values)}')
-    return len(values)
+                if polygon.area>=20: canopy.append(polygon)
+
+    # Fill each mapped crown patch on one city-wide lattice. Coordinate-derived jitter keeps the result natural and
+    # reproducible even when DataSF changes page or feature order.
+    spacing=7.5; candidates={}
+    for polygon in canopy:
+        x0,z0,x1,z1=polygon.bounds
+        ix=np.arange(math.floor(x0/spacing),math.floor(x1/spacing)+1,dtype=np.int64)
+        iz=np.arange(math.floor(z0/spacing),math.floor(z1/spacing)+1,dtype=np.int64)
+        gx,gz=np.meshgrid(ix,iz); gx=gx.ravel(); gz=gz.ravel()
+        x=gx*spacing+(hash_fraction(gx,gz,0x51f15e)-.5)*spacing*.85
+        z=gz*spacing+(hash_fraction(gx,gz,0x9e3779)-.5)*spacing*.85
+        inside=shapely.contains_xy(polygon,x,z); added=0
+        for px,pz in zip(x[inside],z[inside]):
+            key=(round(px*2),round(pz*2)); candidates.setdefault(key,(round(px,2),round(pz,2))); added+=1
+        if not added:
+            point=polygon.representative_point(); key=(round(point.x*2),round(point.y*2))
+            candidates.setdefault(key,(round(point.x,2),round(point.y,2)))
+
+    parks=park_polygons(geo)
+    ground=[polygon for rings in geo.get('lawns',[]) for polygon in flat_polygon(rings)]+[polygon for polygon,_ in parks]
+    ordered=[value for _,value in sorted(candidates.items())]
+    points=shapely.points([p[0] for p in ordered],[p[1] for p in ordered])
+    on_ground=np.zeros(len(ordered),dtype=bool); on_ground[within(ground,points)]=True
+
+    # The inventory tree already represents this crown. Use metre coordinates on both sides of the lookup; the old
+    # code mixed half-metre and metre cells and therefore failed to remove many duplicates.
+    street_cells={}
+    for x,z in street_trees: street_cells.setdefault((math.floor(x/4),math.floor(z/4)),[]).append((x,z))
+    def clear_of_street(x,z):
+        cx,cz=math.floor(x/4),math.floor(z/4)
+        return all((sx-x)**2+(sz-z)**2>=16 for dx in (-1,0,1) for dz in (-1,0,1) for sx,sz in street_cells.get((cx+dx,cz+dz),()))
+    keep=np.array([ok and clear_of_street(*point) for ok,point in zip(on_ground,ordered)])
+    ordered=[point for point,ok in zip(ordered,keep) if ok]
+    points=shapely.points([p[0] for p in ordered],[p[1] for p in ordered])
+
+    kinds=np.full(len(ordered),2,dtype=np.uint8)
+    kinds[within([polygon for polygon,_ in parks],points)]=1
+    kinds[within([polygon for polygon,cat in parks if cat=='wood'],points)]=0
+    payload=b'WDS1'+struct.pack('<I',len(ordered))
+    payload += b''.join(struct.pack('<ff',x,z) for x,z in ordered)+kinds.tobytes()
+    stable_gzip(output/'data/woods.bin.gz',payload); print(f'DataSF broad-canopy sites: {len(ordered)} from {len(canopy)} patches')
+    return len(ordered)
 
 def flat_inside(flat, boundary, start=0):
     return any(boundary.covers(Point(flat[i],flat[i+1])) for i in range(start,len(flat)-1,2))
@@ -265,7 +331,6 @@ def build_ground(manifest, cache, output, geo, land, project, kx, ky, refresh, s
 
 def neutral_files(output):
     data=output/'data'; (data/'yards').mkdir(parents=True,exist_ok=True)
-    (data/'yards/index.json').write_text('{"version":"sf-1","tiles":{}}\n')
     stable_gzip(data/'curb-cuts.bin.gz',b'CUT1'+struct.pack('<I',0))
     defaults={'neighborhoods.json':[], 'building-looks.json':{'v':1,'houses':[],'shops':[]}, 'shop-types.json':{'types':[],'list':[]}, 'speed-humps.json':{'streets':{}}, 'ped-beacons.json':{'beacons':[]}, 'potholes.json':{'potholes':[]}, 'collection-days.json':{'zones':{}}, 'wolverine.json':None}
     for name,value in defaults.items(): (data/name).write_text(json.dumps(value,separators=(',',':'))+'\n')
@@ -280,13 +345,15 @@ def main():
     parser=argparse.ArgumentParser(); parser.add_argument('--manifest',required=True); parser.add_argument('--output',required=True); parser.add_argument('--cache',required=True); parser.add_argument('--refresh',action='store_true'); parser.add_argument('--skip-terrain',action='store_true')
     args=parser.parse_args(); manifest=json.loads(Path(args.manifest).read_text()); output=Path(args.output); cache=Path(args.cache); source_files=[]
     project,kx,ky=projector(manifest['frame']['lat0'],manifest['frame']['lon0']); raw_land,boundary_file=mainland(manifest,cache,args.refresh); source_files.append(boundary_file); land=project(raw_land)
-    geo=update_geodata(output/'city-geodata.js',land); buildings=build_buildings(manifest,cache,output,project,land,args.refresh,source_files); trees,cells=build_trees(manifest,cache,output,project,land,args.refresh,source_files); canopy=build_canopy(manifest,cache,output,project,land,cells,args.refresh,source_files)
+    geo=update_geodata(output/'city-geodata.js',land); buildings=build_buildings(manifest,cache,output,project,land,args.refresh,source_files); trees,street_trees=build_trees(manifest,cache,output,project,land,args.refresh,source_files); canopy=build_canopy(manifest,cache,output,project,land,geo,street_trees,args.refresh,source_files)
     neutral_files(output)
     if not args.skip_terrain:
         try: build_ground(manifest,cache,output,geo,land,project,kx,ky,args.refresh,source_files)
         except Exception as error: print(f'Warning: USGS fine terrain unavailable ({error}); the 10 m baseline remains usable',file=sys.stderr)
     gtfs=fetch(manifest['sources']['gtfs'],cache/'muni-gtfs.zip',args.refresh); source_files.append(gtfs)
     subprocess.run([sys.executable,str(Path(__file__).with_name('build-gtfs.py')),'--src',str(gtfs),'--output',str(output/'data/muni.json.gz'),'--lat0',str(manifest['frame']['lat0']),'--lon0',str(manifest['frame']['lon0']),'--bbox',','.join(map(str,manifest['frame']['bbox'])),'--route-types',','.join(map(str,manifest['transit']['routeTypes'])),'--boundary',str(boundary_file)],check=True)
-    record={'world':manifest['id'],'counts':{'buildings':buildings,'streetTrees':trees,'canopySites':canopy},'sources':{path.name:checksum(path) for path in source_files}}
+    subprocess.run([sys.executable,str(Path(__file__).with_name('split-geodata.py')),'--js',str(output/'city-geodata.js'),'--data',str(output/'data'),'--yards-only'],check=True)
+    yard_index=json.loads((output/'data/yards/index.json').read_text())
+    record={'world':manifest['id'],'counts':{'buildings':buildings,'streetTrees':trees,'canopySites':canopy,'lawnPolygons':len(geo.get('lawns',[])),'yardTiles':len(yard_index['tiles'])},'sources':{path.name:checksum(path) for path in source_files}}
     (output/'world-build.json').write_text(json.dumps(record,indent=2,sort_keys=True)+'\n')
 if __name__=='__main__': main()

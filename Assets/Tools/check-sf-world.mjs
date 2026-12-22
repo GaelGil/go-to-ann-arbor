@@ -6,11 +6,16 @@ import { gunzipSync } from 'node:zlib';
 globalThis.location = { search: '?world=san-francisco' };
 
 const worldRoot = new URL('../../Web/worlds/san-francisco/', import.meta.url);
-const { ACTIVE_WORLD, worldAsset, worldHas } = await import('../../Web/js/world-pack.js');
+const { ACTIVE_WORLD, WORLD_PACKS, worldAsset, worldHas } = await import('../../Web/js/world-pack.js');
 const { GEO } = await import('../../Web/js/world-geodata.js');
 const { LANDMARKS, TELEPORT_LOCATIONS } = await import('../../Web/js/city-config.js');
+const { dayOfYear, hasWinterDormancy, lawnDormancy } = await import('../../Web/js/seasons.js');
 
 assert.equal(ACTIVE_WORLD.id, 'san-francisco');
+assert.equal(hasWinterDormancy(WORLD_PACKS['san-francisco']), false);
+assert.equal(hasWinterDormancy(WORLD_PACKS['ann-arbor']), true);
+assert.equal(lawnDormancy(dayOfYear('2026-12-21'), WORLD_PACKS['san-francisco']), 0);
+assert(lawnDormancy(dayOfYear('2026-12-21'), WORLD_PACKS['ann-arbor']) > .9);
 assert.equal(worldAsset('js/city-geodata.js'), 'worlds/san-francisco/js/city-geodata.js');
 assert.equal(worldHas('ann-arbor-landmarks'), false);
 for (const feature of ['boat-livery', 'country-outskirts', 'fishing', 'hook-game', 'local-laws', 'local-radio']) assert.equal(worldHas(feature), false);
@@ -25,6 +30,14 @@ assert(GEO.edge.length > 1_000);
 const edgeX = GEO.edge.filter((_, index) => index % 2 === 0);
 const edgeZ = GEO.edge.filter((_, index) => index % 2 === 1);
 assert(Math.max(...edgeX) - Math.min(...edgeX) < 20_000);
+const insideMainland = ([, x, z]) => {
+  let inside = false;
+  for (let i = 0, j = GEO.edge.length - 2; i < GEO.edge.length; j = i, i += 2) {
+    const xi = GEO.edge[i], zi = GEO.edge[i + 1], xj = GEO.edge[j], zj = GEO.edge[j + 1];
+    if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) inside = !inside;
+  }
+  return inside;
+};
 assert(LANDMARKS.some(({ id }) => id === 'transamerica-pyramid'));
 assert(!LANDMARKS.some(({ name }) => /Michigan|Ann Arbor|Wolverine/i.test(name)));
 assert(Object.hasOwn(TELEPORT_LOCATIONS, 'ferry-building'));
@@ -45,6 +58,7 @@ const required = [
   'data/river.bin.gz',
   'data/woods.bin.gz',
   'data/curb-cuts.bin.gz',
+  'data/yards/index.json',
   'data/muni.json.gz',
   'world-build.json'
 ];
@@ -63,6 +77,82 @@ for (const [path, magic] of Object.entries({
   'data/curb-cuts.bin.gz': 'CUT1'
 })) {
   assert.equal(gunzipSync(readFileSync(new URL(path, worldRoot))).subarray(0, 4).toString(), magic, `${path} has the wrong format`);
+}
+
+const yardIndex = JSON.parse(readFileSync(new URL('data/yards/index.json', worldRoot), 'utf8'));
+const yardTiles = Object.keys(yardIndex.tiles || {});
+assert(yardTiles.length > 100, 'SF lawn tiles were not generated');
+const lawnIds = new Set();
+for (const key of yardTiles) {
+  const path = `data/yards/${key.replace(',', '_')}.bin.gz`;
+  assert(existsSync(new URL(path, worldRoot)), `Missing yard tile: ${path}`);
+  const bytes = gunzipSync(readFileSync(new URL(path, worldRoot)));
+  assert.equal(bytes.subarray(0, 4).toString(), 'YRD1', `${path} has the wrong format`);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), count = view.getUint32(4, true);
+  for (let i = 0; i < count; i++) if (view.getUint32(16 + count * 4 + i * 4, true) === 1) lawnIds.add(view.getUint32(16 + i * 4, true));
+}
+assert(lawnIds.size > 8_000, 'SF yard tiles contain no meaningful lawn layer');
+
+const woods = gunzipSync(readFileSync(new URL('data/woods.bin.gz', worldRoot)));
+const woodsView = new DataView(woods.buffer, woods.byteOffset, woods.byteLength);
+const woodCount = woodsView.getUint32(4, true), woodXZ = new Float32Array(woods.buffer, woods.byteOffset + 8, woodCount * 2);
+const woodKinds = new Uint8Array(woods.buffer, woods.byteOffset + 8 + woodCount * 8, woodCount);
+assert(woodCount > 200_000 && woodCount < 400_000, `SF canopy density is implausible: ${woodCount}`);
+assert(woodKinds.every((kind) => kind <= 2), 'SF canopy contains an unknown woodland kind');
+for (let i = 0; i < woodCount; i += 97) assert(insideMainland([null, woodXZ[i * 2], woodXZ[i * 2 + 1]]), 'SF canopy escaped the mainland boundary');
+const ringContains = (ring, x, z) => {
+  let inside = false;
+  for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) {
+    if ((ring[i + 1] > z) !== (ring[j + 1] > z) && x < (ring[j] - ring[i]) * (z - ring[i + 1]) / (ring[j + 1] - ring[i + 1]) + ring[i]) inside = !inside;
+  }
+  return inside;
+};
+const parkCanopy = (name) => {
+  const park = GEO.parks.find((item) => item.name === name);
+  assert(park, `Missing SF park: ${name}`);
+  const boxes = park.rings.map((item) => Array.isArray(item[0]) ? item[0] : item).map((ring) => ({
+    ring, x0: Math.min(...ring.filter((_, i) => !(i & 1))), x1: Math.max(...ring.filter((_, i) => !(i & 1))),
+    z0: Math.min(...ring.filter((_, i) => i & 1)), z1: Math.max(...ring.filter((_, i) => i & 1))
+  }));
+  let count = 0;
+  for (let i = 0; i < woodCount; i++) {
+    const x = woodXZ[i * 2], z = woodXZ[i * 2 + 1];
+    if (boxes.some((box) => x >= box.x0 && x <= box.x1 && z >= box.z0 && z <= box.z1 && ringContains(box.ring, x, z))) count++;
+  }
+  return count;
+};
+assert(parkCanopy('Golden Gate Park') > 20_000, 'Golden Gate Park canopy is too sparse');
+assert(parkCanopy('Presidio of San Francisco') > 20_000, 'Presidio canopy is too sparse');
+assert(parkCanopy('Buena Vista Park') > 1_000, 'Buena Vista Park canopy is too sparse');
+
+const street = gunzipSync(readFileSync(new URL('js/tree-geodata.bin.gz', worldRoot)));
+assert.equal(street.subarray(0, 4).toString(), 'NYT2');
+const streetView = new DataView(street.buffer, street.byteOffset, street.byteLength);
+const streetCount = streetView.getUint32(4, true), streetXLength = streetView.getUint32(8, true);
+const deltas = (bytes, count) => {
+  const values = new Float32Array(count); let at = 0, position = 0;
+  for (let i = 0; i < count; i++) {
+    let encoded = 0, place = 1, byte;
+    do { byte = bytes[at++]; encoded += (byte & 127) * place; place *= 128; } while (byte & 128);
+    position += encoded & 1 ? -(encoded + 1) / 2 : encoded / 2;
+    values[i] = position / 2;
+  }
+  return { values, used: at };
+};
+const streetX = deltas(street.subarray(12, 12 + streetXLength), streetCount).values;
+const streetZ = deltas(street.subarray(12 + streetXLength), streetCount).values;
+const streetCells = new Map(), cellKey = (x, z) => x * 100000 + z;
+for (let i = 0; i < streetCount; i++) {
+  const key = cellKey(Math.floor(streetX[i] / 4), Math.floor(streetZ[i] / 4));
+  if (!streetCells.has(key)) streetCells.set(key, []);
+  streetCells.get(key).push(streetX[i], streetZ[i]);
+}
+for (let i = 0; i < woodCount; i++) {
+  const x = woodXZ[i * 2], z = woodXZ[i * 2 + 1], cx = Math.floor(x / 4), cz = Math.floor(z / 4);
+  for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+    const nearby = streetCells.get(cellKey(cx + dx, cz + dz)) || [];
+    for (let j = 0; j < nearby.length; j += 2) assert((nearby[j] - x) ** 2 + (nearby[j + 1] - z) ** 2 >= 16, 'Canopy fill duplicates a DataSF street tree');
+  }
 }
 
 const ground = gunzipSync(readFileSync(new URL('data/ground.bin.gz', worldRoot)));
@@ -93,7 +183,9 @@ const build = JSON.parse(readFileSync(new URL('world-build.json', worldRoot), 'u
 assert.equal(build.world, 'san-francisco');
 assert(build.counts.buildings > 160_000);
 assert(build.counts.streetTrees > 120_000);
-assert(build.counts.canopySites > 50_000);
+assert.equal(build.counts.canopySites, woodCount);
+assert.equal(build.counts.lawnPolygons, lawnIds.size);
+assert.equal(build.counts.yardTiles, yardTiles.length);
 assert(Object.values(build.sources).every((hash) => /^[a-f0-9]{64}$/.test(hash)));
 
 const muni = JSON.parse(gunzipSync(readFileSync(new URL('data/muni.json.gz', worldRoot))));
@@ -101,14 +193,6 @@ assert(muni.routes.length > 40);
 assert(muni.stops.length > 2_500);
 assert(muni.trips.length > 20_000);
 assert(muni.routes.every((route) => /^#[a-f0-9]{6}$/i.test(route[2])));
-const insideMainland = ([, x, z]) => {
-  let inside = false;
-  for (let i = 0, j = GEO.edge.length - 2; i < GEO.edge.length; j = i, i += 2) {
-    const xi = GEO.edge[i], zi = GEO.edge[i + 1], xj = GEO.edge[j], zj = GEO.edge[j + 1];
-    if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) inside = !inside;
-  }
-  return inside;
-};
 assert(muni.stops.every(insideMainland));
 
 console.log('San Francisco world data, layout, mainland boundary and Muni contract OK');

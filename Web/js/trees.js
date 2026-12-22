@@ -7,7 +7,7 @@ import * as THREE from 'three/webgpu';
 import { uniform } from 'three/tsl';
 import { multiRangeInstanced } from './multi-range.js';
 import { createTreeMaterial, cityUniforms } from './tsl-materials.js';
-import { onSeason } from './seasons.js';
+import { hasWinterDormancy, onSeason } from './seasons.js';
 import { festive, lightStringMaterial, LightStrings, windRound } from './holidays.js';
 import { groundHeight } from './terrain.js';
 import { polygonBoxOverlaps } from './building-collision.js';
@@ -599,7 +599,7 @@ const SPECIES = [
 SPECIES[0].fall = [0xa8862e, 0x8f7a2c, 0x5c6c28];
 SPECIES[1].fall = [0xd9b42a, 0xe6c63a, 0xb8a02a];
 
-// The season by Ann Arbor's date (seasons.js gives the day of the year, 0 on January 1, and again on each new day while
+// A winter-dormant world's season (seasons.js gives the day of the year, 0 on January 1, and again each new day while
 // it's played). Fall: each species starts turning on its own day (maples first, oaks last), each tree a little before
 // or after the others, reaching full color about two weeks on; a month after that its leaves are going brown, and over
 // the two weeks after that they come down, leaf by leaf, until it stands bare (its limbs and branches are modeled, its
@@ -610,6 +610,7 @@ SPECIES[1].fall = [0xd9b42a, 0xe6c63a, 0xb8a02a];
 // The leaves on a tree are the material's (cityUniforms.uTreeLeaves, set here per species); a tree's color is its
 // instance's tint, baked as it's planted and again on a new day.
 let DAY = 0;
+const WINTER_DORMANCY = hasWinterDormancy();
 const TURNS = { plane: 288, locust: 280, elm: 284, maple: 272, oak: 292, flowering: 278 };
 // days after a species starts turning that its last leaves are down (locusts' small leaflets go first)
 const DROPS = { plane: 50, locust: 28, elm: 42, maple: 44, oak: 62, flowering: 42 };
@@ -630,6 +631,7 @@ const clamp01 = (v) => Math.min(1, Math.max(0, v));
 // green, 1 full fall color), gone brown after (0 to 1), how fresh its new leaves still are (1 just out, 0 summer's),
 // and how much in flower
 function seasonOf(name, r) {
+  if (!WINTER_DORMANCY) return { turned: 0, browned: 0, fresh: 0, bloom: 0 };
   const start = TURNS[name];
   if (start == null) return { turned: 0, browned: 0, fresh: 0, bloom: 0 };
   if (DAY < 200) {
@@ -645,6 +647,7 @@ function seasonOf(name, r) {
 // The leaves on a species' trees today, as cityUniforms.uTreeLeaves takes them: a tree of random fraction r has
 // max(z, clamp(x + y r, 0, 1)) of them, in step with seasonOf
 function leavesOf(name, out) {
+  if (!WINTER_DORMANCY) return out.set(1, 0, 1, 0);
   const start = TURNS[name];
   if (start == null) return out.set(1, 0, 1, 0);
   const keep = KEEPS[name] || 0;
@@ -673,6 +676,7 @@ function seasonTint(sp, r1, r2, r3, out) {
 // raked up (or snowed over) through the first half of December. Spring's leaves don't fall.
 let fallingNow = 0;
 function fallOfLeaves(leaves) {
+  if (!WINTER_DORMANCY) return [0, 0];
   let falling = 0, down = 0, n = 0;
   SPECIES.forEach((sp, s) => {
     if (TURNS[sp.name] == null) return;

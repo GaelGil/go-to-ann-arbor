@@ -91,7 +91,7 @@ import { groundHeightNode, pullToCamera } from './terrain.js';
 import { ROAD_LAYER_PULL } from './ground-lifts.js';
 import { ARGO, CASCADE_WAVES } from './cascades.js';
 import { hot } from '../lamp-game.js';
-import { onSeason } from './seasons.js';
+import { lawnDormancy, onSeason } from './seasons.js';
 import { TIER, richLights } from './device-tier.js';
 import { markWetPaving } from './wet-reflections.js';
 import { barkTexture } from './bark.js';
@@ -218,9 +218,9 @@ function bakeWoodsFloor(centres) {
   map.needsUpdate = true;
 }
 
-// lawns go dormant through the second half of November, stay straw until mid March and green up by mid April
+// In a winter-dormant world, lawns fade through late November, stay straw until mid March and green up by mid April.
 onSeason((day) => {
-  cityUniforms.uLawnDormant.value = day >= 200 ? Math.min(1, Math.max(0, (day - 318) / 22)) : Math.min(1, Math.max(0, (108 - day) / 34));
+  cityUniforms.uLawnDormant.value = lawnDormancy(day);
 });
 
 // Fast deterministic 2D -> 1D hash in TSL
