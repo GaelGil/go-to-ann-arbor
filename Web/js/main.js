@@ -219,7 +219,7 @@ async function initApp() {
   // Lamp: a start with the renderer kept (see the top of this file) shows no loading screen and doesn't wait for it
   let warmStart = false;
   let paintedAt = -Infinity;
-  const LAST_STAGE = 'Preparing shadows and the first frame...';
+  const LAST_STAGE = 'Preparing the first frame...';
   async function showLoadingStage(message) {
     if (loadingStatus) loadingStatus.textContent = message;
     if (loadingTrack) loadingTrack.classList.add('is-indeterminate');
@@ -248,9 +248,8 @@ async function initApp() {
 
   // 1. Initialize Three.js WebGPURenderer with 32-bit float reversedDepthBuffer
   // Lamp: what a Mac draws. WebKit compiles the WebGPU path's shaders for 20-50 s before the first frame, and the
-  // WebGL 2 one in a few, so it draws with WebGL 2. On the full setting the street, shop and car lights light what's
-  // near them (device-tier.js richLights); the screen-wide reflection pass stays off (the water traces its own).
-  // On a phone or tablet (device-tier.js) it draws without shadows or the glow, smaller, and builds less of the city.
+  // WebGL 2 one in a few, so it draws with WebGL 2. Every tier uses the low-effects path: no sun-shadow cascades,
+  // bloom, AO, clustered lights or traced reflections. Phones additionally draw smaller and build less of the city.
   const QUALITY = {
     tier: TIER.name,
     phone: TIER.name === 'phone',
@@ -1696,8 +1695,8 @@ async function initApp() {
     });
   }
 
-  // 5. TSL RenderPipeline with Half-Res Screen Space Reflections (SSRNode), Bloom & Filmic Toning
-  //    Fade out distant and matte surfaces so SSR spends its rays on visible glossy reflections.
+  // 5. TSL render pipeline with upscaling and filmic color grading. The dormant SSR branch remains available for a
+  // future profile, but the shared low-effects profile takes the direct scene path below.
   await showLoadingStage('Setting up visual effects, map and interface...');
   let renderPipeline, scenePass, colorGrade, ssrPass = null, sceneMRT = null, aoPass = null;
   // the city drawn at RENDER_SCALE of the canvas (stage.js), brought up to it by FSR 1: edge-aware upscaling, then a
@@ -1708,7 +1707,7 @@ async function initApp() {
     scenePass.renderTarget.storeMultisampledColorBuffer = false;
     scenePass.renderTarget.storeMultisampledDepthBuffer = false;
     if (RENDER_SCALE < 1) scenePass.setResolutionScale(RENDER_SCALE);
-    // Ambient occlusion (device-tier.js `ao`: full and light): ground-truth AO at half size from the scene's depth alone
+    // Optional ambient occlusion: ground-truth AO at half size from the scene's depth alone
     // (its normals worked out from the depth, so no second target), 8 samples within 2 m: cars, people, benches and
     // bins sit on the ground and the joins of walls, porches and kerbs darken. Its radius is in metres, so far off it
     // shrinks under a pixel and fades by itself
@@ -2372,7 +2371,7 @@ async function initApp() {
     const chosen = qualityChoice();
     qualityBtn.title = `Quality: ${QUALITY_WORDS[chosen]}`;
     const auto = document.querySelector('#quality-popover [data-quality="auto"] .pop-sub');
-    if (auto && chosen === 'auto') auto.textContent = `Chosen for this computer: ${{ full: 'the full city', light: 'the full look, a nearer city', slow: 'the lighter city' }[TIER.name] || TIER.name} now`;
+    if (auto && chosen === 'auto') auto.textContent = `Chosen for this computer: ${{ full: 'the city built farthest out', light: 'the city built nearer', slow: 'the lighter city' }[TIER.name] || TIER.name} now`;
     document.querySelectorAll('#quality-popover [data-quality]').forEach((btn) => {
       const v = btn.dataset.quality;
       btn.classList.toggle('active', v === chosen);
@@ -3723,7 +3722,7 @@ async function initApp() {
   // sixteen at once stacked that onto the start's peak)
   const COMPILE_POOL = TIER.name === 'phone' ? 1 : 16;
   async function precompileShaders() {
-    await showLoadingStage('Preparing reflections and bloom...');
+    await showLoadingStage('Preparing the render pipeline...');
     // Lamp calls fillWindow when play starts. Before then the canvas can still be 300x150.
     // Build the clustered light grid at the playing resolution now. Growing it on the first
     // frame would replace its bindings and invalidate every scene shader we just prepared.
@@ -4413,7 +4412,7 @@ async function initApp() {
   };
 
   function drawFrame(now, rawDt, mapCovers) {
-    // Render frame via TSL RenderPipeline (SSR + Bloom)
+    // Render the frame through the configured TSL pipeline.
     if (!warmedUp && !warmStart && QUALITY.shadows && !XBOX) {
       // First frame = pipeline warm-up behind the loading screen, for what precompileShaders() can't reach (the shadow
       // map passes): with frustum culling off, every visible material's pipelines compile now instead of stalling the

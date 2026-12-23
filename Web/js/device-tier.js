@@ -1,8 +1,9 @@
 // How much of the city a device is given. The whole city laid on its hills holds about 3 GB, which a Mac with memory to
 // spare holds ('full'), drawing the ground and houses within 1.5 km. A phone or tablet's browser is ended by the system well before that, so there
 // ('phone') only the ground and the houses around the player are built, and filled in as they move (terrain.js,
-// buildings.js: `STREAM`), with the far trees, houses and street details cut, no shadows or glow, a smaller drawing and
-// fewer cars and people. A Mac with 16 GB or less ('light') streams the same way over a wider area and keeps the look.
+// buildings.js: `STREAM`), with the far trees, houses and street details cut, a smaller drawing and fewer cars and
+// people. Every tier uses the same low-effects look: no sun-shadow cascades, bloom, AO or traced local reflections.
+// A Mac with 16 GB or less ('light') streams the same way over a wider area.
 // `?tier=phone`, `?tier=light` or `?tier=full` in the page's address chooses one, to try it.
 import { log, load } from '../lamp-game.js';
 // Lamp writes this beside its runtime in each copy of the game: on the Xbox it names the Xbox's controller
@@ -11,9 +12,9 @@ import device from '../lamp-device.js';
 const TIERS = {
   // the ground and houses within 1.5 km built, the rest as the player comes near: built whole, the city's ground drew
   // ~14M triangles of hills out to the horizon every frame and held a Mac with any GPU near 30 frames a second
-  full: { name: 'full', stream: 1500, warmReach: 1900, shadows: true, bloom: true, ao: true, antialias: true, scale: 1, traffic: 1, people: 1, farCut: 1, outskirts: true },
+  full: { name: 'full', stream: 1500, warmReach: 1900, shadows: false, bloom: false, ao: false, antialias: true, scale: 1, traffic: 1, people: 1, farCut: 1, outskirts: true },
   // the ground and houses within 950 m built, the rest as the player comes near
-  light: { name: 'light', stream: 950, warmReach: 1250, shadows: true, bloom: true, ao: true, antialias: true, scale: 0.85, traffic: 0.75, people: 0.75, farCut: 0.75, outskirts: true },
+  light: { name: 'light', stream: 950, warmReach: 1250, shadows: false, bloom: false, ao: false, antialias: true, scale: 0.85, traffic: 0.75, people: 0.75, farCut: 0.75, outskirts: true },
   // the Xbox's lean city (below), held tighter still: iPhone Safari ends a page at well under 2 GB, and the whole of
   // 1 km built (and the ground cut within 10 cm) came to more than that once the drafted houses and bike routes came in.
   // Within 350 m, let go 80 m beyond that so a drive doesn't keep two neighbourhoods resident at once. The ground
@@ -66,8 +67,8 @@ export function setQualityChoice(v) {
 // The tier in use, chosen as this module loads (before anything that imports it builds the city): read by everything
 // that builds it, at the top of its module too
 export const TIER = { ...TIERS.full };
-// The street, shop and car lights lighting what's near them (clustered lighting) and the water's reflections: on the
-// full setting only, where a Mac has the most to spare (each costs frame time every frame)
+// High-cost clustered lights and traced local reflections remain behind the existing opt-in. The shared low-effects
+// profile leaves AO off, so current tiers do not create them.
 export const richLights = () => TIER.name === 'full' && !!TIER.ao;
 
 // A picture painted at its full size (a sign sheet, a mural), made smaller where memory is short (a phone, the
@@ -99,7 +100,7 @@ export function uploadOnce(tex) {
 async function chooseTier() {
   let name = XBOX ? 'xbox' : TOUCH_DEVICE ? 'phone' : 'light';
   let memory = null;
-  // the app on a Mac knows how much memory it has; a standalone browser defaults to 'light' (full visuals, 1.8 km streaming)
+  // the app on a Mac knows how much memory it has; a standalone browser defaults to 'light' (950 m streaming)
   if (!TOUCH_DEVICE && !XBOX && window.LampNative?.available) {
     memory = await window.LampNative.call('memory').catch(() => null);
     name = (typeof memory === 'number' && memory > 17) ? 'full' : 'light';
@@ -132,7 +133,7 @@ async function chooseTier() {
   }
   const asked = new URLSearchParams(location.search).get('tier');
   if (TIERS[asked]) name = asked;
-  // TIER starts as the full preset. Only full and light opt into the AO pass.
+  // TIER starts as the full preset. Reset AO before applying a preset that may omit it.
   Object.assign(TIER, { ao: false }, TIERS[name]);
   // Firefox's macOS WebGL2 backend stalls heavily on 4x MSAA RGBA16F offscreen blits + 11-pass HDR bloom
   if (FIREFOX && !asked) {
