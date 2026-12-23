@@ -18,7 +18,6 @@ const WORLD_PACKS = Object.freeze({
     outsideLabel: 'Washtenaw County',
     assetRoot: '.',
     timeZone: 'America/Detroit',
-    winterDormancy: true,
     weatherStation: 'KARB',
     startLabel: 'Main Street',
     start: { x: 0, z: 0, heading: Math.PI },
@@ -34,10 +33,9 @@ const WORLD_PACKS = Object.freeze({
     outsideLabel: 'Outside San Francisco',
     assetRoot: 'worlds/san-francisco',
     timeZone: 'America/Los_Angeles',
-    winterDormancy: false,
     weatherStation: 'KSFO',
-    startLabel: 'Union Square',
-    start: { x: 0, z: 0, heading: Math.PI },
+    startLabel: '24th',
+    start: { x: -965.7, z: 3957.6, heading: Math.PI },
     transitFeeds: [
       { id: 'muni', asset: 'data/muni.json.gz', routeTypes: [3, 11], vehicleStyle: 2, brand: { label: 'Muni', city: 'San Francisco', primary: '#c41230', accent: '#ffffff' } }
     ],
