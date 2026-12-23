@@ -461,8 +461,13 @@ function createLoftedBusMaterial() {
   const isMuni = varying(vertexStage(step(511.5, state.w)));
   let umLivery = mix(color(0x0f2f6b), color(0x1b3f82), upperHalf);
   umLivery = mix(umLivery, color(0xffcb05), band(p.y.sub(0.58), 0.12, invY).mul(max(side, rear)));
-  let muniLivery = mix(color(0xf4f4f2), color(0xd8d8d6), upperHalf);
-  muniLivery = mix(muniLivery, color(0xc41230), band(p.y.sub(0.72), 0.34, invY).mul(max(side, rear)));
+  let muniLivery = mix(color(0x454c50), color(0x626a6e), upperHalf); // dark silver gray color
+  const muniRed = max(
+    band(p.y.sub(0.72), 0.34, invY), // lower red stripe
+    band(p.y.sub(2.56), 0.12, invY)  // top red stripe
+  ).mul(shell);
+  muniLivery = mix(muniLivery, color(0xc41230), muniRed);
+
   const livery = mix(mix(mix(rideLivery, umLivery, isUM), muniLivery, isMuni), color(0x181c22), skirt).mul(shadeY);
 
   const wheelchairBadge = boxMask(p.z.sub(5.52), p.y.sub(0.98), 0.065, 0.075, invZ, invY).mul(doorSide);
