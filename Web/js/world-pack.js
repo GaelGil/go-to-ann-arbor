@@ -39,7 +39,8 @@ const WORLD_PACKS = Object.freeze({
     transitFeeds: [
       { id: 'muni', asset: 'data/muni.json.gz', routeTypes: [3, 11], vehicleStyle: 2, brand: { label: 'Muni', city: 'San Francisco', primary: '#c41230', accent: '#ffffff' } }
     ],
-    features: []
+    features: [],
+    radio: { asset: 'data/radio.json'}
   })
 });
 
