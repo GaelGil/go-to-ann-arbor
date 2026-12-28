@@ -1,4 +1,4 @@
-// js/radio.js — the car radio: Ann Arbor's own stations, live, while the player drives a car (not on a motorbike).
+// The active world's live radio stations while the player drives a car (not on a motorbike).
 // Out of a car (on foot, on a bike, in the kayak) the player has their own earbuds on the same dial: off until they
 // pick a station, then that one, kept between visits (`phones`); main.js shows white earbuds on them while it plays.
 // Each car is tuned to a station of its own (the player's SUV keeps the one they last chose); R or the controller's
@@ -6,30 +6,41 @@
 // radioPlay, which also reads the song on); in a browser, the page plays it itself in an audio element, without the
 // song's title (the streams don't let a page read it).
 import { hot, log, random } from '../lamp-game.js';
+import { asset } from './city-asset.js';
 import { worldLoad, worldSave } from './world-state.js';
-import { worldHas } from './world-pack.js';
 
-const STW = (call) => `https://playerservices.streamtheworld.com/api/livestream-redirect/${call}.mp3`;
-const STATIONS = [
-  { call: 'WCBN', dial: '88.3', about: 'Student radio, freeform', url: 'https://floyd.wcbn.org:8443/wcbn-mid.mp3' },
-  { call: 'WEMU', dial: '89.1', about: 'Jazz, blues and news', url: STW('WEMUFM') },
-  { call: 'Michigan Public', dial: '91.7', about: 'NPR news and talk', url: STW('WUOMFM') },
-  { call: 'W4 Country', dial: '102.9', about: 'Country', url: STW('WWWWFM') },
-  { call: '107one', dial: '107.1', about: 'Adult album alternative', url: STW('WQKLFM') },
-  { call: 'WTKA', dial: '1050 AM', about: 'Michigan sports talk', url: STW('WTKAAM') }
-];
 const OFF = -1;
 const VOLUME = 0.6;
 
+async function loadRadioConfig(radio) {
+  if (!radio?.asset) return { stations: [] };
+  try {
+    const bytes = await asset(radio.asset);
+    if (!bytes) return { stations: [] };
+    const data = JSON.parse(new TextDecoder().decode(bytes));
+    const listed = Array.isArray(data?.stations) ? data.stations : [];
+    const stations = listed.filter((station) => station && ['dial', 'call', 'about', 'url']
+      .every((key) => typeof station[key] === 'string' && station[key].trim()) && /^https:\/\//i.test(station.url));
+    if (stations.length !== listed.length) log(`[radio] ignored ${listed.length - stations.length} invalid station${listed.length - stations.length === 1 ? '' : 's'}`);
+    return { stations };
+  } catch (error) {
+    log(`[radio] station list would not load: ${error?.message || error}`);
+    return { stations: [] };
+  }
+}
+
 class CarRadio {
-  constructor() {
-    this.disabled = !worldHas('local-radio');
+  constructor({ stations = [], label = 'Local stations' } = {}) {
+    this.stations = stations;
+    this.label = label;
+    this.disabled = !stations.length;
     if (this.disabled) return;
     const saved = worldLoad('radio');
-    this.own = Number.isInteger(saved?.own) ? saved.own : 0;
-    this.phones = Number.isInteger(saved?.phones) ? saved.phones : OFF;
+    const valid = (station, fallback) => Number.isInteger(station) && station >= OFF && station < stations.length ? station : fallback;
+    this.own = valid(saved?.own, 0);
+    this.phones = valid(saved?.phones, OFF);
     // each car's station, kept through a reload of the code and between plays (the 'radio' save)
-    this.byCar = new Map(Object.entries(saved?.byCar || {}));
+    this.byCar = new Map(Object.entries(saved?.byCar || {}).map(([key, station]) => [key, valid(station, OFF)]));
     this.carKey = null;
     this.station = OFF;
     this.playing = OFF;
@@ -69,7 +80,7 @@ class CarRadio {
       this.popTitle = document.createElement('div');
       this.popTitle.className = 'pop-title';
       this.pop.replaceChildren(this.popTitle, item(OFF, 'Off', 'No music'),
-        ...STATIONS.map((st, i) => item(i, `${st.dial} ${st.call}`, st.about)));
+        ...this.stations.map((st, i) => item(i, `${st.dial} ${st.call}`, st.about)));
     }
   }
 
@@ -90,19 +101,19 @@ class CarRadio {
   stationFor(key, own) {
     if (key === 'phones') return this.phones;
     if (own) return this.own;
-    if (!this.byCar.has(key)) { this.byCar.set(key, Math.floor(random() * STATIONS.length)); this.keep(); }
+    if (!this.byCar.has(key)) { this.byCar.set(key, Math.floor(random() * this.stations.length)); this.keep(); }
     return this.byCar.get(key);
   }
 
   tune(dir) {
     if (!this.carKey) return;
-    const n = STATIONS.length + 1;
+    const n = this.stations.length + 1;
     this.station = ((this.station + 1 + dir) % n + n) % n - 1;
     if (this.carKey === 'own') this.own = this.station;
     else if (this.carKey === 'phones') this.phones = this.station;
     if (this.carKey !== 'own' && this.carKey !== 'phones') this.byCar.set(this.carKey, this.station);
     this.keep();
-    log(`[radio] tuned to ${this.station === OFF ? 'off' : STATIONS[this.station].call}`);
+    log(`[radio] tuned to ${this.station === OFF ? 'off' : this.stations[this.station].call}`);
     this.draw();
   }
 
@@ -125,8 +136,8 @@ class CarRadio {
       const native = this.native;
       if (native) {
         if (want === OFF) native.call('radioStop').catch(() => {});
-        else native.call('radioPlay', { url: STATIONS[want].url, volume: VOLUME })
-          .catch((e) => log(`[radio] ${STATIONS[want].call} would not play: ${e?.message || e}`));
+        else native.call('radioPlay', { url: this.stations[want].url, volume: VOLUME })
+          .catch((e) => log(`[radio] ${this.stations[want].call} would not play: ${e?.message || e}`));
       } else this.webPlay(want);
       this.draw();
     }
@@ -146,7 +157,7 @@ class CarRadio {
         if (asked !== this.playing) return;
         const lost = state === 'failed';
         if (lost !== this.lost) { this.lost = lost; this.draw(); }
-        if (lost) this.native?.call('radioPlay', { url: STATIONS[asked].url, volume: VOLUME }).catch(() => {});
+        if (lost) this.native?.call('radioPlay', { url: this.stations[asked].url, volume: VOLUME }).catch(() => {});
       }).catch(() => {});
     }
     // the song on now, asked every few seconds while a station plays
@@ -169,13 +180,13 @@ class CarRadio {
       a.addEventListener('playing', () => { this.failed = false; if (this.lost) { this.lost = false; this.draw(); } });
     }
     if (want === OFF) { a.pause(); a.removeAttribute('src'); a.load(); this.failed = false; return; }
-    a.src = STATIONS[want].url;
+    a.src = this.stations[want].url;
     a.volume = VOLUME;
     this.failed = false;
     a.play().catch((e) => {
       // a browser that wants a click on the page first, or a station that's down: tried again shortly
       this.failed = true;
-      log(`[radio] ${STATIONS[want].call} would not play in the browser: ${e?.name || e}`);
+      log(`[radio] ${this.stations[want].call} would not play in the browser: ${e?.name || e}`);
     });
   }
 
@@ -186,17 +197,17 @@ class CarRadio {
     if (cb) cb.hidden = !this.carKey;
     if (!this.carKey) return;
     if (cb) {
-      const st = STATIONS[this.station];
+      const st = this.stations[this.station];
       cb.querySelector('use')?.setAttribute('href', this.carKey === 'phones' ? '#i-earbuds' : '#i-radio');
       cb.querySelector('#cb-radio-name').textContent = st ? st.dial : 'Off';
       cb.classList.toggle('is-off', !st);
     }
     if (this.popTitle) this.popTitle.textContent = this.carKey === 'phones' ? 'Earbuds' : 'Car radio';
     this.pop?.querySelectorAll('.pop-radio').forEach((b) => b.classList.toggle('active', Number(b.dataset.station) === this.station));
-    const s = STATIONS[this.station];
+    const s = this.stations[this.station];
     const phones = this.carKey === 'phones';
     this.nameEl.textContent = s ? `${s.dial} ${s.call}` : phones ? 'Earbuds off' : 'Radio off';
-    this.subEl.textContent = !s ? 'Ann Arbor stations' : this.lost ? 'No signal' : this.title || s.about;
+    this.subEl.textContent = !s ? this.label : this.lost ? 'No signal' : this.title || s.about;
     this.el.classList.toggle('is-phones', phones);
     const icon = this.el.querySelector('#radio-current use');
     icon?.setAttribute('href', phones ? '#i-earbuds' : '#i-radio');
@@ -217,4 +228,4 @@ class CarRadio {
 // Lamp: a change here goes into the running city (lamp-game.js, "Changes while it's played")
 hot(import.meta).accept();
 
-export { CarRadio };
+export { CarRadio, loadRadioConfig };

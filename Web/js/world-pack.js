@@ -3,6 +3,7 @@
 const freezePack = (pack) => Object.freeze({
   ...pack,
   start: Object.freeze({ ...pack.start }),
+  radio: pack.radio ? Object.freeze({ ...pack.radio }) : null,
   features: Object.freeze([...(pack.features || [])]),
   transitFeeds: Object.freeze((pack.transitFeeds || []).map((feed) => Object.freeze({
     ...feed,
@@ -17,30 +18,37 @@ const WORLD_PACKS = Object.freeze({
     label: 'Ann Arbor',
     outsideLabel: 'Washtenaw County',
     assetRoot: '.',
+    buildingStyle: 'ann-arbor',
     timeZone: 'America/Detroit',
     weatherStation: 'KARB',
+    winterDormancy: true,
+    landmarks: 'js/landmarks.js',
     startLabel: 'Main Street',
     start: { x: 0, z: 0, heading: Math.PI },
     transitFeeds: [
       { id: 'theride', asset: 'data/theride.json.gz', routeTypes: [3, 11], vehicleStyle: 0, liveVehicles: 'https://rt.theride.org/gtfsrt/vehicles', brand: { label: 'TheRide', city: 'Ann Arbor', primary: '#046662', accent: '#fffdf3' } },
       { id: 'umbus', asset: 'data/umbus.json.gz', routeTypes: [3, 11], vehicleStyle: 1, brand: { label: 'U-M Transit', city: 'Ann Arbor', primary: '#0b2b4b', accent: '#ffd23d' } }
     ],
-    features: ['airport', 'ann-arbor-landmarks', 'b2b', 'boat-livery', 'cascades', 'country-outskirts', 'fishing', 'hook-game', 'live-closures', 'local-laws', 'local-radio', 'wolverine']
+    radio: { asset: 'data/radio.json' },
+    features: ['airport', 'ann-arbor-landmarks', 'b2b', 'boat-livery', 'cascades', 'country-outskirts', 'fishing', 'hook-game', 'live-closures', 'local-laws', 'wolverine']
   }),
   'san-francisco': freezePack({
     id: 'san-francisco',
     label: 'San Francisco',
     outsideLabel: 'Outside San Francisco',
     assetRoot: 'worlds/san-francisco',
+    buildingStyle: 'san-francisco',
     timeZone: 'America/Los_Angeles',
     weatherStation: 'KSFO',
+    winterDormancy: false,
+    landmarks: 'js/landmarks.js',
     startLabel: '24th',
     start: { x: -965.7, z: 3957.6, heading: Math.PI },
     transitFeeds: [
       { id: 'muni', asset: 'data/muni.json.gz', routeTypes: [3, 11], vehicleStyle: 2, brand: { label: 'Muni', city: 'San Francisco', primary: '#c41230', accent: '#ffffff' } }
     ],
-    features: [],
-    radio: { asset: 'data/radio.json'}
+    radio: { asset: 'data/radio.json' },
+    features: []
   })
 });
 
