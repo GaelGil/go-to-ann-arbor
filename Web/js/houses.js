@@ -20,6 +20,7 @@ import { groundHeight } from './terrain.js';
 import { festive, lightStringMaterial, LightStrings } from './holidays.js';
 import { GEO } from './world-geodata.js';
 import { REAL_BUILDINGS } from './building-geodata.js';
+import { BUILDING_STYLE } from './city-building-style.js';
 
 // Ann Arbor's houses, from the city's surveyed footprints and heights. Each footprint is split into its main block and
 // up to three wings (the largest rectangles inside it), so L-shapes, side wings and back additions keep their shape.
@@ -34,27 +35,13 @@ import { REAL_BUILDINGS } from './building-geodata.js';
 // instanced and only drawn up close (scene-culling.js). Every choice is seeded from the house's position, so a house
 // always looks the same.
 
-// Ann Arbor's siding: whites and creams, yellows, sage and olive greens, grays, muted blues, barn red, tan
-const SIDING = [
-  0xf2efe7, 0xebe5d3, 0xe6dcc0, 0xf0ece2, 0xddcf9e, 0xd3c38f, 0xe5dab4, 0xaab595, 0x8e9b74, 0x707d57, 0x5d6a4c,
-  0xb9bbb7, 0x92989a, 0x6c7378, 0x9fb2c0, 0x7b91a3, 0x5a6f82, 0x84483d, 0x6f4038, 0xc8b391
-];
-// (the photos' looks index SIDING as it is; a house with no look picks from these, weighted to the weathered whites,
-// grays and gray-blues most of the town's houses wear)
-const SIDING_PICK = [...SIDING, 0xe9e7e0, 0xd8d8d2, 0xa9adab, 0x8d9aa3, 0xefece4, 0xc4c6c2];
-// In the historic districts (Old West Side, Old Fourth Ward, Division Street…), the deeper colors of their 1850-1910
-// houses: oxblood, forest and olive greens, ochre, slate, cream
-const HERITAGE = [
-  0x7a3b33, 0x5b2f2a, 0x46604a, 0x5e6b45, 0xb8924a, 0xc9a96b, 0x52616d, 0x6b5b4b, 0xe6dcc3, 0x8c6f4e, 0x3f4f5a,
-  0xd8c8a0
-];
-const BRICKS = [0x8e4a38, 0x9a5240, 0x7c3b2c, 0x6b4a37, 0x7b5944, 0xa86a4c];
-const STONES = [0x9c8f7c, 0x8a8174, 0xa49580];
-// Lamp: the subdivisions built from the 1950s on (Northwood, Lansdowne, the north-east and south-east, Scio Church): vinyl
-// and aluminium siding in beiges, greiges, taupes, grays and whites, and buff, tan and brown brick veneer, not the old
-// town's painted clapboard and red brick
-const MODERN_SIDING = [0xd8cdb8, 0xc9c3b6, 0xb9b2a4, 0xe4e0d6, 0x9fa3a0, 0xcbbd9c, 0x8e9a9b, 0xbfb59b, 0xd6d2c8, 0xa89c86];
-const MODERN_BRICKS = [0x9b6b4e, 0xa77d5c, 0x8a5a44, 0xb38b6b, 0x7e5a46, 0xa0705a];
+const SIDING = BUILDING_STYLE.siding;
+const SIDING_PICK = [...SIDING, ...BUILDING_STYLE.sidingPickExtra];
+const HERITAGE = BUILDING_STYLE.heritage;
+const BRICKS = BUILDING_STYLE.bricks;
+const STONES = BUILDING_STYLE.stones;
+const MODERN_SIDING = BUILDING_STYLE.modernSiding;
+const MODERN_BRICKS = BUILDING_STYLE.modernBricks;
 // a house of that era: the assessor says built in 1955 or later, or (where it says nothing) one out past the town that
 // stood by 1950, about 2.3 km from Main & Liberty
 // Lamp: a footprint this big (m²) is a garden apartment block or a townhouse row, not a house: two storeys where the
@@ -77,16 +64,17 @@ import { LIFT } from './ground-lifts.js';
 import { forecourtAt } from './wheel-support.js';
 import { drivewayCuts } from './driveway-cuts.js';
 import { curbCuts, squareYards, yardSquares } from './yards.js';
-const STUCCO = [0xe6dcc4, 0xd7cbb0, 0xc9bfa8, 0xe9e2d2];
-const SHAKES = [0x8a6a4a, 0x6e5a45, 0x7d7a68, 0x5f6b55];
+const STUCCO = BUILDING_STYLE.stucco;
+const SHAKES = BUILDING_STYLE.shakes;
 // a building look's wall color indexes its material's palette (clapboard: SIDING, then HERITAGE)
 const LOOK_PALETTES = [[...SIDING, ...HERITAGE], BRICKS, STONES, STUCCO, SHAKES];
-const SHINGLES = [0x3b3b3e, 0x4e4038, 0x5b5e63, 0x3e4a40, 0x5a3e33, 0x2e2f33];
+const SHINGLES = BUILDING_STYLE.shingles;
 // trim (row 0 of the palette texture) and doors & shutters (row 1)
-const TRIM = [0xf3f0e8, 0xe6dcc3, 0x2e3b2f, 0x202226, 0x5c2328, 0x28354a, 0xb39a70, 0x6b6f70];
-const ACCENT = [0x962a22, 0x1d1e21, 0x223152, 0x264230, 0x6b4426, 0xd6a63a, 0x2d5d5f, 0x5a1e27];
-const SHRUBS = [0x2f5a2c, 0x3d6b35, 0x2a4d2e, 0x4c7a3a, 0x355e3f];
-const CHIMNEY = 0x7d3d2e, CONCRETE = 0xb0aca3, DECK = 0x8b8984, CEILING = 0xe9e4d6, FLAT_ROOF = 0x55575a;
+const TRIM = BUILDING_STYLE.trim;
+const ACCENT = BUILDING_STYLE.accent;
+const SHRUBS = BUILDING_STYLE.shrubs;
+const CHIMNEY = BUILDING_STYLE.chimney, CONCRETE = BUILDING_STYLE.concrete, DECK = BUILDING_STYLE.deck;
+const CEILING = BUILDING_STYLE.ceiling, FLAT_ROOF = BUILDING_STYLE.flatRoof;
 
 // Wall kinds (wallInfo.w): a side wall, the wall with the front door (in its middle), a gable end, a blank wall
 // (garages, sheds, lean-to ends), a dormer's face, a dormer's cheek, and the rest of the front. A front wall too low for
@@ -1610,8 +1598,9 @@ function buildHouses(records, addresses = null, { quiet = false, streamed = fals
     // what the assessor and a street photo say about it, where they do
     const look = garage ? 0 : taggedRoof(ring, r.cx, r.cz, houseLooks);
     const year = look >> 21 & 127 ? (look >> 21 & 127) * 2 + 1800 : 0;
+    const archetype = BUILDING_STYLE.archetype({ area, height: Math.max(3, r.height), year, garage });
     // the historic districts' look, and that of any house the assessor says was built before 1915
-    const historic = !garage && (historicDistrictAt(r.cx, r.cz) !== null || (year > 0 && year < 1915));
+    const historic = !garage && (historicDistrictAt(r.cx, r.cz) !== null || (year > 0 && year < 1915) || archetype === 'victorian');
 
     // the house's frame: u along its box, v across
     const vx = -fb.az, vz = fb.ax;
@@ -1655,8 +1644,12 @@ function buildHouses(records, addresses = null, { quiet = false, streamed = fals
     const h = Math.max(3, r.height);
     const said = [0, 1, 1.5, 2, 0][look >> 18 & 7] || 0;
     const apt = !garage && !historic && (!year || year >= 1940) && area >= APARTMENT_AREA;
-    const modern = modernHouse(r, year, historic, garage);
-    const storeys = garage ? 0 : said || (apt ? apartmentStoreys(h) : modern ? postwarStoreys(h) : h < 4.6 ? 1 : h < 6.6 ? 1.5 : h < 10 ? 2 : 3);
+    const modern = BUILDING_STYLE.id === 'san-francisco' ? archetype === 'large' && !historic : modernHouse(r, year, historic, garage);
+    const storeys = garage ? 0 : said || (BUILDING_STYLE.id === 'san-francisco' && archetype === 'victorian'
+      ? (h < 4.6 ? 1.5 : h < 8 ? 2 : 3)
+      : BUILDING_STYLE.id === 'san-francisco' && archetype === 'large'
+        ? Math.max(2, postwarStoreys(h))
+        : apt ? apartmentStoreys(h) : modern ? postwarStoreys(h) : h < 4.6 ? 1 : h < 6.6 ? 1.5 : h < 10 ? 2 : 3);
     const ranch = storeys === 1 && (said === 1 || !historic);
     let fh = garage ? 0.12 : historic ? 0.6 + 0.25 * id(21) : ranch ? 0.25 + 0.15 * id(21) : 0.45 + 0.25 * id(21);
 
@@ -1772,6 +1765,12 @@ function buildHouses(records, addresses = null, { quiet = false, streamed = fals
     // the measured ridge; a skillion a lean-to over the whole house, its high wall up to the roof
     if (lidar && type !== 'flat') along = lidar.along;
     if (lidar && tag === 6) type = 'shed';
+    // The lighter tier keeps San Francisco's Victorian roofs simple without changing their existing orientation.
+    const sfVictorianLow = TIER.name === 'slow' && BUILDING_STYLE.id === 'san-francisco' && archetype === 'victorian';
+    if (sfVictorianLow) {
+      const flatVictorian = id(22) < 0.30;
+      type = flatVictorian ? 'flat' : 'gable';
+    }
     // (Lamp: a front over 12 m wide never shows the street one gable end across it, a 5 m triangle over the whole
     // front: a wide house is side-gabled, or hipped where it's as deep as it is wide, unless it's mapped or
     // photographed otherwise)
@@ -2961,12 +2960,17 @@ function homeWalls(r) {
   const id = (k) => hash(r.cx, r.cz, k);
   const look = taggedRoof(ring, r.cx, r.cz, houseLooks);
   const year = look >> 21 & 127 ? (look >> 21 & 127) * 2 + 1800 : 0;
-  const historic = historicDistrictAt(r.cx, r.cz) !== null || (year > 0 && year < 1915);
   const h = Math.max(3, r.height);
+  const archetype = BUILDING_STYLE.archetype({ area, height: h, year, garage: false });
+  const historic = historicDistrictAt(r.cx, r.cz) !== null || (year > 0 && year < 1915) || archetype === 'victorian';
   const said = [0, 1, 1.5, 2, 0][look >> 18 & 7] || 0;
   const apt = !historic && (!year || year >= 1940) && area >= APARTMENT_AREA;
-  const modern = modernHouse(r, year, historic, false);
-  const storeys = said || (apt ? apartmentStoreys(h) : modern ? postwarStoreys(h) : h < 4.6 ? 1 : h < 6.6 ? 1.5 : h < 10 ? 2 : 3);
+  const modern = BUILDING_STYLE.id === 'san-francisco' ? archetype === 'large' && !historic : modernHouse(r, year, historic, false);
+  const storeys = said || (BUILDING_STYLE.id === 'san-francisco' && archetype === 'victorian'
+    ? (h < 4.6 ? 1.5 : h < 8 ? 2 : 3)
+    : BUILDING_STYLE.id === 'san-francisco' && archetype === 'large'
+      ? Math.max(2, postwarStoreys(h))
+      : apt ? apartmentStoreys(h) : modern ? postwarStoreys(h) : h < 4.6 ? 1 : h < 6.6 ? 1.5 : h < 10 ? 2 : 3);
   const ranch = storeys === 1 && (said === 1 || !historic);
   const m = id(2);
   const brickP = apt ? 0.5 : historic ? 0.22 : modern ? 0.28 : ranch ? 0.25 : 0.18;
@@ -3003,12 +3007,17 @@ export function houseFarLook(r) {
   const id = (k) => hash(r.cx, r.cz, k);
   const look = garage ? 0 : taggedRoof(ring, r.cx, r.cz, houseLooks);
   const year = look >> 21 & 127 ? (look >> 21 & 127) * 2 + 1800 : 0;
-  const historic = !garage && (historicDistrictAt(r.cx, r.cz) !== null || (year > 0 && year < 1915));
   const h = Math.max(3, r.height);
+  const archetype = BUILDING_STYLE.archetype({ area, height: h, year, garage });
+  const historic = !garage && (historicDistrictAt(r.cx, r.cz) !== null || (year > 0 && year < 1915) || archetype === 'victorian');
   const said = [0, 1, 1.5, 2, 0][look >> 18 & 7] || 0;
   const apt = !garage && !historic && (!year || year >= 1940) && area >= APARTMENT_AREA;
-  const modern = modernHouse(r, year, historic, garage);
-  const storeys = garage ? 0 : said || (apt ? apartmentStoreys(h) : modern ? postwarStoreys(h) : h < 4.6 ? 1 : h < 6.6 ? 1.5 : h < 10 ? 2 : 3);
+  const modern = BUILDING_STYLE.id === 'san-francisco' ? archetype === 'large' && !historic : modernHouse(r, year, historic, garage);
+  const storeys = garage ? 0 : said || (BUILDING_STYLE.id === 'san-francisco' && archetype === 'victorian'
+    ? (h < 4.6 ? 1.5 : h < 8 ? 2 : 3)
+    : BUILDING_STYLE.id === 'san-francisco' && archetype === 'large'
+      ? Math.max(2, postwarStoreys(h))
+      : apt ? apartmentStoreys(h) : modern ? postwarStoreys(h) : h < 4.6 ? 1 : h < 6.6 ? 1.5 : h < 10 ? 2 : 3);
   const ranch = storeys === 1 && (said === 1 || !historic);
   const fh = garage ? 0.12 : historic ? 0.6 + 0.25 * id(21) : ranch ? 0.25 + 0.15 * id(21) : 0.45 + 0.25 * id(21);
   const m = id(2);
@@ -3032,15 +3041,18 @@ export function houseFarLook(r) {
   const lid = garage && !detached ? null : lidarRoof(r, fb.ax, fb.az);
   const lidar = lid && (!mapped || mapped === lid.shape) ? lid : null;
   const tag = mapped || (lidar ? lidar.shape : 0);
+  const sfVictorianLow = TIER.name === 'slow' && BUILDING_STYLE.id === 'san-francisco' && archetype === 'victorian';
+  const flatVictorian = sfVictorianLow && id(22) < 0.30;
   const across = !!lidar && tag !== 3 && lidar.along === 'v';
   const eave = detached ? detachedEave(h, lidar) : lidar ? Math.min(h - 0.5, Math.max(2.4, lidar.eave))
     : garage ? Math.max(2.4, Math.min(3, h - 1)) : fh + (storeys === 1.5 ? 3.25 : Math.floor(storeys) * 2.8 + 0.2);
   const pitch = lidar ? Math.min(1.35, Math.max(0.18, lidar.pitch))
     : garage ? 0.45 : apt ? 0.36 : storeys === 1.5 ? 0.95 : ranch ? 0.42 : historic ? 0.85 : modern ? 0.5 : 0.7;
   const half = (across ? fb.L : fb.W) / 2;
-  const rise = tag === 3 ? 0 : lidar
+  const rise = (tag === 3 && !sfVictorianLow) || flatVictorian ? 0 : lidar
     ? Math.max(0.5, Math.min(6.5, (tag === 6 ? 2 : 1) * half * pitch, lidar.rise > 0 ? lidar.rise * 1.2 + 0.3 : 6.5))
     : Math.max(0.9, Math.min(garage ? 2 : apt ? 2.6 : 6.5, fb.W / 2 * pitch));
   const key = Math.floor(r.cx / STREAM_CELL) * 100000 + Math.floor(r.cz / STREAM_CELL);
-  return { box: fb, area, garage, wall, roof: pick(SHINGLES, id(5)), eave, rise, key, across, hip: !!lidar && tag === 2 };
+  return { box: fb, area, garage, wall, roof: pick(SHINGLES, id(5)), eave, rise, key, across,
+    hip: !sfVictorianLow && !!lidar && tag === 2 };
 }
