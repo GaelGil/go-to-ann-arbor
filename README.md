@@ -40,6 +40,7 @@ The command pins the generic San Francisco baseline to the commit in `Assets/Wor
 ### San Francisco world
 
 - Generic road, water, park and rail baseline adapted from [Go To Anywhere](https://github.com/kcm/go-to-anywhere) at the pinned commit in `Assets/Worlds/san-francisco.json`
+- Procedural landmark models adapted from [Slop San Francisco](https://github.com/unable12/slop-sanfrancisco) at the pinned commit in `Assets/Worlds/san-francisco.json` (MIT; OSM-derived landmark geometry remains ODbL-1.0)
 - [California city boundaries service](https://services3.arcgis.com/uknczv4rpevve42E/arcgis/rest/services/California_Cities_and_Identifiers_Blue_Version_view/FeatureServer/2) for the mainland San Francisco clip
 - [Building Footprints](https://data.sfgov.org/Housing-and-Buildings/Building-Footprints/ynuv-fyni) by DataSF, including LiDAR-derived heights
 - [Street Tree List](https://data.sfgov.org/City-Infrastructure/Street-Tree-List/tkzw-k3nq) by DataSF
