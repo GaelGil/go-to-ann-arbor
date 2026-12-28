@@ -1,3 +1,9 @@
 .lamp/
 .build/
 build/
+__pycache__
+.DS_Store
+.venv/
+.pytest_cache/
+*.py[cod]
+Web/worlds/*.previous/
