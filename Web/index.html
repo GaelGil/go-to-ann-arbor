@@ -71,7 +71,6 @@
   <link rel="modulepreload" href="./js/building-geodata.js" />
   <link rel="modulepreload" href="./js/building-footprints.js" />
   <link rel="modulepreload" href="./js/building-collision.js" />
-  <link rel="modulepreload" href="./js/landmarks.js" />
   <link rel="modulepreload" href="./js/street-details.js" />
   <link rel="modulepreload" href="./js/street-props.js" />
   <link rel="modulepreload" href="./js/road-network.js" />
@@ -506,12 +505,14 @@
     <button id="reset-confirm" class="pop-item" type="button"><span class="pop-name">Reset game</span><span class="pop-sub">Your car, bike, kayak and helicopter go back to the start</span></button>
   </div>
 
-  <!-- Quality: the city this computer is given (device-tier.js), chosen here over the automatic choice; on a reload -->
   <div id="quality-popover" class="popover" popover data-side="below" data-anchor="hud-toolbar" aria-label="Quality">
     <div class="pop-title">Quality</div>
     <button class="pop-item tp-btn" data-quality="auto" type="button" aria-pressed="false"><span class="pop-name">Automatic</span><span class="pop-sub">Chosen for this computer</span></button>
     <button class="pop-item tp-btn" data-quality="full" type="button" aria-pressed="false"><span class="pop-name">Full</span><span class="pop-sub">The city built farthest out, with full traffic</span></button>
     <button class="pop-item tp-btn" data-quality="lighter" type="button" aria-pressed="false"><span class="pop-name">Lighter</span><span class="pop-sub">A nearer city with fewer cars and people</span></button>
+    <div class="pop-title">Style</div>
+    <button class="pop-item tp-btn" data-style="realistic" type="button" aria-pressed="false"><span class="pop-name">Realistic</span><span class="pop-sub">Detailed building and vehicle models</span></button>
+    <button class="pop-item tp-btn" data-style="low" type="button" aria-pressed="false"><span class="pop-name">Low</span><span class="pop-sub">Simplified building and vehicle models</span></button>
   </div>
 
   <!-- Teleport Destinations (native popover: light-dismiss & Esc) -->
@@ -675,7 +676,7 @@
         </button>
         <button id="radio-current" class="camera-current radio-current" type="button" title="Next station [R]">
           <svg class="icon" aria-hidden="true"><use href="#i-radio"/></svg>
-          <span class="radio-text"><span id="radio-station">Radio off</span><span id="radio-now">Ann Arbor stations</span></span>
+          <span class="radio-text"><span id="radio-station">Radio off</span><span id="radio-now">Local stations</span></span>
           <kbd data-key="KeyR" data-pad="RIGHT">R</kbd>
         </button>
         <button id="radio-next" class="icon-btn" type="button" title="Next station [R]" aria-label="Next station">
