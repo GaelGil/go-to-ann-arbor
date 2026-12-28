@@ -432,8 +432,10 @@ function buildRailways(group, crossings = [], wolverine = null) {
   const rail = GEO.rail;
   const result = { group, cabView, trains: [], update() {}, trackTop: () => -Infinity };
   if (!rail) return result;
-  const sites = levelCrossings(crossings, rail);
-  const profiles = railProfiles(rail.tracks, bridgeDecks(), streetLifts(), groundUnderStreets, sites);
+  // Street-running rail shares its road rather than installing railroad gates
+  // or crossing panels across every city intersection.
+  const sites = levelCrossings(crossings, rail).filter((site) => !site.street);
+  const profiles = railProfiles(rail.tracks, bridgeDecks(), streetLifts(), groundUnderStreets, sites, rail.atGrade === true);
 
   const bed = railBed(group, cityUniforms, groundUnderStreets, TIER.name === 'full' || TIER.name === 'light');
   const quads = [];
@@ -441,8 +443,9 @@ function buildRailways(group, crossings = [], wolverine = null) {
   const turf = []; // (Lamp) the banks off a bridge over a street (bankTurf)
   const art = bridgeArt(); // (Lamp) the murals, tags and clearance signs on its bridges over the streets
   const cells = new Map(), CELL = 20, cellKey = (ix, iz) => ix * 100003 + iz;
-  for (const [flat, bridge] of rail.tracks) {
+  for (const [flat, bridge, , style] of rail.tracks) {
     if (flat.length < 4) continue;
+    const street = style === 'street';
     const p = profiles.lines.get(flat);
     // (over the river, river.js draws the deck and its piers: just the ties and rails on it here)
     // (Lamp) a bridge over the streets: a short girder span over each street, the track on its embankment between
@@ -458,8 +461,8 @@ function buildRailways(group, crossings = [], wolverine = null) {
       bed.run(p, false);
       bankTurf(p, turf);
     } else {
-      bed.run(p, !bridge || p.river);
-      if (!p.river) trackGeometry(p, bridge, quads, 0x1d1c1b);
+      bed.run(p, street ? false : !bridge || p.river);
+      if (!p.river && !(street && !bridge)) trackGeometry(p, bridge, quads, 0x1d1c1b);
       if (bridge && p.river) {
         for (const c of over) {
           if (!BRIDGE_ART[c.road]) continue;
@@ -468,9 +471,10 @@ function buildRailways(group, crossings = [], wolverine = null) {
         }
       }
     }
-    if (!bridge && p.lifted?.some((v) => v)) slopeTurf(p, turf, (i) => p.lifted[i] || p.lifted[i + 1]);
+    if (!street && !bridge && p.lifted?.some((v) => v)) slopeTurf(p, turf, (i) => p.lifted[i] || p.lifted[i + 1]);
     // Include elevated walkable rail decks without blocking the street below.
     for (let i = 0; i + 1 < p.x.length; i++) {
+      if (street && !bridge) continue;
       const seg = [p.x[i], p.z[i], p.x[i + 1], p.z[i + 1], p.y[i], p.y[i + 1], bridge, p.pad[i]];
       const ix0 = Math.floor((Math.min(seg[0], seg[2]) - 3) / CELL), ix1 = Math.floor((Math.max(seg[0], seg[2]) + 3) / CELL);
       const iz0 = Math.floor((Math.min(seg[1], seg[3]) - 3) / CELL), iz1 = Math.floor((Math.max(seg[1], seg[3]) + 3) / CELL);
@@ -481,7 +485,7 @@ function buildRailways(group, crossings = [], wolverine = null) {
       }
     }
     const at = {};
-    for (let s = 0.3; s < p.length; s += TIE_STEP) {
+    if (!street) for (let s = 0.3; s < p.length; s += TIE_STEP) {
       sample(p, s, at);
       const b = {};
       sample(p, Math.min(p.length, s + 0.5), b);
@@ -1010,7 +1014,7 @@ function levelCrossings(crossings, rail) {
     if (cls === 0) continue;
     streets.push({ pts: [N[a * 2], N[a * 2 + 1], ...flat, N[b * 2], N[b * 2 + 1]], data: w });
   }
-  const tracks = rail.tracks.filter(([flat, bridge]) => !bridge && flat.length >= 4).map(([flat]) => ({ pts: flat, data: flat }));
+  const tracks = rail.tracks.filter(([flat, bridge]) => !bridge && flat.length >= 4).map(([flat, , , style]) => ({ pts: flat, data: flat, street: style === 'street' }));
 
   const sites = [];
   for (let i = 0; i + 2 < crossings.length; i += 3) {
@@ -1019,7 +1023,7 @@ function levelCrossings(crossings, rail) {
     if (!road || !track) continue;
     const sin = Math.abs(road.dx * track.dz - road.dz * track.dx);
     if (sin < 0.25) continue;
-    sites.push({ x, z, gated, road, flat: track.data, sin, half: Math.max(3.5, road.data / 2) });
+    sites.push({ x, z, gated, road, flat: track.data, street: track.street, sin, half: Math.max(3.5, road.data / 2) });
   }
   return sites;
 }
