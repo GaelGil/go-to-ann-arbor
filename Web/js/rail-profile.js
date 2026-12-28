@@ -88,7 +88,7 @@ function inlay(points, sites) {
   return pad;
 }
 
-export function railProfiles(tracks, decks, lifts, ground, crossings = []) {
+export function railProfiles(tracks, decks, lifts, ground, crossings = [], atGrade = false) {
   const vertices = [], junctions = new Map(), lines = new Map(), edges = new Map();
   const river = decks.filter(d => d.kind === 1 && d.level);
   function vertex(x, z, mapped) {
@@ -99,7 +99,7 @@ export function railProfiles(tracks, decks, lifts, ground, crossings = []) {
     return p;
   }
 
-  for (const [flat, bridge] of tracks) {
+  for (const [flat, bridge, , style] of tracks) {
     if (flat.length < 4) continue;
     const sites = crossings.filter(c => c.flat === flat);
     const points = [vertex(flat[0], flat[1], true)], metres = [0];
@@ -143,7 +143,7 @@ export function railProfiles(tracks, decks, lifts, ground, crossings = []) {
         p.base = Math.max(p.base, sum / count, p.g - .004);
       }
     }
-    lines.set(flat, { points, metres, length, bridge, river: !!deck, pad: inlay(points, sites) });
+    lines.set(flat, { points, metres, length, bridge, street: style === 'street', river: !!deck, pad: inlay(points, sites) });
   }
 
   // A street clearance belongs to one crossing. Seed just its span
@@ -185,6 +185,12 @@ export function railProfiles(tracks, decks, lifts, ground, crossings = []) {
     path.seams = joins(points);
     path.lifted = new Uint8Array(points.length);
     path.y = Float32Array.from(points, (p, i) => {
+      if (atGrade && !bridge) {
+        // Street-running rails' heads sit just above the pavement; ordinary
+        // rail retains its ballast base at ground level.
+        p.y = p.g - (path.street ? RAIL_TOP - .02 : 0);
+        return p.y;
+      }
       const base = bridge ? a + (b - a) * metres[i] / (length || 1) : Math.max(p.base, p.approach);
       if (!river && p.fill > base) path.lifted[i] = 1;
       p.y = p.fixed ?? Math.max(base, p.floor);
