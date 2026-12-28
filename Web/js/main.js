@@ -15,14 +15,13 @@ import { createPostProcessing } from './post-processing.js';
 import { citySunlight } from './city-sunlight.js';
 import { wetStreetReflection } from './wet-reflections.js';
 import { ClusteredLighting } from 'three/addons/lighting/ClusteredLighting.js';
-import { CarRadio } from './radio.js';
+import { CarRadio, loadRadioConfig } from './radio.js';
 import { instrumentCluster } from './gearbox.js';
 import { getLocationLabel, isTypingInField, blockAt, ROADS, LANDMARKS, TELEPORT_LOCATIONS, setSledHills, footArrivalMode } from './city-config.js';
 import { buildKayakLaunches } from './kayak-launches.js';
 import { buildLivery } from './gallup-livery.js';
 import { buildCityGrid, restoreCityGrid } from './city-grid.js';
 import { buildOutskirts, paintTown } from './outskirts.js';
-import { buildLandmarks } from './landmarks.js';
 import { buildWalkIns, ARGUS_STALLS } from './more-landmarks.js';
 import { buildRailways } from './railways.js';
 import { setForecourts } from './wheel-support.js';
@@ -154,6 +153,10 @@ import { buildFarCity } from './far-city.js';
 import { createFarArterials } from './far-traffic.js';
 import { createParkedLife } from './parked-life.js';
 
+const buildWorldLandmarks = ACTIVE_WORLD.landmarks
+  ? (await import(new URL(`../${worldAsset(ACTIVE_WORLD.landmarks)}`, import.meta.url))).buildLandmarks
+  : null;
+
 // the code and its data in (index.html says so on the loading screen when they don't come)
 window.cityCodeLoaded = true;
 
@@ -198,6 +201,8 @@ async function initApp() {
   const rackData = live.keep('rackData', () => loadBikeRacks(), { from: ['js/bike-racks.js', 'data/bike-racks.json'] });
   const busFeeds = live.keep(`busFeeds:${ACTIVE_WORLD.id}`, () => Promise.all(ACTIVE_WORLD.transitFeeds.map(loadTransitFeed)),
     { from: ['js/theride.js', ...worldAssets(ACTIVE_WORLD.transitFeeds.map((feed) => feed.asset))] });
+  const radioConfig = live.keep(`radio:${ACTIVE_WORLD.id}`, () => loadRadioConfig(ACTIVE_WORLD.radio),
+    { from: ['js/radio.js', ...(ACTIVE_WORLD.radio ? [worldAsset(ACTIVE_WORLD.radio.asset)] : [])] });
   // Only shader compilation has measurable progress; other stages use the sweeping bar.
   const setLoadingProgress = (p) => {
     if (!loadingFill) return;
@@ -497,7 +502,7 @@ async function initApp() {
   const outskirts = outskirtsPart.made;
   markInit('outskirts');
   await showLoadingStage(`Building ${ACTIVE_WORLD.label}'s landmarks...`);
-  const landmarks = live.keep('landmarks', () => featurePart('ann-arbor-landmarks', (g) => buildLandmarks(g), emptyLandmarks, { cull: setupSceneCulling, still: true }), { inputs: [heights], from: [CITY_MAP, 'js/stadium-geodata.js', 'js/stadium-shape.js', 'js/stadium-seating.js', 'js/sports-posts.js', 'js/campus-landmarks.js', 'js/more-landmarks.js', 'js/nickels-arcade.js', 'js/dairy-layout.js', 'js/dairy-interior.js', 'js/dairy-surface.js', 'js/dairy-art.js', 'js/dairy-display.js', 'assets/dairy-food.jpg', 'assets/dairy-album.jpg', 'js/depot.js', 'js/depot-art.js', 'js/depot-site.js', 'js/depot-surface.js', 'js/street-reflections.js', 'js/metalwork.js', 'js/surface-tile.js', 'js/landmark-glass.js', 'js/skyline-reflections.js', 'js/merge-static.js', 'js/landmarks.js'] });
+  const landmarks = live.keep('landmarks', () => cityPart((g) => buildWorldLandmarks ? buildWorldLandmarks(g) : emptyLandmarks(), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: [CITY_MAP, 'js/stadium-geodata.js', 'js/stadium-shape.js', 'js/stadium-seating.js', 'js/sports-posts.js', 'js/campus-landmarks.js', 'js/more-landmarks.js', 'js/nickels-arcade.js', 'js/dairy-layout.js', 'js/dairy-interior.js', 'js/dairy-surface.js', 'js/dairy-art.js', 'js/dairy-display.js', 'assets/dairy-food.jpg', 'assets/dairy-album.jpg', 'js/depot.js', 'js/depot-art.js', 'js/depot-site.js', 'js/depot-surface.js', 'js/street-reflections.js', 'js/metalwork.js', 'js/surface-tile.js', 'js/landmark-glass.js', 'js/skyline-reflections.js', 'js/merge-static.js', ...(ACTIVE_WORLD.landmarks ? [worldAsset(ACTIVE_WORLD.landmarks)] : [])] });
   // the parking structures, to drive up floor by floor; they stand in for the survey's blocks (parking-structures.js)
   const parkingPart = await live.keep('parkingStructures', () => featurePart('ann-arbor-landmarks', (g) => buildParkingStructures(g), emptyParking, { cull: setupSceneCulling, still: true }),
     { inputs: [heights], from: ['js/parking-structures.js', 'data/parking-structures.json'] });
@@ -1901,7 +1906,7 @@ async function initApp() {
       towHold.pad = on;
     }
   });
-  const carRadio = new CarRadio();
+  const carRadio = new CarRadio({ ...(await radioConfig), label: `${ACTIVE_WORLD.label} stations` });
   // a swing's chain creaking on its hook at the end of its arc (audio-events.js creak)
   const swingCreak = (at, loud) => audioSystem?.cue('creak', at, loud);
   // the camera as wide as what it draws into
