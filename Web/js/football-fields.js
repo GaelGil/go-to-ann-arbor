@@ -18,7 +18,7 @@ import { worldHas } from './world-pack.js';
 const YD = 0.9144;
 // [x, z] of the pitch's middle, its long axis [dx, dz], and Huron's track: its middle's offset in the field's frame
 // (along, across), the half-length of its straights and the inner radius of its curves
-const FIELDS = worldHas('ann-arbor-landmarks') ? [
+const FIELDS = worldHas('stadium') ? [
   { name: 'Hollway Field (Pioneer High)', at: [-297.8, 2198.5], axis: [4, 117] },
   { name: 'Huron High', at: [3833, -19.5], axis: [-60, 92], track: { off: [1.3, 2.1], straight: 50, inner: 33.7, lanes: 6 } },
   { name: 'Skyline High', at: [-2338.3, -2654], axis: [3, 119] },
@@ -169,7 +169,7 @@ const nearFootballField = (x, z) => FIELDS.some((F) => Math.hypot(x - F.at[0], z
 // the city's survey draws Huron's home grandstand as a 9 m block of a building on the track's east side; the bleachers
 // (bleachers.js, data/bleachers.json) build it instead, so buildings.js leaves out any surveyed building over here
 // (and the low building just behind it, which the stand's back rows ran into); Pioneer's two grandstands the same
-const GRANDSTANDS = worldHas('ann-arbor-landmarks')
+const GRANDSTANDS = worldHas('stadium')
   ? [[3874.1, 9.8], [3882.58, 16.24], [-342.09, 2220.03], [-254.48, 2207.02], [-2385.8, -2651.8], [-2296.5, -2654.6]]
   : [];
 

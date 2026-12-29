@@ -86,9 +86,9 @@ import { nextTask } from './next-task.js';
 import { ARGO, plantCascadeBanks, cascadeBanks, cascadeGaps } from './cascades.js';
 import { worldHas } from './world-pack.js';
 
-const AUTHORED_CITY = worldHas('ann-arbor-landmarks');
+const AUTHORED_CITY = worldHas('authored-city');
 const HAS_CASCADES = worldHas('cascades');
-const HAS_B2B = worldHas('b2b');
+const HAS_B2B = worldHas('trail-network');
 const HAS_AIRPORT = worldHas('airport');
 
 // Live construction data consumed by the building and street-detail builders after buildCityGrid().

@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import './offline-scene.mjs';
 
 const tier = process.argv[2] || 'full';
-location.search = '?season=11-21&tier=' + tier;
+location.search = '?world=ann-arbor&season=11-21&tier=' + tier;
 const THREE = await import('three/webgpu');
 const { readFences, fencesOf, createYardFences } = await import('../../Web/js/yard-fences.js');
 const { REAL_BUILDINGS } = await import('../../Web/js/building-geodata.js');

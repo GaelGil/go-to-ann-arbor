@@ -2,7 +2,7 @@
 // A sample votes for a nearby, aligned survey line. Cross streets and
 // incidental overlaps at the ends of a block shouldn't change the block.
 import { readFileSync } from 'node:fs';
-import { GEO } from '../../Web/js/city-geodata.js';
+import { GEO } from '../../Web/worlds/ann-arbor/js/city-geodata.js';
 
 const { nodes, links, names } = GEO.roadGraph;
 const cell = v => Math.floor(v / 32);

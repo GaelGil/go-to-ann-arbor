@@ -30,7 +30,7 @@ import { LIFT } from './ground-lifts.js';
 import { TIER, XBOX, MOBILE } from './device-tier.js';
 import { unpackGrid, magicOf } from './packed-data.js';
 
-const AUTHORED_CITY = worldHas('ann-arbor-landmarks');
+const AUTHORED_CITY = worldHas('authored-city');
 const CASCADES = worldHas('cascades');
 let grid = null; // { x0, z0, step, cols, rows, heights: Float32Array }
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import './offline-scene.mjs';
 
 const { AIRPORT_BLOCKS, AIRPORT_TREES, ACCESS_CUTS, ACCESS_LANES } = await import('../../Web/js/airport-district-data.js');
-const { GEO } = await import('../../Web/js/city-geodata.js');
+const { GEO } = await import('../../Web/worlds/ann-arbor/js/city-geodata.js');
 const { REAL_BUILDINGS } = await import('../../Web/js/building-geodata.js');
 const { blockAt, PARKING_LOTS, PARKING_PAVING } = await import('../../Web/js/city-config.js');
 const { loadYardData, curbCuts } = await import('../../Web/js/yards.js');

@@ -38,4 +38,6 @@ const context = new Proxy({ createLinearGradient: gradient, createRadialGradient
 globalThis.window = globalThis;
 globalThis.Path2D = class { moveTo() {} lineTo() {} };
 globalThis.document = { createElement: () => ({ getContext: () => context }) };
-globalThis.location = { search: '?season=12-15&tier=full' };
+// Most offline geometry tools exercise the Ann Arbor source package; city
+// checks that need another world set this explicitly after importing us.
+globalThis.location = { search: '?world=ann-arbor&season=12-15&tier=full' };

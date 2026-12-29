@@ -1,0 +1,10 @@
+{
+  "stations": [
+    { "dial": "88.3", "call": "WCBN", "about": "Student radio, freeform", "url": "https://floyd.wcbn.org:8443/wcbn-mid.mp3" },
+    { "dial": "89.1", "call": "WEMU", "about": "Jazz, blues and news", "url": "https://playerservices.streamtheworld.com/api/livestream-redirect/WEMUFM.mp3" },
+    { "dial": "91.7", "call": "Michigan Public", "about": "NPR news and talk", "url": "https://playerservices.streamtheworld.com/api/livestream-redirect/WUOMFM.mp3" },
+    { "dial": "102.9", "call": "W4 Country", "about": "Country", "url": "https://playerservices.streamtheworld.com/api/livestream-redirect/WWWWFM.mp3" },
+    { "dial": "107.1", "call": "107one", "about": "Adult album alternative", "url": "https://playerservices.streamtheworld.com/api/livestream-redirect/WQKLFM.mp3" },
+    { "dial": "1050 AM", "call": "WTKA", "about": "Michigan sports talk", "url": "https://playerservices.streamtheworld.com/api/livestream-redirect/WTKAAM.mp3" }
+  ]
+}

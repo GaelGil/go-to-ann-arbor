@@ -1,6 +1,6 @@
 // Offline. See pavement.md for the input files, scope and refresh steps.
 import { readFileSync } from 'node:fs';
-import { GEO } from '../../Web/js/city-geodata.js';
+import { GEO } from '../../Web/worlds/ann-arbor/js/city-geodata.js';
 import { fingerprint } from '../../Web/js/road-field.js';
 import { project, roadSamples, survey } from './road-survey.mjs';
 

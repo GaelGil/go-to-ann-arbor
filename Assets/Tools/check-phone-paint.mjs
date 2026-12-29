@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { Worker as WorkerThread } from 'node:worker_threads';
 import './offline-scene.mjs';
-location.search = '?season=12-15&tier=phone';
+location.search = '?world=ann-arbor&season=12-15&tier=phone';
 
 const THREE = await import('three/webgpu');
 const { TIER } = await import('../../Web/js/device-tier.js');

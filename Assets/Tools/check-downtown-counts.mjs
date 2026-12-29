@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import './offline-scene.mjs';
 
-location.search = '?tier=' + (process.argv[2] || 'full');
+location.search = '?world=ann-arbor&tier=' + (process.argv[2] || 'full');
 globalThis.Path2D = class extends Path2D { roundRect() {} arc() {} };
 const THREE = await import('three/webgpu');
 const { COUNTERS, bikeway } = await import('../../Web/js/downtown-counts.js');

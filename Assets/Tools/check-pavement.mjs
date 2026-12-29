@@ -1,7 +1,7 @@
 // node Assets/Tools/check-pavement.mjs
 import assert from 'node:assert/strict';
 import './offline-scene.mjs';
-const { GEO } = await import('../../Web/js/city-geodata.js');
+const { GEO } = await import('../../Web/worlds/ann-arbor/js/city-geodata.js');
 const { fingerprint } = await import('../../Web/js/road-field.js');
 const { pavementRatings, pavementKey } = await import('../../Web/js/pavement-ratings.js');
 const { treatmentAt, pavementAt } = await import('../../Web/js/road-map.js');

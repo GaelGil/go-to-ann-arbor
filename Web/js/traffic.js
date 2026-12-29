@@ -21,7 +21,7 @@ import {
   carAttributes,
   createLoftedCarMaterial,
   carStyleCode,
-  annArborCar,
+  cityCar,
   buildLightbarGeometry,
   createLightbarMaterial
 } from './cars.js';
@@ -305,7 +305,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   const policeBlack = new THREE.Color(0x0b0c0f);
   const policeNavy = new THREE.Color(0x131c3a);
   // Of every 20 cars: 6 sedans (hybrids, compacts, the odd old wagon), 5 SUVs and crossovers (wagons, small crossovers,
-  // CR-Vs), 2 minivans, 3 pickups and a van; no cabs. Every 20th sedan is a sports car. Colours in annArborCar().
+  // CR-Vs), 2 minivans, 3 pickups and a van; no cabs. Every 20th sedan is a sports car. Colours come from cityCar().
   // Lamp: and electric ones, Ann Arbor having plenty: of every 20, two electric sedans, an electric hatchback and, now and
   // then, a wedge truck (every 6th of the sedans' slots), the electric SUV (every 8th SUV) and pickup (every 8th pickup)
   const FLEET_MIX = ['sedan', 'evsedan', 'van', 'sedan', 'suv', 'sedan', 'evhatch', 'minivan', 'suv', 'pickup',
@@ -378,13 +378,13 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       style = 0;
     } else if (isPolice) {
       // (one of them AAPD's electric patrol car, black with white doors: livery 6, and an electric motor's sound)
-      const electric = !trap && (i % 100) === 56;
-      const blackAndWhite = ACTIVE_WORLD.id === 'san-francisco' || electric;
+      const electric = ACTIVE_WORLD.traffic.electricPatrol && !trap && (i % 100) === 56;
+      const blackAndWhite = ACTIVE_WORLD.traffic.policeStyle === 'black-and-white' || electric;
       col = blackAndWhite ? policeBlack : policeNavy;
       style = carStyleCode({ livery: blackAndWhite ? 6 : 1, metallic: 1, trim: 2, wheel: 3, plate: i });
       policeCounts[bodyType]++;
     } else {
-      const look = annArborCar(bodyType, counts[bodyType] * 7 + i);
+      const look = cityCar(bodyType, counts[bodyType] * 7 + i);
       col = new THREE.Color(look.hex);
       // U-M's blue vans and pickups carry the university fleet's maize badge
       style = look.hex === 0x00274c ? (look.style & ~7) + 2 : look.style;
@@ -417,7 +417,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       deco: isPolice || ambulance || moto || curb ? 0 : decoOf(bodyType, (i * 0.618034 + 0.37) % 1),
       // (a bike on a roof rack or a hitch rack behind: car-bikes.js)
       rack: isPolice || ambulance || moto || curb ? 0 : rackOf(bodyType, (i * 0.414214 + 0.11) % 1), bikeHex: bikeHexOf((i * 0.7548 + 0.2) % 1), bike: true });
-    if (isPolice && (style & 7) === 6 && ACTIVE_WORLD.id === 'ann-arbor') car.engine = 'electric';
+    if (isPolice && (style & 7) === 6 && ACTIVE_WORLD.traffic.electricPatrol) car.engine = 'electric';
     if (curb) car.curbSpeed = MOTO_SPECS[bodyType].curbSpeed * (0.85 + (i % 7) * 0.05);
     cars.push(car);
   }
@@ -5225,7 +5225,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       ...(v.rack ? { rack: v.rack, bikeHex: v.bikeHex, bike: v.bike } : {}),
       x: v.x, z: v.z, yaw: v.yaw + (v.yawOffset || 0), speed: v.speed, steer: v.steer || 0 };
     v.edge = null; v.conn = null; v.trail = null; v.commit = null; v.speed = 0; v.blink = 0;
-    const look = annArborCar(v.bodyType, Math.floor(Math.random() * 1000));
+    const look = cityCar(v.bodyType, Math.floor(Math.random() * 1000));
     takeColor.setHex(look.hex);
     v.paint = [Math.fround(takeColor.r), Math.fround(takeColor.g), Math.fround(takeColor.b)];
     v.style = look.hex === 0x00274c ? (look.style & ~7) + 2 : look.style;
@@ -5479,7 +5479,7 @@ function createHighwayTraffic(scene, lanes, opts = {}) {
       const h = rand();
       // Fewer vans than in town: commercial vehicles are barred from the parkways
       const kind = h < 0.025 ? 'sports' : h < 0.031 ? 'muscle' : h < 0.034 ? 'supercar' : h < 0.04 ? 'roadster' : h < 0.045 ? 'gt' : h < 0.075 ? 'coupe' : h < 0.31 ? 'sedan' : h < 0.39 ? 'evsedan' : h < 0.43 ? 'evhatch' : h < 0.44 ? 'wedgetruck' : h < 0.46 ? 'evsuv' : h < 0.75 ? 'suv' : h < 0.84 ? 'minivan' : h < 0.947 ? 'pickup' : h < 0.96 ? 'evpickup' : 'van';
-      const entry = annArborCar(kind, Math.floor(rand() * 1000));
+      const entry = cityCar(kind, Math.floor(rand() * 1000));
       const col = new THREE.Color(entry.hex);
       const spec = BODY_SPECS[kind];
       // (float32 values, so update() can tell whether an instance slot's paint changes by comparing with the buffer)

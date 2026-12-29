@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import './offline-scene.mjs';
 
-location.search = '?season=11-21&tier=' + (process.argv[2] || 'full');
+location.search = '?world=ann-arbor&season=11-21&tier=' + (process.argv[2] || 'full');
 const { REAL_BUILDINGS } = await import('../../Web/js/building-geodata.js');
 const { detachedGarage } = await import('../../Web/js/detached-garages.js');
 const { LIFT } = await import('../../Web/js/ground-lifts.js');

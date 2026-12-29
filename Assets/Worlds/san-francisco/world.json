@@ -1,0 +1,62 @@
+{
+  "id": "san-francisco",
+  "default": true,
+  "runtime": {
+    "label": "San Francisco",
+    "outsideLabel": "Outside San Francisco",
+    "timeZone": "America/Los_Angeles",
+    "weatherStation": "KSFO",
+    "winterDormancy": false,
+    "startLabel": "24th",
+    "start": { "x": -965.7, "z": 3957.6, "heading": 3.141592653589793 },
+    "modules": {
+      "cityData": "js/city-data.js",
+      "landmarks": "js/landmarks.js",
+      "buildingStyle": "js/city-building-style.js"
+    },
+    "transitFeeds": [
+      {
+        "id": "muni",
+        "asset": "data/muni.json.gz",
+        "routeTypes": [3, 11],
+        "vehicleStyle": 2,
+        "brand": { "label": "Muni", "city": "San Francisco", "primary": "#c41230", "accent": "#ffffff" }
+      }
+    ],
+    "radio": { "asset": "data/radio.json" },
+    "vehicle": { "plateStyle": "california" },
+    "traffic": { "policeStyle": "black-and-white", "electricPatrol": false },
+    "capabilities": []
+  },
+  "build": {
+    "entry": "tools/build.py"
+  },
+  "upstream": {
+    "repository": "https://github.com/kcm/go-to-anywhere",
+    "commit": "fc5e1694497cabb7ef68cfdf4be7437f763d81cf",
+    "builder": "tools/build-city-pack.py",
+    "city": "sanfrancisco"
+  },
+  "landmarks": {
+    "repository": "https://github.com/unable12/slop-sanfrancisco",
+    "commit": "bdd5d37ed5f5cbb93402e677044f49e498b267e2",
+    "data": "san-francisco-landmarks.json"
+  },
+  "frame": {
+    "lat0": 37.7879,
+    "lon0": -122.4075,
+    "bbox": [37.708, -122.515, 37.829, -122.356]
+  },
+  "sources": {
+    "boundary": "https://services3.arcgis.com/uknczv4rpevve42E/arcgis/rest/services/California_Cities_and_Identifiers_Blue_Version_view/FeatureServer/2/query?where=CDT_NAME_SHORT%3D%27San%20Francisco%27&outFields=CDT_NAME_SHORT%2COFFSHORE&outSR=4326&returnGeometry=true&f=geojson",
+    "buildings": "https://data.sf.gov/resource/ynuv-fyni.geojson",
+    "streetTrees": "https://data.sf.gov/resource/tkzw-k3nq.json",
+    "canopy": "https://data.sf.gov/resource/ni2e-vpbg.geojson",
+    "gtfs": "https://muni-gtfs.apps.sfmta.com/data/muni_gtfs-current.zip",
+    "terrain": "https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer/exportImage"
+  },
+  "transit": {
+    "routeTypes": [3, 11]
+  },
+  "canopyMinAcres": 0.005
+}

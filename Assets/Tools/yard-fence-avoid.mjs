@@ -4,10 +4,11 @@
 // the Border to Border Trail and the hiking trails, the parks, and the places that already have a fence of their own
 // (the dog parks, the airport, the band shell). The ball diamonds and the pools are read from their own data files.
 import './offline-scene.mjs';
+globalThis.location = { search: '?world=ann-arbor&season=12-15&tier=full' };
 
-const { GEO } = await import('../../Web/js/city-geodata.js');
+const { GEO } = await import('../../Web/js/world-geodata.js');
 const { TRAILS, HIKING_PATHS } = await import('../../Web/js/hiking-trails.js');
-const { B2B_WAYS } = await import('../../Web/js/b2b-data.js');
+const { B2B_WAYS } = await import('../../Web/worlds/ann-arbor/js/b2b-data.js');
 const { DOG_PARKS } = await import('../../Web/js/dog-park-sites.js');
 const { AIRPORT } = await import('../../Web/js/airport-data.js');
 

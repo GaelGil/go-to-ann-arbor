@@ -1,0 +1,6 @@
+{
+  "stations": [
+    { "dial": "88.5", "call": "KQED", "about": "Bay Area news and public radio", "url": "https://streams.kqed.org/kqedradio.mp3" },
+    { "dial": "Online", "call": "BFF.fm", "about": "Independent community radio from the Mission", "url": "https://stream.bff.fm/1/mp3.mp3" }
+  ]
+}

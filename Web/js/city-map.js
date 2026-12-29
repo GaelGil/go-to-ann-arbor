@@ -28,7 +28,7 @@ import { asset } from './city-asset.js';
 import { worldHas } from './world-pack.js';
 
 const HAS_AIRPORT = worldHas('airport');
-const HAS_B2B = worldHas('b2b');
+const HAS_B2B = worldHas('trail-network');
 const AIRPORT = HAS_AIRPORT ? AUTHORED_AIRPORT : { bounds: [], buildings: [], aprons: [], runways: [], taxiways: [] };
 
 // The city's street addresses (build-address-search.py), loaded the first time a search starts with a house number

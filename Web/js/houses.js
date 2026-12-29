@@ -1644,10 +1644,10 @@ function buildHouses(records, addresses = null, { quiet = false, streamed = fals
     const h = Math.max(3, r.height);
     const said = [0, 1, 1.5, 2, 0][look >> 18 & 7] || 0;
     const apt = !garage && !historic && (!year || year >= 1940) && area >= APARTMENT_AREA;
-    const modern = BUILDING_STYLE.id === 'san-francisco' ? archetype === 'large' && !historic : modernHouse(r, year, historic, garage);
-    const storeys = garage ? 0 : said || (BUILDING_STYLE.id === 'san-francisco' && archetype === 'victorian'
+    const modern = BUILDING_STYLE.largeHomesAreModern ? archetype === 'large' && !historic : modernHouse(r, year, historic, garage);
+    const storeys = garage ? 0 : said || (BUILDING_STYLE.victorianStoreys && archetype === 'victorian'
       ? (h < 4.6 ? 1.5 : h < 8 ? 2 : 3)
-      : BUILDING_STYLE.id === 'san-francisco' && archetype === 'large'
+      : BUILDING_STYLE.largeHomesAreModern && archetype === 'large'
         ? Math.max(2, postwarStoreys(h))
         : apt ? apartmentStoreys(h) : modern ? postwarStoreys(h) : h < 4.6 ? 1 : h < 6.6 ? 1.5 : h < 10 ? 2 : 3);
     const ranch = storeys === 1 && (said === 1 || !historic);
@@ -1765,9 +1765,9 @@ function buildHouses(records, addresses = null, { quiet = false, streamed = fals
     // the measured ridge; a skillion a lean-to over the whole house, its high wall up to the roof
     if (lidar && type !== 'flat') along = lidar.along;
     if (lidar && tag === 6) type = 'shed';
-    // The lighter tier keeps San Francisco's Victorian roofs simple without changing their existing orientation.
-    const sfVictorianLow = TIER.name === 'slow' && BUILDING_STYLE.id === 'san-francisco' && archetype === 'victorian';
-    if (sfVictorianLow) {
+    // A city may choose a simpler Victorian roof for its lighter device tier.
+    const simpleVictorianLow = TIER.name === 'slow' && BUILDING_STYLE.simpleVictorianRoofsOnSlowTier && archetype === 'victorian';
+    if (simpleVictorianLow) {
       const flatVictorian = id(22) < 0.30;
       type = flatVictorian ? 'flat' : 'gable';
     }
@@ -2580,7 +2580,7 @@ function buildHouses(records, addresses = null, { quiet = false, streamed = fals
   }
 
   const group = new THREE.Group();
-  group.name = 'AnnArborHouses';
+  group.name = 'CityHouses';
   for (const c of cells.values()) {
     if (c.idx.length) {
       const geo = new THREE.BufferGeometry();
@@ -2809,7 +2809,7 @@ async function streamHouses(records, addresses, { radius, x, z, farCut = 1 }) {
     cells.get(key).push(r);
   }
   const group = new THREE.Group();
-  group.name = 'AnnArborHouses';
+  group.name = 'CityHouses';
   const built = new Map();
   const distance = (key, px, pz) => {
     const cx = Math.round(key / 100000), cz = key - cx * 100000;
@@ -2965,10 +2965,10 @@ function homeWalls(r) {
   const historic = historicDistrictAt(r.cx, r.cz) !== null || (year > 0 && year < 1915) || archetype === 'victorian';
   const said = [0, 1, 1.5, 2, 0][look >> 18 & 7] || 0;
   const apt = !historic && (!year || year >= 1940) && area >= APARTMENT_AREA;
-  const modern = BUILDING_STYLE.id === 'san-francisco' ? archetype === 'large' && !historic : modernHouse(r, year, historic, false);
-  const storeys = said || (BUILDING_STYLE.id === 'san-francisco' && archetype === 'victorian'
+  const modern = BUILDING_STYLE.largeHomesAreModern ? archetype === 'large' && !historic : modernHouse(r, year, historic, false);
+  const storeys = said || (BUILDING_STYLE.victorianStoreys && archetype === 'victorian'
     ? (h < 4.6 ? 1.5 : h < 8 ? 2 : 3)
-    : BUILDING_STYLE.id === 'san-francisco' && archetype === 'large'
+    : BUILDING_STYLE.largeHomesAreModern && archetype === 'large'
       ? Math.max(2, postwarStoreys(h))
       : apt ? apartmentStoreys(h) : modern ? postwarStoreys(h) : h < 4.6 ? 1 : h < 6.6 ? 1.5 : h < 10 ? 2 : 3);
   const ranch = storeys === 1 && (said === 1 || !historic);
@@ -3012,10 +3012,10 @@ export function houseFarLook(r) {
   const historic = !garage && (historicDistrictAt(r.cx, r.cz) !== null || (year > 0 && year < 1915) || archetype === 'victorian');
   const said = [0, 1, 1.5, 2, 0][look >> 18 & 7] || 0;
   const apt = !garage && !historic && (!year || year >= 1940) && area >= APARTMENT_AREA;
-  const modern = BUILDING_STYLE.id === 'san-francisco' ? archetype === 'large' && !historic : modernHouse(r, year, historic, garage);
-  const storeys = garage ? 0 : said || (BUILDING_STYLE.id === 'san-francisco' && archetype === 'victorian'
+  const modern = BUILDING_STYLE.largeHomesAreModern ? archetype === 'large' && !historic : modernHouse(r, year, historic, garage);
+  const storeys = garage ? 0 : said || (BUILDING_STYLE.victorianStoreys && archetype === 'victorian'
     ? (h < 4.6 ? 1.5 : h < 8 ? 2 : 3)
-    : BUILDING_STYLE.id === 'san-francisco' && archetype === 'large'
+    : BUILDING_STYLE.largeHomesAreModern && archetype === 'large'
       ? Math.max(2, postwarStoreys(h))
       : apt ? apartmentStoreys(h) : modern ? postwarStoreys(h) : h < 4.6 ? 1 : h < 6.6 ? 1.5 : h < 10 ? 2 : 3);
   const ranch = storeys === 1 && (said === 1 || !historic);
@@ -3041,18 +3041,18 @@ export function houseFarLook(r) {
   const lid = garage && !detached ? null : lidarRoof(r, fb.ax, fb.az);
   const lidar = lid && (!mapped || mapped === lid.shape) ? lid : null;
   const tag = mapped || (lidar ? lidar.shape : 0);
-  const sfVictorianLow = TIER.name === 'slow' && BUILDING_STYLE.id === 'san-francisco' && archetype === 'victorian';
-  const flatVictorian = sfVictorianLow && id(22) < 0.30;
+  const simpleVictorianLow = TIER.name === 'slow' && BUILDING_STYLE.simpleVictorianRoofsOnSlowTier && archetype === 'victorian';
+  const flatVictorian = simpleVictorianLow && id(22) < 0.30;
   const across = !!lidar && tag !== 3 && lidar.along === 'v';
   const eave = detached ? detachedEave(h, lidar) : lidar ? Math.min(h - 0.5, Math.max(2.4, lidar.eave))
     : garage ? Math.max(2.4, Math.min(3, h - 1)) : fh + (storeys === 1.5 ? 3.25 : Math.floor(storeys) * 2.8 + 0.2);
   const pitch = lidar ? Math.min(1.35, Math.max(0.18, lidar.pitch))
     : garage ? 0.45 : apt ? 0.36 : storeys === 1.5 ? 0.95 : ranch ? 0.42 : historic ? 0.85 : modern ? 0.5 : 0.7;
   const half = (across ? fb.L : fb.W) / 2;
-  const rise = (tag === 3 && !sfVictorianLow) || flatVictorian ? 0 : lidar
+  const rise = (tag === 3 && !simpleVictorianLow) || flatVictorian ? 0 : lidar
     ? Math.max(0.5, Math.min(6.5, (tag === 6 ? 2 : 1) * half * pitch, lidar.rise > 0 ? lidar.rise * 1.2 + 0.3 : 6.5))
     : Math.max(0.9, Math.min(garage ? 2 : apt ? 2.6 : 6.5, fb.W / 2 * pitch));
   const key = Math.floor(r.cx / STREAM_CELL) * 100000 + Math.floor(r.cz / STREAM_CELL);
   return { box: fb, area, garage, wall, roof: pick(SHINGLES, id(5)), eave, rise, key, across,
-    hip: !sfVictorianLow && !!lidar && tag === 2 };
+    hip: !simpleVictorianLow && !!lidar && tag === 2 };
 }

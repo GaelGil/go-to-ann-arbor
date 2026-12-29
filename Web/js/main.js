@@ -1,7 +1,7 @@
 // Lamp's game runtime first: in Lamp's preview it sets the clock and random numbers before anything reads them.
 import { game, hot, save, load, log, input, onInput, label, glyph, pendingRestore, rumble, BUTTON, STICK, TRIGGER } from '../lamp-game.js';
 import { asset } from './city-asset.js';
-import { ACTIVE_WORLD, worldAsset, worldAssets, worldHas } from './world-pack.js';
+import { ACTIVE_WORLD, worldAsset, worldAssets, worldHas, worldModule } from './world-pack.js';
 import { worldLoad, worldSave } from './world-state.js';
 import { sunShadowPass } from './shadow-cadence.js';
 import { firstDraws } from './first-draws.js';
@@ -153,8 +153,9 @@ import { buildFarCity } from './far-city.js';
 import { createFarArterials } from './far-traffic.js';
 import { createParkedLife } from './parked-life.js';
 
-const buildWorldLandmarks = ACTIVE_WORLD.landmarks
-  ? (await import(new URL(`../${worldAsset(ACTIVE_WORLD.landmarks)}`, import.meta.url))).buildLandmarks
+const landmarkModule = worldModule('landmarks');
+const buildWorldLandmarks = landmarkModule
+  ? (await import(new URL(`../${landmarkModule}`, import.meta.url))).buildLandmarks
   : null;
 
 // the code and its data in (index.html says so on the loading screen when they don't come)
@@ -380,7 +381,7 @@ async function initApp() {
     const at = (saved?.version === 2 && saved.entities?.[saved.activeMode]) || ACTIVE_WORLD.start;
     streamGround(TIER.stream, Number.isFinite(at.x) ? at.x : ACTIVE_WORLD.start.x, Number.isFinite(at.z) ? at.z : ACTIVE_WORLD.start.z);
   }
-  // 3. Build Ann Arbor's Geography, Landmarks, Blocks, Street Details & Traffic
+  // 3. Build the active city's geography, landmarks, blocks, street details and traffic.
   // Lamp: each part of the city is built into a group of its own, set on the ground and cut for culling there
   // (cityPart), and kept through a change that isn't its own (see the top of this file): `inputs` are what it's built
   // from, so a part built again builds again the parts made from it. Each part's time is in the "[init]" line.
@@ -468,14 +469,14 @@ async function initApp() {
   const bleachersPart = await live.keep('bleachers', () => cityPart((g) => buildBleachers(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/bleachers.js', 'data/bleachers.json'] });
   // the docks and boat launches on the river and its ponds, with boats tied up (boat-docks.js)
   const docksPart = await live.keep('boatDocks', () => cityPart((g) => buildBoatDocks(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/boat-docks.js', 'js/dock-fit.js', 'js/touring-kayak.js', 'js/watercraft.js', 'js/timber.js', 'data/boat-docks.json'] });
-  // the Ann Arbor Skatepark in Veterans Memorial Park (skate-park.js)
+  // the active city's configured skate park (skate-park.js)
   const skatePart = await live.keep('skatePark', () => cityPart((g) => buildSkatePark(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/skate-park.js', 'js/tsl-materials.js', 'data/skate-park.json'] });
   // what's on the mountain bike trails: rocks, roots, logs, berms, tabletops and trail posts (mtb-trails.js)
   const mtbPart = await live.keep('mtbTrails', () => cityPart((g) => buildMtbTrails(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/mtb-trails.js', 'data/mtb-trails.json'] });
   // the Border to Border Trail's fresh asphalt and centre line, its wayfinding signs and markers (b2b-trail.js)
-  const b2bPart = await live.keep('b2bTrail', () => featurePart('b2b', (g) => buildB2BTrail(g, cityUniforms, treeWind), () => ({}), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/b2b-trail.js', 'js/trail-bed.js', 'js/trail-finish.js', 'js/b2b-route.js', 'js/b2b-data.js'] });
-  // Ann Arbor's brick streets by Kerrytown and the Old Fourth Ward, paved over the asphalt (brick-streets.js)
-  const brickPart = await live.keep('brickStreets', () => featurePart('ann-arbor-landmarks', async (g) => {
+  const b2bPart = await live.keep('b2bTrail', () => featurePart('trail-network', (g) => buildB2BTrail(g, cityUniforms, treeWind), () => ({}), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/b2b-trail.js', 'js/trail-bed.js', 'js/trail-finish.js', 'js/b2b-route.js', 'js/b2b-data.js'] });
+  // authored brick streets, paved over the asphalt (brick-streets.js)
+  const brickPart = await live.keep('brickStreets', () => featurePart('authored-city', async (g) => {
     const made = buildBrickStreets(g);
     await setOnTerrain(g); // cut along the road's own triangles, 3 mm over it (brick-streets.js)
     return made;
@@ -483,11 +484,11 @@ async function initApp() {
   // the overhead wires of the older neighbourhoods and arterials: wooden poles, crossarms, sagging lines (utility-poles.js)
   const polesPart = live.keep('utilityPoles', () => cityPart((g) => buildUtilityPoles(g, paved, cityUniforms, barriersPart.made.byRail), { cull: setupSceneCulling, still: true }),
     { inputs: [heights, barriersPart], from: ['js/utility-poles.js', 'js/rail-grid.js', 'js/wheel-support.js', 'js/timber.js', 'js/surface-tile.js'] });
-  // Ann Arbor Municipal Airport south of town, with helicopters parked by the FBO to fly (airport.js)
+  // an optional city airport, with helicopters parked by the FBO to fly (airport.js)
   const airportPart = live.keep('airport', () => featurePart('airport', (g) => createAirport(g), emptyAirport), { inputs: [heights], from: ['js/airport.js', 'js/airport-data.js'] });
   // Lamp: the moon in its real phase (moon.js)
   const moonPart = live.keep('moon', () => cityPart((g) => createMoon(g)), { from: ['js/moon.js'] });
-  // the stars where they really are over Ann Arbor at the game's time (sky-stars.js)
+  // the stars over the active city at the game's time (sky-stars.js)
   const starsPart = live.keep('stars', () => cityPart((g) => createStars(g)), { from: ['js/sky-stars.js', 'js/star-catalog.js'] });
   // how dark the sky is round a camera: the town's glow washes out the faint stars downtown, less out in the country
   // or high up (0 downtown, 1 dark)
@@ -502,16 +503,16 @@ async function initApp() {
   const outskirts = outskirtsPart.made;
   markInit('outskirts');
   await showLoadingStage(`Building ${ACTIVE_WORLD.label}'s landmarks...`);
-  const landmarks = live.keep('landmarks', () => cityPart((g) => buildWorldLandmarks ? buildWorldLandmarks(g) : emptyLandmarks(), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: [CITY_MAP, 'js/stadium-geodata.js', 'js/stadium-shape.js', 'js/stadium-seating.js', 'js/sports-posts.js', 'js/campus-landmarks.js', 'js/more-landmarks.js', 'js/nickels-arcade.js', 'js/dairy-layout.js', 'js/dairy-interior.js', 'js/dairy-surface.js', 'js/dairy-art.js', 'js/dairy-display.js', 'assets/dairy-food.jpg', 'assets/dairy-album.jpg', 'js/depot.js', 'js/depot-art.js', 'js/depot-site.js', 'js/depot-surface.js', 'js/street-reflections.js', 'js/metalwork.js', 'js/surface-tile.js', 'js/landmark-glass.js', 'js/skyline-reflections.js', 'js/merge-static.js', ...(ACTIVE_WORLD.landmarks ? [worldAsset(ACTIVE_WORLD.landmarks)] : [])] });
+  const landmarks = live.keep('landmarks', () => cityPart((g) => buildWorldLandmarks ? buildWorldLandmarks(g) : emptyLandmarks(), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: [CITY_MAP, 'js/stadium-geodata.js', 'js/stadium-shape.js', 'js/stadium-seating.js', 'js/sports-posts.js', 'js/campus-landmarks.js', 'js/more-landmarks.js', 'js/nickels-arcade.js', 'js/dairy-layout.js', 'js/dairy-interior.js', 'js/dairy-surface.js', 'js/dairy-art.js', 'js/dairy-display.js', 'assets/dairy-food.jpg', 'assets/dairy-album.jpg', 'js/depot.js', 'js/depot-art.js', 'js/depot-site.js', 'js/depot-surface.js', 'js/metalwork.js', 'js/surface-tile.js', 'js/landmark-glass.js', 'js/skyline-reflections.js', 'js/merge-static.js', ...(landmarkModule ? [landmarkModule] : [])] });
   // the parking structures, to drive up floor by floor; they stand in for the survey's blocks (parking-structures.js)
-  const parkingPart = await live.keep('parkingStructures', () => featurePart('ann-arbor-landmarks', (g) => buildParkingStructures(g), emptyParking, { cull: setupSceneCulling, still: true }),
+  const parkingPart = await live.keep('parkingStructures', () => featurePart('authored-city', (g) => buildParkingStructures(g), emptyParking, { cull: setupSceneCulling, still: true }),
     { inputs: [heights], from: ['js/parking-structures.js', 'data/parking-structures.json'] });
   // the West Park Band Shell, closed and fenced in, in place of the survey's block (band-shell.js)
-  const bandShellPart = live.keep('bandShell', () => featurePart('ann-arbor-landmarks', (g) => buildBandShell(g), () => ({ colliders: [], footprint: null }), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/band-shell.js'] });
+  const bandShellPart = live.keep('bandShell', () => featurePart('authored-city', (g) => buildBandShell(g), () => ({ colliders: [], footprint: null }), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/band-shell.js'] });
   // the town's public restrooms and portable toilets, where the map has them (restrooms.js)
   const restroomsPart = await live.keep('restrooms', () => cityPart((g) => buildRestrooms(g), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/restrooms.js', 'data/restrooms.json'] });
   // houses drafted from street photos by Open Facades, each in place of the survey's block where it really stands (drafted-houses.js)
-  const draftedPart = await live.keep('draftedHouses', () => featurePart('ann-arbor-landmarks', (g) => buildDraftedHouses(g), () => ({ colliders: [], entries: [], yard: [], fences: [] }), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/drafted-houses.js', 'js/drafted-steps.js', 'js/drafted-joinery.js', 'js/drafted-door.js', 'js/drafted-glass.js', 'js/house-glass.js', 'js/drafted/spec-render.js', 'js/drafted/generator.js', 'js/drafted-yards.js', 'data/drafted-houses.json'] });
+  const draftedPart = await live.keep('draftedHouses', () => featurePart('authored-city', (g) => buildDraftedHouses(g), () => ({ colliders: [], entries: [], yard: [], fences: [] }), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: ['js/drafted-houses.js', 'js/drafted-steps.js', 'js/drafted-joinery.js', 'js/drafted-door.js', 'js/drafted-glass.js', 'js/house-glass.js', 'js/drafted/spec-render.js', 'js/drafted/generator.js', 'js/drafted-yards.js', 'data/drafted-houses.json'] });
   const landmarkColliders = [...landmarks.made.colliders, ...parkingPart.made.colliders, ...bandShellPart.made.colliders, ...restroomsPart.made.colliders, ...draftedPart.made.colliders];
   markInit('landmarks');
   await showLoadingStage('Generating building footprints and facades...');
@@ -552,7 +553,7 @@ async function initApp() {
   markInit('blocks');
   // Lamp: the far city, every building and house past the detailed ones' reach as a plain block (far-city.js)
   const farCityPart = live.keep('farCity', () => cityPart((g) => buildFarCity(g, cityBlocks.farRecords,
-    blocks.group.getObjectByName('AnnArborHouses')?.userData.stream), { still: true }),
+    blocks.group.getObjectByName('CityHouses')?.userData.stream), { still: true }),
   { inputs: [heights, blocks], from: ['js/far-city.js', 'js/houses.js'] });
   const allColliders = [...landmarkColliders, ...cityBlocks.colliders, ...outskirts.colliders, ...(cityGrid.colliders || [])];
 
@@ -659,7 +660,7 @@ async function initApp() {
   // where streets cross the tracks at grade, with gates (build-rail-crossings.py, OpenStreetMap)
   const crossingBytes = await asset('data/rail-crossings.json');
   const railCrossings = crossingBytes ? JSON.parse(new TextDecoder().decode(crossingBytes)) : [];
-  // Amtrak's Wolverine stops at Ann Arbor on its timetable (build-wolverine.py, from Amtrak's GTFS feed)
+  // the configured intercity rail timetable (build-wolverine.py, from GTFS)
   const wolverineBytes = await asset('data/wolverine.json');
   const wolverine = wolverineBytes ? JSON.parse(new TextDecoder().decode(wolverineBytes)) : null;
   // its tracks and ties culled by distance like the rest of the town (their own cull distances), not drawn whole from
@@ -696,7 +697,7 @@ async function initApp() {
     { cull: mobile ? setupSceneCulling : null }), { inputs: [heights], from: ['js/snow-banks.js'] });
   const snowBanks = snowBanksPart.made;
   // Cars parked in the lots and along the main streets downtown, solid to the player (parked-cars.js)
-  const parkedPart = live.keep('parkedCars', () => cityPart((g) => buildParkedCars(g, railways.nearTrack, [...parkingPart.made.stalls, ...pumpSpots(gasStations), ...(worldHas('ann-arbor-landmarks') ? ARGUS_STALLS : [])], (x, z) => truckRigs.keepOut(x, z) || specials.keepOut(x, z) || snowBanks.keepOut(x, z) || humpsPart.made.keepOut(x, z) || bikeRoutesPart.made.keepOut(x, z), truckRigs.pickupSpots,
+  const parkedPart = live.keep('parkedCars', () => cityPart((g) => buildParkedCars(g, railways.nearTrack, [...parkingPart.made.stalls, ...pumpSpots(gasStations), ...(worldHas('authored-city') ? ARGUS_STALLS : [])], (x, z) => truckRigs.keepOut(x, z) || specials.keepOut(x, z) || snowBanks.keepOut(x, z) || humpsPart.made.keepOut(x, z) || bikeRoutesPart.made.keepOut(x, z), truckRigs.pickupSpots,
     (x, z) => controllerManager.solidAt(x, groundHeight(x, z) + 1, z), busBays)), { inputs: [heights, traffic, parkingPart, rigsPart, specialsPart, snowBanksPart, humpsPart, bikeRoutesPart], from: ['js/parked-cars.js', 'js/car-shade.js', 'js/axle-contact.js', 'js/curb-parking.js', 'js/railways.js', 'js/gas-stations.js', 'js/more-landmarks.js', 'data/curb-cuts.bin.gz'] });
   const parkedCars = parkedPart.made;
   // Kayaks pulled up on the river's banks at the parks, to get into there (kayak-launches.js)
@@ -1015,9 +1016,9 @@ async function initApp() {
     lying.add(it.obstruction);
     log(`[knock] a ${it.kind} lies across ${Math.round(L)} m, ${wall ? 'a wall' : timber ? 'a log' : 'a bump'}`);
   }
-  // Lamp: Ann Arbor's animals, near the player only; never anyone's obstacle (animals.js)
+  // Local animals, near the player only; never anyone's obstacle (animals.js)
   // (none on the Xbox, where they're never shown: an empty part, so their models and shaders aren't made there at all)
-  const animalsPart = live.keep('animals', () => cityPart((g) => (NO_ANIMALS || !worldHas('ann-arbor-landmarks') ? { update() {} } : buildAnimals(g))), { inputs: [heights, details], from: ['js/animals.js', 'js/utility-poles.js', 'js/animal-models.js', 'js/animal-birds.js', 'js/river-birds.js', 'js/city-birds.js', 'js/deer.js'] });
+  const animalsPart = live.keep('animals', () => cityPart((g) => (NO_ANIMALS || !worldHas('authored-city') ? { update() {} } : buildAnimals(g))), { inputs: [heights, details], from: ['js/animals.js', 'js/utility-poles.js', 'js/animal-models.js', 'js/animal-birds.js', 'js/river-birds.js', 'js/city-birds.js', 'js/deer.js'] });
   // the rooms behind the shopfronts' glass, near the player: furniture and people (shop-interiors.js)
   const shopRoomsPart = live.keep('shopRooms', () => cityPart((g) => createShopInteriors(g)), { inputs: [blocks], from: ['js/shop-interiors.js', 'js/shop-light.js', 'js/reflected-traffic.js', 'js/mirror-traffic.js', 'js/street-reflections.js', 'js/shop-holiday.js', 'js/shop-kits.js', 'js/shop-kits-b.js', 'js/shop-kits-c.js', 'js/shop-kit-core.js', 'js/shop-types.js'] });
   // the shops walked into on foot (more-landmarks.js: Washtenaw Dairy, the farm stop on W Liberty): their doors, and
@@ -1043,7 +1044,7 @@ async function initApp() {
   // What a part hooks on its scene's renders is on its group, which three.js never calls (the trees follow the view
   // camera for their level of detail, trees.js): the scene calls it for each part.
   // the houses near the player, on a phone (houses.js streamHouses)
-  const houseStream = blocks.group.getObjectByName('AnnArborHouses')?.userData.stream;
+  const houseStream = blocks.group.getObjectByName('CityHouses')?.userData.stream;
   // the curbside mailboxes of the houses built near the player, solid and knocked over while their houses are here
   // (none where a street tree, a pole, a sign or a hydrant already stands on the tree lawn: that one's left out)
   const postsOf = new Map();
@@ -1160,7 +1161,7 @@ async function initApp() {
   // (only once there is snow: on a bare day the materials keep their shaders as they are)
   // (a pool's coping, deck and chairs too, but not what's under its water or floats on it: the water's left open, as
   // nothing says which pools are covered)
-  // (asked again when Ann Arbor's date turns over while it's played: watchDate below; a material's dressed once)
+  // (asked again when the city's date turns over while it's played: watchDate below; a material's dressed once)
   let snowCover = 0, refreshSledding;
   const coverWithSnow = () => loadSnowCover().then((cover) => {
     snowCover = cover;
@@ -1215,7 +1216,7 @@ async function initApp() {
   const controllerManager = new ThirdPersonControllerManager(scene, allColliders);
   controllerManager.agilityTop = dogParks.top;
   colliderManagers.push(controllerManager);
-  const houseGroup = blocks.group.getObjectByName('AnnArborHouses');
+  const houseGroup = blocks.group.getObjectByName('CityHouses');
   if (houseStream) {
     for (const made of houseStream.built.values()) housePosts(made, true);
     houseStream.onPosts = housePosts;
@@ -1329,7 +1330,7 @@ async function initApp() {
     if (p && !p.gone && !p.deck) racksPart.made.reserve(p.kind, p.x, p.z);
   }
   // Where each way of getting around starts, a view of the city at each (heading 0 faces south, PI north)
-  const SCENIC_STARTS = worldHas('ann-arbor-landmarks') ? {
+  const SCENIC_STARTS = worldHas('authored-city') ? {
     // on the Diag, looking up Ingalls Mall to Burton Tower and Hill Auditorium
     person: { x: 845, z: 242, heading: Math.atan2(797 - 845, 23 - 242) },
     // Main St at William, in the northbound lane, looking up downtown's shopfronts
@@ -1779,7 +1780,7 @@ async function initApp() {
   }
 
   // 6. Wire UI Controls (Strictly using safe DOM APIs: textContent, classList, addEventListener)
-  if (!worldHas('ann-arbor-landmarks')) {
+  if (!worldHas('authored-city')) {
     const popover = document.getElementById('teleport-popover');
     const title = (text) => Object.assign(document.createElement('div'), { className: 'pop-title', textContent: text });
     const destination = (id, name, sub) => {
@@ -3035,7 +3036,7 @@ async function initApp() {
     return stillList;
   }
 
-  // How many people and cars are out: by Ann Arbor's hour, weekday and U-M's term (town-clock.js, for the hour shown:
+  // How many people and cars are out: by the city's hour, weekday and local calendar (town-clock.js, for the hour shown:
   // the real one under Now, a look's own), and fewer people in rain, snow or hard cold
   function crowdBusy(timeId) {
     const t = townTime(timeId);
@@ -3512,7 +3513,7 @@ async function initApp() {
     const done = parkedCars.take(null, { ...BMX_HOME });
     if (done?.collider) addColliders([done.collider]);
   }
-  if (worldHas('ann-arbor-landmarks')) parkBmx();
+  if (worldHas('authored-city')) parkBmx();
   // How to do the BMX's tricks, on getting on it
   function rideTips(kind) {
     const pad = input().kind === 'controller';
@@ -3703,7 +3704,7 @@ async function initApp() {
       log(`[weather] ${w.live ? `${ACTIVE_WORLD.label} now` : 'offline, so'}: ${w.text}${w.tempF != null ? `, ${w.tempF}°F` : ''}`);
       if (lightingSystem.activePresetId === 'now') selectTime('now');
     });
-    if (worldHas('ann-arbor-landmarks')) {
+    if (worldHas('authored-city')) {
       // the Huron's flow at the USGS gauge, which the kayak's current follows
       // PFAS in the Huron by town, from the state's sampling: how much foam drifts on it
       fetchRiverPfas().then((r) => {
@@ -3712,7 +3713,7 @@ async function initApp() {
       });
       fetchRiverFlow().then((r) => {
         controllerManager.riverScale = r.scale;
-        log(`[river] ${r.live ? `Huron at Ann Arbor now: ${Math.round(r.cfs)} cubic feet a second` : 'offline, so its usual flow'}, current ×${r.scale.toFixed(2)}`);
+        log(`[river] ${r.live ? `${ACTIVE_WORLD.label} river now: ${Math.round(r.cfs)} cubic feet a second` : 'offline, so its usual flow'}, current ×${r.scale.toFixed(2)}`);
       });
     }
   };

@@ -1,7 +1,7 @@
 // node Assets/Tools/check-phone-drive.mjs
 import assert from 'node:assert/strict';
 import './offline-scene.mjs';
-location.search = '?season=12-17&tier=phone';
+location.search = '?world=ann-arbor&season=12-17&tier=phone';
 
 const THREE = await import('three/webgpu');
 const { createVertexPacker, unpackVertices, packGroundTile, readGroundTile } = await import('../../Web/js/vertex-pack.js');

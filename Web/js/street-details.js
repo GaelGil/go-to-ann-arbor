@@ -45,7 +45,6 @@ import { campusGrounds, campusTrees } from './campus-trees.js';
 import { CHAMPION_TREES } from './champion-trees.js';
 import { createFoodCartParts } from './street-props.js';
 import { pavedPlazaRects, bigParkClearings, parkTreeSites, parkLampSites, parkLampMeshes } from './city-grid.js';
-import { bryantParkLawn } from './landmarks.js';
 import { GEO } from './world-geodata.js';
 import { TRAILS, HIKING_PATHS } from './hiking-trails.js';
 import { trailGrid } from './trail-grid.js';
@@ -1301,26 +1300,9 @@ async function buildStreetDetails(scene, colliders = [], streetFurniture = null,
   const CP_LAWN_Y = 1.19;
   const mixSpecies = (r, plane, locust) => (r < plane ? 0 : (r < plane + locust ? 1 : 2));
 
-
-  // A. Bryant Park: double allées of London planes on the raised terraces along the Great Lawn's north & south sides
-  //    and its west end, framing the lawn the library's terrace looks out over (the lawn as fitted by landmarks.js)
-  const bpl = bryantParkLawn;
-  if (bpl) {
-    const ty = bpl.top - 0.2; // Lamp: the lawn's top is in world space already (it stands on the ground), so these sites are `world`
-    for (let tx = bpl.minX - 6; tx <= bpl.maxX + 6; tx += 6.5) {
-      for (const tz of [bpl.minZ - 5, bpl.minZ - 11.5, bpl.maxZ + 5, bpl.maxZ + 11.5]) {
-        treePositions.push({ x: tx, y: ty, z: tz, scale: 0.8, species: 0, world: true });
-      }
-    }
-    for (let tz = bpl.minZ; tz <= bpl.maxZ; tz += 6.5) {
-      treePositions.push({ x: bpl.minX - 6, y: ty, z: tz, scale: 0.82, species: 0, world: true });
-      treePositions.push({ x: bpl.minX - 12.5, y: ty, z: tz, scale: 0.76, species: 0, world: true });
-    }
-  }
-
-  // B. Central Park (59th to 110th St, 5th Ave to Central Park West; city-config.js BIG_PARK_BOUNDS), on the lawn
+  // A. Central Park (59th to 110th St, 5th Ave to Central Park West; city-config.js BIG_PARK_BOUNDS), on the lawn
   const cp = CPB;
-  // B1. Central Park South (59th St) dense woodland border
+  // A1. Central Park South (59th St) dense woodland border
   for (let tx = cp.minX + 8; tx <= cp.maxX - 8; tx += 9.5) {
     treePositions.push({ x: tx, y: CP_LAWN_Y, z: cp.maxZ - 5, scale: 0.95, species: 0 });
     treePositions.push({ x: tx + 3.5, y: CP_LAWN_Y, z: cp.maxZ - 16, scale: 1.0, species: mixSpecies(hashPos(tx, 1, 2), 0.5, 0.1) });
@@ -1329,7 +1311,7 @@ async function buildStreetDetails(scene, colliders = [], streetFurniture = null,
     }
   }
 
-  // B2. 5th Avenue & Central Park West perimeter rows inside the park wall
+  // A2. 5th Avenue & Central Park West perimeter rows inside the park wall
   for (let tz = cp.maxZ - 10; tz >= cp.minZ + 10; tz -= 14) {
     treePositions.push({ x: cp.maxX - 5, y: CP_LAWN_Y, z: tz, scale: 0.92, species: mixSpecies(hashPos(tz, 1, 1), 0.55, 0.1) });
     treePositions.push({ x: cp.maxX - 15, y: CP_LAWN_Y, z: tz - 6, scale: 0.98, species: mixSpecies(hashPos(tz, 2, 1), 0.3, 0.1) });

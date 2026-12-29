@@ -5,7 +5,7 @@ import { B2B_WAYS, B2B_PLACES } from './b2b-data.js';
 import { worldHas } from './world-pack.js';
 
 const B2B_NAME = 'Border to Border Trail';
-const ENABLED = worldHas('b2b');
+const ENABLED = worldHas('trail-network');
 const OWN = 1, BOARDWALK = 2, BRIDGE = 4;
 // the trail is ten feet of asphalt; OSM's narrower widths are rough guesses
 const TREAD = 3.05;

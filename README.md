@@ -25,7 +25,19 @@ Then open:
 
 The city picker changes the same query parameter and reloads the matching world pack. Player state is isolated by city.
 
-## Rebuilding San Francisco
+## City packages and rebuilding
+
+Each city has one source manifest at `Assets/Worlds/<city>/world.json`, hand-authored runtime files in `Assets/Worlds/<city>/runtime/`, and one generated runtime package at `Web/worlds/<city>/`. Shared engine code lives in `Web/js`; city-only data, runtime modules, and build scripts stay with their city package. `Assets/Tools/build-world-catalog.py` installs the runtime overlay and generates the browser catalogue from those manifests.
+
+List or build the available cities from the repository root:
+
+```sh
+python3 Assets/Tools/build-world.py --list
+python3 Assets/Tools/build-world.py san-francisco
+python3 Assets/Tools/build-world.py ann-arbor
+```
+
+### Rebuilding San Francisco
 
 Run the reproducible hybrid data build from the repository root:
 
@@ -33,14 +45,14 @@ Run the reproducible hybrid data build from the repository root:
 python3 Assets/Tools/build-world.py san-francisco
 ```
 
-The command pins the generic San Francisco baseline to the commit in `Assets/Worlds/san-francisco.json`, overlays mainland-only DataSF buildings and trees, USGS terrain, and SFMTA Muni GTFS, then installs the pack in `Web/worlds/san-francisco`. Downloads are cached; pass `--refresh` when the source datasets should be fetched again.
+The command pins the generic San Francisco baseline to the commit in `Assets/Worlds/san-francisco/world.json`, overlays mainland-only DataSF buildings and trees, USGS terrain, and SFMTA Muni GTFS, then installs the package in `Web/worlds/san-francisco`. Downloads are cached; pass `--refresh` when the source datasets should be fetched again.
 
 ## Credits
 
 ### San Francisco world
 
-- Generic road, water, park and rail baseline adapted from [Go To Anywhere](https://github.com/kcm/go-to-anywhere) at the pinned commit in `Assets/Worlds/san-francisco.json`
-- Procedural landmark models adapted from [Slop San Francisco](https://github.com/unable12/slop-sanfrancisco) at the pinned commit in `Assets/Worlds/san-francisco.json` (MIT; OSM-derived landmark geometry remains ODbL-1.0)
+- Generic road, water, park and rail baseline adapted from [Go To Anywhere](https://github.com/kcm/go-to-anywhere) at the pinned commit in `Assets/Worlds/san-francisco/world.json`
+- Procedural landmark models adapted from [Slop San Francisco](https://github.com/unable12/slop-sanfrancisco) at the pinned commit in `Assets/Worlds/san-francisco/world.json` (MIT; OSM-derived landmark geometry remains ODbL-1.0)
 - [California city boundaries service](https://services3.arcgis.com/uknczv4rpevve42E/arcgis/rest/services/California_Cities_and_Identifiers_Blue_Version_view/FeatureServer/2) for the mainland San Francisco clip
 - [Building Footprints](https://data.sfgov.org/Housing-and-Buildings/Building-Footprints/ynuv-fyni) by DataSF, including LiDAR-derived heights
 - [Street Tree List](https://data.sfgov.org/City-Infrastructure/Street-Tree-List/tkzw-k3nq) by DataSF

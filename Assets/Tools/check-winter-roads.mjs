@@ -1,7 +1,7 @@
 // node Assets/Tools/check-winter-roads.mjs
 import assert from 'node:assert/strict';
 import './offline-scene.mjs';
-const { GEO } = await import('../../Web/js/city-geodata.js');
+const { GEO } = await import('../../Web/worlds/ann-arbor/js/city-geodata.js');
 const { fingerprint, SIDE, STEP, WEST, NORTH } = await import('../../Web/js/road-field.js');
 const { winterKey, winterRoutes } = await import('../../Web/js/winter-routes.js');
 const { treatmentAt } = await import('../../Web/js/road-map.js');

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import './offline-scene.mjs';
 
-const { GEO } = await import('../../Web/js/city-geodata.js');
+const { GEO } = await import('../../Web/worlds/ann-arbor/js/city-geodata.js');
 const { PARKING_LOTS, PARKING_PAVING } = await import('../../Web/js/city-config.js');
 const { loadTerrain, groundHeight: h } = await import('../../Web/js/terrain.js');
 const { TIER } = await import('../../Web/js/device-tier.js');

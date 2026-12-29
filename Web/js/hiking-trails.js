@@ -119,4 +119,4 @@ function add(t, extra) {
   TRAILS.push(t);
 }
 for (const t of GEO.trails) add(t, false);
-for (const t of worldHas('ann-arbor-landmarks') ? links : []) add(t, true);
+for (const t of worldHas('authored-city') ? links : []) add(t, true);

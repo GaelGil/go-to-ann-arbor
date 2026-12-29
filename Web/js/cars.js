@@ -1858,7 +1858,7 @@ const ANN_ARBOR_PAINT = {
   gt: [[0x1f4a32, 1], [0xbfc4c9, 1], [0x111214, 1], [0x1b2a4a, 1], [0x6a1420, 1], [0xf2f3f4, 0]]
 };
 // One of them for car number i (or a hash 0..1 times 1000), with its own trim, wheels and plate
-function annArborCar(kind, i) {
+function cityCar(kind, i) {
   const list = ANN_ARBOR_PAINT[kind] || ANN_ARBOR_PAINT.sedan;
   const [hex, metallic] = list[i % list.length];
   // the odd black-roofed crossover; a roadster's soft top, always; a muscle coupe's vinyl top, one in three
@@ -2018,7 +2018,7 @@ function carPlateTexture() {
   let seed = 20250917;
   const next = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
   const LETTERS = 'ABCDEFGHJKLMNPRSTUVWXYZ';
-  const california = ACTIVE_WORLD.id === 'san-francisco';
+  const california = ACTIVE_WORLD.vehicle.plateStyle === 'california';
   for (let row = 0; row < PLATE_ROWS; row++) {
     const y0 = row * 64;
     const lakes = !california && row % 4 === 3;
@@ -3047,7 +3047,7 @@ export {
   createLoftedCarMaterial,
   createCarWheelMaterial,
   carStyleCode,
-  annArborCar,
+  cityCar,
   withPlate,
   buildLightbarGeometry,
   createLightbarMaterial,

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import './offline-scene.mjs';
 
 const { HIKES, alongPath, LANDMARKS, TELEPORT_LOCATIONS } = await import('../../Web/js/city-config.js');
-const { GEO } = await import('../../Web/js/city-geodata.js');
+const { GEO } = await import('../../Web/worlds/ann-arbor/js/city-geodata.js');
 const { HIKING_PATHS, TRAILS, trailFinish } = await import('../../Web/js/hiking-trails.js');
 const { trailGrid } = await import('../../Web/js/trail-grid.js');
 const { pathTreeFilter } = await import('../../Web/js/tree-placements.js');

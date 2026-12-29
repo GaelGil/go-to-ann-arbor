@@ -15,7 +15,7 @@
 // the Xbox.
 import * as THREE from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { BODY_SPECS, CAR_PARTS, buildCarProxyGeometry, carAttributes, createLoftedCarMaterial, annArborCar } from './cars.js';
+import { BODY_SPECS, CAR_PARTS, buildCarProxyGeometry, carAttributes, createLoftedCarMaterial, cityCar } from './cars.js';
 import { cityUniforms, createCarFlareMaterial } from './tsl-materials.js';
 import { groundHeight } from './terrain.js';
 import { TIER } from './device-tier.js';
@@ -128,7 +128,7 @@ function createFarArterials(scene, network, { hideNear = 360 } = {}) {
     for (let u = rand() * level.gap; u < lane.len - 6; u += level.gap * (0.55 + rand() * 0.9)) {
       const h = rand();
       const kind = h < 0.45 ? 'sedan' : h < 0.85 ? 'suv' : 'pickup';
-      const entry = annArborCar(kind, Math.floor(rand() * 1000));
+      const entry = cityCar(kind, Math.floor(rand() * 1000));
       const col = new THREE.Color(entry.hex);
       cars.push({ lane, kind, u0: u, u: u, seg: 0, rank: rand(), out: true, style: entry.style,
         col: [Math.fround(col.r), Math.fround(col.g), Math.fround(col.b)] });

@@ -2,7 +2,7 @@
 import './offline-scene.mjs';
 import assert from 'node:assert/strict';
 
-if (process.argv.includes('--phone')) location.search = '?season=12-15&tier=phone';
+if (process.argv.includes('--phone')) location.search = '?world=ann-arbor&season=12-15&tier=phone';
 
 const THREE = await import('three/webgpu');
 const { ThirdPersonControllerManager } = await import('../../Web/js/controllers.js');

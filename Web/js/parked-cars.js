@@ -8,7 +8,7 @@ import { log } from '../lamp-game.js';
 import { curbCuts, curbCutTest } from './yards.js';
 import { PARKING_LOTS } from './city-config.js';
 import { GEO } from './world-geodata.js';
-import { BODY_SPECS, buildCarGeometry, buildCarProxyGeometry, buildSteerableWheelGeo, carAttributes, createLoftedCarMaterial, createCarWheelMaterial, annArborCar, kindNow } from './cars.js';
+import { BODY_SPECS, buildCarGeometry, buildCarProxyGeometry, buildSteerableWheelGeo, carAttributes, createLoftedCarMaterial, createCarWheelMaterial, cityCar, kindNow } from './cars.js';
 import { MOTO_SPECS, buildMotoGeometry, createMotoMaterial } from './motorcycles.js';
 import { groundHeight, groundTilt } from './terrain.js';
 import { curbStalls } from './curb-parking.js';
@@ -362,7 +362,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
   };
   const carOf = (s) => {
     const kind = kindAt(s);
-    const look = annArborCar(kind, Math.floor(hash(s.x + lift(s), s.z, 5) * 1000));
+    const look = cityCar(kind, Math.floor(hash(s.x + lift(s), s.z, 5) * 1000));
     // (a Christmas tree or antlers in their weeks: holidays.js)
     // (and now and then a bike on a roof rack or a hitch rack: car-bikes.js)
     return record({ ...s, spot: s, deco: decoOf(kind, hash(s.x + lift(s), s.z, 12), true), rack: s.deck ? 0 : rackOf(kind, hash(s.x + lift(s), s.z, 13), true),

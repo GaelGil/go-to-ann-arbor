@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import './offline-scene.mjs';
 
-location.search = '?season=12-16&tier=' + (process.argv[2] || 'full');
+location.search = '?world=ann-arbor&season=12-16&tier=' + (process.argv[2] || 'full');
 const THREE = await import('three/webgpu');
 const { TIER } = await import('../../Web/js/device-tier.js');
 const { cityUniforms } = await import('../../Web/js/tsl-materials.js');

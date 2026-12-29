@@ -1,16 +1,16 @@
 import * as THREE from 'three/webgpu';
-import { buildPosts } from './sports-posts.js';
-import { stadiumSeating } from './stadium-seating.js';
-import { stadiumGround, groundHeight } from './terrain.js';
-import { GEO } from './world-geodata.js';
-import { buildCampusLandmarks, builder, landmarkGlass } from './campus-landmarks.js';
-import { buildMoreLandmarks } from './more-landmarks.js';
-import { buildGraffitiAlley } from './graffiti-alley.js';
-import { buildTheaterMarquees } from './theater-marquees.js';
-import { REAL_BUILDINGS } from './building-geodata.js';
-import { STADIUM, STADIUM_ROWS as ROWS, AISLE_EVERY, RIM_STEPS, RIM_RISE, N, radiiAt, bowlSurface, wallTopAt, FIELD_Y, WALL_TOP, SEAT_TOP, RIM_Y, WALL_Y, AISLE_IN, CONCOURSE } from './stadium-shape.js';
-import { mergeStatic, splitByCell } from './merge-static.js';
-import { TIER, phoneCanvas, uploadOnce } from './device-tier.js';
+import { buildPosts } from '../../../js/sports-posts.js';
+import { stadiumSeating } from '../../../js/stadium-seating.js';
+import { stadiumGround, groundHeight } from '../../../js/terrain.js';
+import { GEO } from '../../../js/world-geodata.js';
+import { buildCampusLandmarks, builder, landmarkGlass } from '../../../js/campus-landmarks.js';
+import { buildMoreLandmarks } from '../../../js/more-landmarks.js';
+import { buildGraffitiAlley } from '../../../js/graffiti-alley.js';
+import { buildTheaterMarquees } from '../../../js/theater-marquees.js';
+import { REAL_BUILDINGS } from '../../../js/building-geodata.js';
+import { STADIUM, STADIUM_ROWS as ROWS, AISLE_EVERY, RIM_STEPS, RIM_RISE, N, radiiAt, bowlSurface, wallTopAt, FIELD_Y, WALL_TOP, SEAT_TOP, RIM_Y, WALL_Y, AISLE_IN, CONCOURSE } from '../../../js/stadium-shape.js';
+import { mergeStatic, splitByCell } from '../../../js/merge-static.js';
+import { TIER, phoneCanvas, uploadOnce } from '../../../js/device-tier.js';
 
 // Ann Arbor's landmarks are the city's own surveyed buildings (Burton Tower, Hill Auditorium, the Union...), drawn by
 // buildings.js. What the survey can't give is Michigan Stadium, "the Big House": a bowl dug into the ground, its stands

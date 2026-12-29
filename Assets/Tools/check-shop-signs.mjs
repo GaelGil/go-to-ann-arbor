@@ -5,11 +5,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import './offline-scene.mjs';
 
-location.search = '?season=12-15&tier=' + (process.argv[2] || 'full');
+location.search = '?world=ann-arbor&season=12-15&tier=' + (process.argv[2] || 'full');
 globalThis.Path2D = class extends Path2D { roundRect() {} arc() {} };
 const THREE = await import('three/webgpu');
 const { uniform } = await import('three/tsl');
-const { GEO } = await import('../../Web/js/city-geodata.js');
+const { GEO } = await import('../../Web/worlds/ann-arbor/js/city-geodata.js');
 const { REAL_BUILDINGS } = await import('../../Web/js/building-geodata.js');
 const { createBuildingFootprints } = await import('../../Web/js/building-footprints.js');
 const { facadeSeed } = await import('../../Web/js/facade-data.js');

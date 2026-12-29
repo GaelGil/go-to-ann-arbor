@@ -1,7 +1,7 @@
 // node Assets/Tools/build-winter-roads.mjs salt.geojson plow.geojson > Web/js/winter-routes.js
 // See winter-roads.md for the Cityworks queries and coverage.
 import { roadSamples, survey } from './road-survey.mjs';
-import { GEO } from '../../Web/js/city-geodata.js';
+import { GEO } from '../../Web/worlds/ann-arbor/js/city-geodata.js';
 import { fingerprint } from '../../Web/js/road-field.js';
 
 const [saltFile, plowFile] = process.argv.slice(2);
